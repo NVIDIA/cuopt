@@ -12,6 +12,9 @@
 #include <utilities/vector_helpers.cuh>
 
 #include <routing/utilities/seed_generator.cuh>
+
+#include <algorithm>
+
 namespace cuopt {
 namespace routing {
 namespace detail {
@@ -658,7 +661,7 @@ void problem_t<i_t, f_t>::populate_special_nodes()
           node_latest_h[special_node_id]   = break_latest_h[v][dim];
           for (int cap_dim = 0; cap_dim < max_break_load_window_dim; ++cap_dim) {
             if (!uniform_breaks[dim].has_load_window(cap_dim)) { continue; }
-            auto offset = special_node_id * max_break_load_window_dim + cap_dim;
+            auto offset                  = special_node_id * max_break_load_window_dim + cap_dim;
             load_window_active_h[offset] = 1;
             load_window_min_h[offset]    = uniform_break_load_min_h[dim][cap_dim][v];
             load_window_max_h[offset]    = uniform_break_load_max_h[dim][cap_dim][v];
@@ -803,6 +806,10 @@ void problem_t<i_t, f_t>::populate_special_nodes()
     special_nodes.distance_max = cuopt::device_copy(node_distance_max_h, handle_ptr->get_stream());
   }
   special_nodes.break_loc_to_idx = cuopt::device_copy(break_loc_to_idx_h, handle_ptr->get_stream());
+  dimensions_info.break_dim.has_load_windows =
+    std::any_of(load_window_active_h.begin(), load_window_active_h.end(), [](uint8_t active) {
+      return active != 0;
+    });
   special_nodes.load_window_active =
     cuopt::device_copy(load_window_active_h, handle_ptr->get_stream());
   special_nodes.load_window_min = cuopt::device_copy(load_window_min_h, handle_ptr->get_stream());

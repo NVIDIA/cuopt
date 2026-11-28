@@ -93,6 +93,10 @@ DI node_t<i_t, f_t, REQUEST> create_node(const typename problem_t<i_t, f_t>::vie
   node.prize_dim.prize = problem.order_info.prizes[node_idx];
 
   node.request = request_info_t<i_t, REQUEST>(node_info, brother_info);
+  if (node.dimensions_info.break_dim.has_load_windows) {
+    node.break_dim.order_forward.has_task  = node_info.is_service_node();
+    node.break_dim.order_backward.has_task = node.break_dim.order_forward.has_task;
+  }
   return node;
 }
 
@@ -161,6 +165,10 @@ constexpr node_t<i_t, f_t, REQUEST> create_node(const problem_t<i_t, f_t>* probl
   node.prize_dim.prize = problem->order_info_h.prizes[node_idx];
 
   node.request = request_info_t<i_t, REQUEST>(node_info, brother_info);
+  if (node.dimensions_info.break_dim.has_load_windows) {
+    node.break_dim.order_forward.has_task  = node_info.is_service_node();
+    node.break_dim.order_backward.has_task = node.break_dim.order_forward.has_task;
+  }
   return node;
 }
 
@@ -300,10 +308,15 @@ DI node_t<i_t, f_t, REQUEST> create_break_node(
   node.time_dim.window_start = special_nodes.earliest_time[index];
   node.time_dim.window_end   = special_nodes.latest_time[index];
   for (int dim = 0; dim < max_break_load_window_dim; ++dim) {
-    auto offset = index * max_break_load_window_dim + dim;
+    auto offset                            = index * max_break_load_window_dim + dim;
     node.break_dim.load_window_active[dim] = special_nodes.load_window_active[offset];
     node.break_dim.load_window_min[dim]    = special_nodes.load_window_min[offset];
     node.break_dim.load_window_max[dim]    = special_nodes.load_window_max[offset];
+  }
+  if (dimensions_info.break_dim.has_load_windows) {
+    node.break_dim.order_forward.leading_load_breaks = node.break_dim.has_load_window();
+    node.break_dim.order_backward.leading_load_breaks =
+      node.break_dim.order_forward.leading_load_breaks;
   }
 
   if (!special_nodes.distance_min.empty()) {

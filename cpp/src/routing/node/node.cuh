@@ -94,6 +94,11 @@ class node_t {
         break_dim.break_window_violations_forward +
         (next_node.request.info.is_break() && !next_node.break_dim.satisfies_load_window());
     }
+    if (dimensions_info.break_dim.has_load_windows) {
+      break_dim.calculate_forward_order(next_node.break_dim,
+                                        next_node.request.info.is_service_node(),
+                                        next_node.request.info.is_break());
+    }
   }
 
   // returns the cost delta of the new route after if we combine this node and next_node
@@ -154,6 +159,11 @@ class node_t {
         }
       });
     }
+    if (dimensions_info.break_dim.has_load_windows) {
+      break_dim.calculate_backward_order(prev_node.break_dim,
+                                         prev_node.request.info.is_service_node(),
+                                         prev_node.request.info.is_break());
+    }
   }
 
   // returns the cost delta of the new route after if we combine this node and next_node
@@ -171,9 +181,14 @@ class node_t {
     infeasible_cost_t new_inf_cost;
 
     loop_over_dimensions(dimensions_info, [&](auto I) {
-      const auto& curr_dim = get_dimension<I>();
-      prev_node.get_dimension<I>().get_cost(
-        curr_dim, vehicle_info, dimensions_info.get_dimension<I>(), new_obj_cost, new_inf_cost);
+      if constexpr (I == (size_t)dim_t::BREAK) {
+        new_inf_cost[dim_t::BREAK] = break_node_t<i_t, f_t>::combine(
+          prev_node.break_dim, break_dim, vehicle_info, prev_node.request.info.is_break());
+      } else {
+        const auto& curr_dim = get_dimension<I>();
+        prev_node.get_dimension<I>().get_cost(
+          curr_dim, vehicle_info, dimensions_info.get_dimension<I>(), new_obj_cost, new_inf_cost);
+      }
     });
 
     double delta =

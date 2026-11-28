@@ -221,7 +221,8 @@ struct mismatch_dimension_info_t {
 };
 
 struct break_dimension_info_t {
-  bool has_breaks = false;
+  bool has_breaks       = false;
+  bool has_load_windows = false;
   constexpr bool has_constraints() const { return has_breaks; };
 };
 

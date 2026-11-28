@@ -138,7 +138,8 @@ class data_model_view_t {
    * internally equivalent to service time.
    * @param[in] validate_input runs expensive input checks. Defaults to true.
    * @param[in] break_load_window_active device pointer to one optional flag per capacity
-   * dimension.
+   * dimension. A break with any active load window requires a completed pickup or delivery
+   * on its vehicle's route before the break can start.
    * @param[in] break_load_window_min device pointer to inclusive lower bounds, laid out as
    * `n_break_load_window_dims * fleet_size` values by capacity dimension.
    * @param[in] break_load_window_max device pointer to inclusive upper bounds, laid out as
@@ -151,11 +152,11 @@ class data_model_view_t {
   void add_break_dimension(i_t const* break_earliest,
                            i_t const* break_latest,
                            i_t const* break_duration,
-                           bool validate_input = true,
+                           bool validate_input                     = true,
                            uint8_t const* break_load_window_active = nullptr,
-                           i_t const* break_load_window_min     = nullptr,
-                           i_t const* break_load_window_max     = nullptr,
-                           i_t n_break_load_window_dims         = 0);
+                           i_t const* break_load_window_min        = nullptr,
+                           i_t const* break_load_window_max        = nullptr,
+                           i_t n_break_load_window_dims            = 0);
 
   /**
    * @brief Add vehicle specific breaks
@@ -168,7 +169,8 @@ class data_model_view_t {
    * @param[in] num_break_locations number of allowed break locations.
    * @param[in] validate_input runs expensive input checks. Defaults to true.
    * @param[in] break_load_window_active device pointer to one optional flag per capacity
-   * dimension.
+   * dimension. A break with any active load window requires a completed pickup or delivery
+   * on its vehicle's route before the break can start.
    * @param[in] break_load_window_min device pointer to `n_break_load_window_dims` inclusive
    * lower bounds, one per capacity dimension.
    * @param[in] break_load_window_max device pointer to `n_break_load_window_dims` inclusive
@@ -183,11 +185,11 @@ class data_model_view_t {
                          i_t break_duration,
                          i_t const* break_locations,
                          i_t num_break_locations,
-                         bool validate_input = true,
+                         bool validate_input                     = true,
                          uint8_t const* break_load_window_active = nullptr,
-                         i_t const* break_load_window_min     = nullptr,
-                         i_t const* break_load_window_max     = nullptr,
-                         i_t n_break_load_window_dims         = 0);
+                         i_t const* break_load_window_min        = nullptr,
+                         i_t const* break_load_window_max        = nullptr,
+                         i_t n_break_load_window_dims            = 0);
 
   /**
    * @brief Add a distance-windowed break for a vehicle.

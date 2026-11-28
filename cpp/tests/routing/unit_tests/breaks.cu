@@ -5,6 +5,7 @@
  */
 /* clang-format on */
 
+#include <routing/node/break_node.cuh>
 #include <routing/utilities/check_constraints.hpp>
 #include <routing/utilities/test_utilities.hpp>
 
@@ -13,6 +14,8 @@
 #include <utilities/copy_helpers.hpp>
 
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -25,6 +28,218 @@ static std::vector<int> break_earliest  = {0, 1};
 static std::vector<int> break_latest    = {2, 3};
 static std::vector<int> break_service   = {1, 1};
 static std::vector<int> break_locations = {1, 2};
+
+namespace {
+
+enum class stop_t { depot, task, load_break, time_break };
+
+void expect_break_ordering_scores(std::initializer_list<stop_t> stops, int expected_excess)
+{
+  using break_node = detail::break_node_t<int, float>;
+  const std::vector<stop_t> route(stops);
+  std::vector<break_node> nodes(route.size());
+  const auto is_break = [](stop_t stop) {
+    return stop == stop_t::load_break || stop == stop_t::time_break;
+  };
+  const auto num_breaks = std::count_if(route.begin(), route.end(), is_break);
+  const std::vector<int> durations(num_breaks, 1);
+  detail::VehicleInfo<float, false> vehicle_info;
+  vehicle_info.break_durations = raft::span<const int, false>{durations.data(), durations.size()};
+
+  for (size_t i = 1; i < route.size(); ++i) {
+    nodes[i].load_window_active[0] = route[i] == stop_t::load_break;
+    nodes[i - 1].calculate_forward(nodes[i], is_break(route[i - 1]));
+    nodes[i - 1].calculate_forward_order(nodes[i], route[i] == stop_t::task, is_break(route[i]));
+  }
+  for (size_t i = route.size() - 1; i > 0; --i) {
+    nodes[i].calculate_backward(nodes[i - 1], is_break(route[i - 1]));
+    nodes[i].calculate_backward_order(
+      nodes[i - 1], route[i - 1] == stop_t::task, is_break(route[i - 1]));
+  }
+
+  EXPECT_EQ(nodes.back().order_forward.excess(), expected_excess);
+  for (size_t i = 0; i + 1 < route.size(); ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_DOUBLE_EQ(break_node::combine(nodes[i], nodes[i + 1], vehicle_info, is_break(route[i])),
+                     expected_excess);
+
+    detail::objective_cost_t objective_cost;
+    detail::infeasible_cost_t infeasibility_cost;
+    nodes[i + 1].get_cost(nodes[i], vehicle_info, {}, objective_cost, infeasibility_cost);
+    EXPECT_DOUBLE_EQ(infeasibility_cost[detail::dim_t::BREAK], expected_excess);
+  }
+}
+
+class load_constrained_break_test : public ::testing::TestWithParam<bool> {
+ protected:
+  void solve_one_task(int latest_break, bool constrain_load, bool expect_success, int fleet_size)
+  {
+    raft::handle_t handle;
+    auto stream = handle.get_stream();
+
+    const auto matrix         = cuopt::device_copy(cost_matrix, stream);
+    const auto order_location = cuopt::device_copy(std::vector<int>{1}, stream);
+    const auto break_location = cuopt::device_copy(std::vector<int>{0}, stream);
+    const auto order_earliest = cuopt::device_copy(std::vector<int>{10}, stream);
+    const auto order_latest   = cuopt::device_copy(std::vector<int>{30}, stream);
+    const auto service_time   = cuopt::device_copy(std::vector<int>{5}, stream);
+    const auto demand         = cuopt::device_copy(std::vector<int>{0}, stream);
+    const auto capacity       = cuopt::device_copy(std::vector<int>(fleet_size, 1), stream);
+    const auto active         = cuopt::device_copy(std::vector<uint8_t>{constrain_load}, stream);
+    const auto load_bounds    = cuopt::device_copy(std::vector<int>(fleet_size, 0), stream);
+
+    data_model_view_t<int, float> data_model(&handle, 3, fleet_size, 1);
+    data_model.add_cost_matrix(matrix.data());
+    data_model.add_transit_time_matrix(matrix.data());
+    data_model.set_order_locations(order_location.data());
+    data_model.set_order_time_windows(order_earliest.data(), order_latest.data());
+    data_model.set_order_service_times(service_time.data());
+    data_model.add_capacity_dimension("load", demand.data(), capacity.data());
+
+    const auto earliest = cuopt::device_copy(std::vector<int>(fleet_size, 0), stream);
+    const auto latest   = cuopt::device_copy(std::vector<int>(fleet_size, latest_break), stream);
+    const auto duration = cuopt::device_copy(std::vector<int>(fleet_size, 1), stream);
+    if (GetParam()) {
+      for (int vehicle = 0; vehicle < fleet_size; ++vehicle) {
+        data_model.add_vehicle_break(vehicle,
+                                     0,
+                                     latest_break,
+                                     1,
+                                     break_location.data(),
+                                     break_location.size(),
+                                     true,
+                                     active.data(),
+                                     load_bounds.data(),
+                                     load_bounds.data(),
+                                     1);
+      }
+    } else {
+      data_model.set_break_locations(break_location.data(), break_location.size());
+      data_model.add_break_dimension(earliest.data(),
+                                     latest.data(),
+                                     duration.data(),
+                                     true,
+                                     active.data(),
+                                     load_bounds.data(),
+                                     load_bounds.data(),
+                                     1);
+    }
+
+    solver_settings_t<int, float> settings;
+    settings.set_time_limit(2);
+    const auto solution = solve(data_model, settings);
+    if (!expect_success) {
+      EXPECT_NE(solution.get_status(), solution_status_t::SUCCESS);
+      return;
+    }
+
+    ASSERT_EQ(solution.get_status(), solution_status_t::SUCCESS);
+    const host_assignment_t<int> assignment(solution);
+    const auto task = std::find(assignment.node_types.begin(),
+                                assignment.node_types.end(),
+                                static_cast<int>(node_type_t::DELIVERY));
+    const auto rest = std::find(assignment.node_types.begin(),
+                                assignment.node_types.end(),
+                                static_cast<int>(node_type_t::BREAK));
+    ASSERT_NE(task, assignment.node_types.end());
+    ASSERT_NE(rest, assignment.node_types.end());
+    EXPECT_EQ(std::count(assignment.node_types.begin(), assignment.node_types.end(), *rest), 1);
+    if (constrain_load) {
+      EXPECT_LT(task, rest);
+      EXPECT_GE(assignment.stamp[rest - assignment.node_types.begin()],
+                assignment.stamp[task - assignment.node_types.begin()] + 5);
+    } else {
+      EXPECT_LT(rest, task);
+    }
+  }
+};
+
+}  // namespace
+
+TEST(vehicle_breaks, ordering_cost_matches_at_every_route_split)
+{
+  using enum stop_t;
+  expect_break_ordering_scores({depot, time_break, load_break, load_break, task, load_break, depot},
+                               2);
+  expect_break_ordering_scores({depot, time_break, task, load_break, load_break, load_break, depot},
+                               0);
+  expect_break_ordering_scores({depot, time_break, load_break, load_break, load_break, depot}, 0);
+}
+
+TEST_P(load_constrained_break_test, follows_zero_demand_task_with_an_unused_vehicle)
+{
+  solve_one_task(25, true, true, 2);
+}
+
+TEST_P(load_constrained_break_test, window_before_task_completion_is_infeasible)
+{
+  solve_one_task(5, true, false, 1);
+}
+
+TEST_P(load_constrained_break_test, time_only_break_can_precede_first_task)
+{
+  solve_one_task(5, false, true, 1);
+}
+
+INSTANTIATE_TEST_SUITE_P(vehicle_breaks,
+                         load_constrained_break_test,
+                         ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool>& info) {
+                           return info.param ? "PerVehicle" : "FleetWide";
+                         });
+
+TEST(vehicle_breaks, pickup_qualifies_multiple_load_constrained_breaks)
+{
+  raft::handle_t handle;
+  auto stream = handle.get_stream();
+
+  const auto matrix         = cuopt::device_copy(cost_matrix, stream);
+  const auto locations      = cuopt::device_copy(std::vector<int>{1, 2}, stream);
+  const auto pickup         = cuopt::device_copy(std::vector<int>{0}, stream);
+  const auto delivery       = cuopt::device_copy(std::vector<int>{1}, stream);
+  const auto order_earliest = cuopt::device_copy(std::vector<int>{2, 20}, stream);
+  const auto order_latest   = cuopt::device_copy(std::vector<int>{3, 30}, stream);
+  const auto service_times  = cuopt::device_copy(std::vector<int>{2, 0}, stream);
+  const auto demand         = cuopt::device_copy(std::vector<int>{1, -1}, stream);
+  const auto capacity       = cuopt::device_copy(std::vector<int>{1}, stream);
+  const auto active         = cuopt::device_copy(std::vector<uint8_t>{1}, stream);
+
+  data_model_view_t<int, float> data_model(&handle, 3, 1, 2);
+  data_model.add_cost_matrix(matrix.data());
+  data_model.add_transit_time_matrix(matrix.data());
+  data_model.set_order_locations(locations.data());
+  data_model.set_order_time_windows(order_earliest.data(), order_latest.data());
+  data_model.set_order_service_times(service_times.data());
+  data_model.set_pickup_delivery_pairs(pickup.data(), delivery.data());
+  data_model.add_capacity_dimension("load", demand.data(), capacity.data());
+  for (const int earliest : {5, 9}) {
+    data_model.add_vehicle_break(0,
+                                 earliest,
+                                 earliest + 3,
+                                 1,
+                                 locations.data(),
+                                 1,
+                                 true,
+                                 active.data(),
+                                 capacity.data(),
+                                 capacity.data(),
+                                 1);
+  }
+
+  solver_settings_t<int, float> settings;
+  settings.set_time_limit(2);
+  const auto solution = solve(data_model, settings);
+  ASSERT_EQ(solution.get_status(), solution_status_t::SUCCESS);
+  const host_assignment_t<int> assignment(solution);
+  using enum node_type_t;
+  EXPECT_EQ(assignment.node_types,
+            (std::vector<int>{static_cast<int>(DEPOT),
+                              static_cast<int>(PICKUP),
+                              static_cast<int>(BREAK),
+                              static_cast<int>(BREAK),
+                              static_cast<int>(DELIVERY),
+                              static_cast<int>(DEPOT)}));
+}
 
 TEST(vehicle_breaks, default_case)
 {

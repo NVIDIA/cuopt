@@ -55,8 +55,18 @@ def _validate_break_load_windows(data_model, break_load_windows, per_vehicle):
     for dim, window in enumerate(break_load_windows):
         if window is None:
             continue
-        validate_size(window["min"], "break load window min", n_fleet, "number of vehicles")
-        validate_size(window["max"], "break load window max", n_fleet, "number of vehicles")
+        validate_size(
+            window["min"],
+            "break load window min",
+            n_fleet,
+            "number of vehicles",
+        )
+        validate_size(
+            window["max"],
+            "break load window max",
+            n_fleet,
+            "number of vehicles",
+        )
         mins = _to_numpy_array(window["min"])
         maxs = _to_numpy_array(window["max"])
         if np.any(mins > maxs):
@@ -330,7 +340,11 @@ class DataModel(_DeferredDataModel):
 
     @catch_cuopt_exception
     def add_break_dimension(
-        self, break_earliest, break_latest, break_duration, break_load_windows=None
+        self,
+        break_earliest,
+        break_latest,
+        break_duration,
+        break_load_windows=None,
     ):
         """
         Add break time windows to model the Vehicle Routing Problem with Time
@@ -358,6 +372,8 @@ class DataModel(_DeferredDataModel):
             One entry per capacity dimension. Each non-null entry is a
             dictionary containing per-vehicle ``min`` and ``max`` series.
             Bounds are inclusive; use ``None`` for an unconstrained dimension.
+            A break with any active load window can start only after its
+            vehicle completes a pickup or delivery.
 
         Examples
         --------
@@ -456,6 +472,8 @@ class DataModel(_DeferredDataModel):
         break_load_windows: list, optional
             One inclusive ``[min, max]`` pair per capacity dimension. Use
             ``None`` for an unconstrained dimension.
+            A break with any active load window can start only after its
+            vehicle completes a pickup or delivery.
 
         Examples
         --------
@@ -478,7 +496,12 @@ class DataModel(_DeferredDataModel):
         )
 
         super().add_vehicle_break(
-            vehicle_id, earliest, latest, duration, locations, break_load_windows
+            vehicle_id,
+            earliest,
+            latest,
+            duration,
+            locations,
+            break_load_windows,
         )
 
     @catch_cuopt_exception

@@ -7,8 +7,8 @@
 
 #pragma once
 
-#include "routing/dimensions.cuh"
 #include <cuopt/routing/routing_structures.hpp>
+#include "routing/dimensions.cuh"
 #include "routing/vehicle_info.hpp"
 
 #include <algorithm>
@@ -17,6 +17,21 @@
 namespace cuopt {
 namespace routing {
 namespace detail {
+
+template <typename i_t>
+struct break_order_state_t {
+  i_t leading_load_breaks;
+  i_t has_task;
+
+  // The solver can hold breaks on unused vehicles while it builds routes.
+  HDI i_t excess() const noexcept { return has_task ? leading_load_breaks : 0; }
+
+  static HDI i_t combine(break_order_state_t prefix, break_order_state_t suffix) noexcept
+  {
+    if (prefix.has_task) { return prefix.leading_load_breaks; }
+    return suffix.has_task ? prefix.leading_load_breaks + suffix.leading_load_breaks : 0;
+  }
+};
 
 template <typename i_t, typename f_t>
 class break_node_t {
@@ -40,11 +55,14 @@ class break_node_t {
   bool load_window_active[max_break_load_window_dim] = {false};
   i_t load_window_min[max_break_load_window_dim]     = {0};
   i_t load_window_max[max_break_load_window_dim]     = {0};
+  //! Ordering state for the prefix and suffix, each including this node
+  break_order_state_t<i_t> order_forward{};
+  break_order_state_t<i_t> order_backward{};
 
   /*! \brief { Calculate next node forward gathered breaks data based on actual node} */
   void HDI calculate_forward(break_node_t& next, i_t breaks_in_between) const noexcept
   {
-    next.breaks_forward = breaks_forward + breaks_in_between;
+    next.breaks_forward                  = breaks_forward + breaks_in_between;
     next.break_window_violations_forward = break_window_violations_forward;
   }
 
@@ -54,10 +72,25 @@ class break_node_t {
     prev.breaks_backward = breaks_backward + breaks_in_between;
   }
 
+  HDI void calculate_forward_order(break_node_t& next, bool is_task, bool is_break) const noexcept
+  {
+    next.order_forward.has_task = order_forward.has_task || is_task;
+    next.order_forward.leading_load_breaks =
+      order_forward.leading_load_breaks +
+      (!order_forward.has_task && is_break && next.has_load_window());
+  }
+
+  HDI void calculate_backward_order(break_node_t& prev, bool is_task, bool is_break) const noexcept
+  {
+    prev.order_backward.has_task = order_backward.has_task || is_task;
+    prev.order_backward.leading_load_breaks =
+      is_task ? 0 : order_backward.leading_load_breaks + (is_break && prev.has_load_window());
+  }
+
   HDI double forward_excess(const VehicleInfo<f_t>& vehicle_info) const noexcept
   {
     return max(0., (double)(breaks_forward - vehicle_info.num_breaks())) +
-           (double)break_window_violations_forward;
+           (double)break_window_violations_forward + order_forward.excess();
   }
 
   HDI double backward_excess(const VehicleInfo<f_t>& vehicle_info) const noexcept
@@ -76,15 +109,17 @@ class break_node_t {
   /*! \brief  { Combine information from begining and ending fragments.}
       \return { Break
    * excess of route represented by nodes prev and next }*/
+  template <bool is_device = true>
   static HDI double combine(const break_node_t& prev,
                             const break_node_t& next,
-                            const VehicleInfo<f_t>& vehicle_info,
-                            f_t breaks_in_between) noexcept
+                            const VehicleInfo<f_t, is_device>& vehicle_info,
+                            i_t breaks_in_between) noexcept
   {
     double total_breaks = prev.breaks_forward + next.breaks_backward + breaks_in_between;
-    double excess = max(0., (double)(total_breaks - vehicle_info.num_breaks()));
+    double excess       = max(0., (double)(total_breaks - vehicle_info.num_breaks()));
     excess += prev.break_window_violations_forward;
     excess += next.boundary_load_is_admissible(prev.load_at_node) ? 0. : 1.;
+    excess += break_order_state_t<i_t>::combine(prev.order_forward, next.order_backward);
     return excess;
   }
 
@@ -96,17 +131,22 @@ class break_node_t {
   }
 
   template <bool is_device = true>
-  HDI void get_cost([[maybe_unused]] const break_node_t& prev_node,
+  HDI void get_cost(const break_node_t& prev_node,
                     const VehicleInfo<f_t, is_device>& vehicle_info,
                     [[maybe_unused]] const break_dimension_info_t& dim_info,
                     [[maybe_unused]] objective_cost_t& obj_cost,
                     infeasible_cost_t& inf_cost) const noexcept
   {
-    double total_breaks = ((double)breaks_forward + (double)breaks_backward);
     inf_cost[dim_t::BREAK] =
-      max(0., (double)(total_breaks - vehicle_info.num_breaks())) +
-      (double)prev_node.break_window_violations_forward +
-      (boundary_load_is_admissible(prev_node.load_at_node) ? 0. : 1.);
+      combine(prev_node, *this, vehicle_info, breaks_forward - prev_node.breaks_forward);
+  }
+
+  HDI bool has_load_window() const noexcept
+  {
+    for (bool active : load_window_active) {
+      if (active) { return true; }
+    }
+    return false;
   }
 
   HDI bool has_non_empty_incoming_interval() const noexcept
@@ -117,8 +157,8 @@ class break_node_t {
     return true;
   }
 
-  HDI bool boundary_load_is_admissible(const i_t boundary_load[max_break_load_window_dim]) const
-    noexcept
+  HDI bool boundary_load_is_admissible(
+    const i_t boundary_load[max_break_load_window_dim]) const noexcept
   {
     for (int dim = 0; dim < max_break_load_window_dim; ++dim) {
       if (boundary_load[dim] < incoming_min[dim] || boundary_load[dim] > incoming_max[dim]) {
