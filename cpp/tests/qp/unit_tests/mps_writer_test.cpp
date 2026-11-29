@@ -13,6 +13,8 @@
 
 #include <utilities/common_utils.hpp>
 
+#include <cuopt/mathematical_optimization/io/mps_data_model.hpp>
+#include <cuopt/mathematical_optimization/io/mps_writer.hpp>
 #include <cuopt/mathematical_optimization/io/parser.hpp>
 #include <cuopt/mathematical_optimization/optimization_problem.hpp>
 #include <cuopt/mathematical_optimization/optimization_problem_interface.hpp>
@@ -27,8 +29,10 @@
 #include <fstream>
 #include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -288,6 +292,50 @@ TEST(mps_writer_op, write_to_mps_empty_names_get_unique_defaults)
   auto parsed = io::read_mps<int, double>(path);
   EXPECT_EQ(parsed.get_variable_names(), (std::vector<std::string>{"C0_", "C0", "C2"}));
   EXPECT_EQ(parsed.get_row_names(), (std::vector<std::string>{"R1", "R1_", "R2"}));
+}
+
+TEST(mps_writer, quadratic_objective_with_default_names_round_trip)
+{
+  io::mps_data_model_t<int, double> model;
+  std::vector<double> const c{1.0, 1.0}, lb{0.0, 0.0}, ub{10.0, 10.0}, q{2.0, 3.0};
+  std::vector<int> const indices{0, 1}, offsets{0, 1, 2};
+  model.set_objective_coefficients(c);
+  model.set_variable_lower_bounds(lb);
+  model.set_variable_upper_bounds(ub);
+  model.set_quadratic_objective_matrix(q, indices, offsets);
+  std::string const path = std::string(::testing::TempDir()) + "quadratic_default_names.mps";
+  temp_mps_file_guard_t guard(path);
+  io::mps_writer_t<int, double>(model).write(path);
+  auto parsed = io::read_mps<int, double>(path);
+  EXPECT_EQ(parsed.get_variable_names(), (std::vector<std::string>{"C0", "C1"}));
+  // QUADOBJ holds H = Q + Q^T and the reader halves it back to Q
+  EXPECT_EQ(parsed.get_quadratic_objective_values(), (std::vector<double>{2.0, 3.0}));
+}
+
+TEST(mps_writer, rejects_quadratic_indices_without_a_matching_variable)
+{
+  std::vector<double> const lb{0.0, 0.0}, ub{10.0, 10.0}, values{2.0, 3.0};
+  std::vector<int> const good{0, 1}, too_large{0, 7}, negative{-1, 1}, offsets{0, 1, 2};
+  std::string const path = std::string(::testing::TempDir()) + "quadratic_bad_index.mps";
+  temp_mps_file_guard_t guard(path);
+  auto expect_rejected = [&](bool with_bounds, auto&& add_quadratic_terms) {
+    io::mps_data_model_t<int, double> model;
+    if (with_bounds) {
+      model.set_variable_lower_bounds(lb);
+      model.set_variable_upper_bounds(ub);
+    }
+    add_quadratic_terms(model);
+    EXPECT_THROW((io::mps_writer_t<int, double>(model).write(path)), std::logic_error);
+  };
+  for (auto const& [with_bounds, indices] :
+       {std::pair{true, too_large}, std::pair{true, negative}, std::pair{false, good}}) {
+    expect_rejected(with_bounds, [&](auto& model) {
+      model.set_quadratic_objective_matrix(values, indices, offsets);
+    });
+    expect_rejected(with_bounds, [&](auto& model) {
+      model.append_quadratic_constraint(0, "", 'L', {}, {}, 5.0, values, indices, good);
+    });
+  }
 }
 
 class MpsWriterBoundsTest : public ::testing::TestWithParam<std::tuple<bool, bool>> {};

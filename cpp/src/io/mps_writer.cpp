@@ -501,6 +501,18 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
                                Q_offsets_span.data() + Q_offsets_span.size());
 
     if (Q_values.size() > 0) {
+      // Every row and column of Q must refer to an existing variable
+      const size_t q_rows = Q_offsets.empty() ? 0 : Q_offsets.size() - 1;
+      mps_parser_expects(q_rows <= column_names.size(),
+                         error_type_t::ValidationError,
+                         "Quadratic objective matrix has more rows than there are variables");
+      const i_t n_cols = problem_.is_Q_symmetrized() ? n_variables : static_cast<i_t>(q_rows);
+      mps_parser_expects(
+        std::all_of(
+          Q_indices.begin(), Q_indices.end(), [n_cols](i_t j) { return j >= 0 && j < n_cols; }),
+        error_type_t::ValidationError,
+        "Quadratic objective matrix has a column index out of range");
+
       // Symmetrize Q: compute H = Q + Q^T
       std::vector<f_t> H_values;
       std::vector<i_t> H_indices;
@@ -547,9 +559,12 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
       canonicalize_coo_matrix(qc_canon.rows, qc_canon.cols, qc_canon.vals, qc_scratch);
       const i_t nnz = static_cast<i_t>(qc_canon.vals.size());
       for (i_t p = 0; p < nnz; ++p) {
-        const i_t i              = qc_canon.rows[p];
-        const i_t j              = qc_canon.cols[p];
-        f_t v                    = qc_canon.vals[p];
+        const i_t i = qc_canon.rows[p];
+        const i_t j = qc_canon.cols[p];
+        f_t v       = qc_canon.vals[p];
+        mps_parser_expects(i >= 0 && i < n_variables && j >= 0 && j < n_variables,
+                           error_type_t::ValidationError,
+                           "Quadratic constraint matrix has a variable index out of range");
         std::string row_var_name = column_names[i];
         std::string col_var_name = column_names[j];
         if (v != 0) {
