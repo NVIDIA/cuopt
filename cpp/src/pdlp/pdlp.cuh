@@ -255,9 +255,9 @@ class pdlp_solver_t {
   bool prepare_average_solution();
   void unscale_iterates_for_evaluation(bool include_average);
   void scale_iterates_for_solver(bool include_average);
-  void pdlp_restart(bool is_major_iteration,
-                    bool artificial_restart,
-                    std::vector<int>& has_restarted);
+  void pdlp_try_restart(bool is_major_iteration,
+                        bool artificial_restart,
+                        std::vector<int>& has_restarted);
 
   // Initial scaling strategy
   pdlp::pdlp_initial_scaling_strategy_t<i_t, f_t> initial_scaling_strategy_;

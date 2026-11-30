@@ -2638,7 +2638,7 @@ void pdlp_solver_t<i_t, f_t>::project_initial_primal_transform()
 template <typename i_t, typename f_t>
 void pdlp_solver_t<i_t, f_t>::prepare_batch_layout_for_evaluation()
 {
-  if (!batch_mode_) { return; }
+  cuopt_assert(batch_mode_, "prepare_batch_layout_for_evaluation requires batch mode");
   // Primal/dual iterates and scaled problem fields are row-major for PDHG.
   // Termination, restart, and swap_context / resize_context read column-major blocks.
   // The unscaled problem fields (problem_ptr->) stay column-major permanently.
@@ -2657,7 +2657,7 @@ void pdlp_solver_t<i_t, f_t>::prepare_batch_layout_for_evaluation()
 template <typename i_t, typename f_t>
 void pdlp_solver_t<i_t, f_t>::restore_batch_layout_for_pdhg()
 {
-  if (!batch_mode_) { return; }
+  cuopt_assert(batch_mode_, "restore_batch_layout_for_pdhg requires batch mode");
 
   // Termination and restart are done. PDHG iterates in row-major layout.
   transpose_primal_dual_to_row(pdhg_solver_.get_potential_next_primal_solution(),
@@ -2761,9 +2761,9 @@ void pdlp_solver_t<i_t, f_t>::scale_iterates_for_solver(bool include_average)
 }
 
 template <typename i_t, typename f_t>
-void pdlp_solver_t<i_t, f_t>::pdlp_restart(bool is_major_iteration,
-                                           bool artificial_restart,
-                                           std::vector<int>& has_restarted)
+void pdlp_solver_t<i_t, f_t>::pdlp_try_restart(bool is_major_iteration,
+                                               bool artificial_restart,
+                                               std::vector<int>& has_restarted)
 {
   if (settings_.hyper_params.restart_strategy ==
         static_cast<int>(
@@ -3082,20 +3082,6 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     CUOPT_LOG_INFO(
       "   Iter   Primal Obj.      Dual Obj.       Gap     Primal Res.  Dual Res.   Time");
   }
-  /*
-  int nb_consecutive_minor_iterations = settings_.hyper_params.major_iteration - 1;
-  while (true) {
-    for(int i = 0; i < nb_consecutive_minor_iterations; i++)
-      take_minor_step();
-    take_major_step();
-    if (check_termination(): return);
-    if (should_restart()) {
-      perform_restart();
-      take_major_step();
-    }
-  }
-  */
-
 
   while (true) {
     PDLP_DEBUG_LOG("Step", total_pdlp_iterations_);
@@ -3127,7 +3113,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
           "dual_step_size", dual_step_size_.data(), dual_step_size_.size(), std::cout);
       }
 
-      // Update the average solution if needed, return true if the average solution should be re-scaled
+      // Update the average solution if needed, return true if the average solution should be re-scaled later
       bool should_rescale_average = prepare_average_solution();
 
       // In case of batch mode, primal/dual iterates and scaled problem fields are ROW-major
@@ -3143,7 +3129,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
                      pdhg_solver_.get_potential_next_dual_solution());
 
       // We go back to the unscaled problem here.
-      // Evaluation is done on the unscaled problem and solutions.
+      // Evaluation is done on the unscaled problem and solutions to ensure we don't terminate with an unscaled solution that is not respecting the termination criterias.
       unscale_iterates_for_evaluation(should_rescale_average);
 
       PDLP_DEBUG_LOG("after scale slack", pdhg_solver_.get_dual_slack());
@@ -3171,10 +3157,10 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
         scale_iterates_for_solver(!settings_.hyper_params.never_restart_to_average);
       }
 
-      pdlp_restart(is_major_iteration, artificial_restart_check_main_loop, has_restarted);
+      pdlp_try_restart(is_major_iteration, artificial_restart_check_main_loop, has_restarted);
 
       if (!settings_.hyper_params.rescale_for_restart) {
-        scale_iterates_for_solver(false);
+        scale_iterates_for_solver(/*include_average=*/false); // No need to scale the average solution here
       }
 
       const bool checkpoint_restarted = std::any_of(
