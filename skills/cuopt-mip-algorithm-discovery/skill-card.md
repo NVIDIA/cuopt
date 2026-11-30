@@ -1,5 +1,5 @@
 ## Description: <br>
-Run an autonomous research loop to find the best cuOpt solve strategy for MIP instances from the same family of instances, improving feasible solution quality and reducing optimality gaps. <br>
+Run an autonomous research loop to find the best cuOpt solve strategy for MIP instances from the same family, improving feasible solution quality and reducing optimality gaps. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 Apache 2.0 <br>
 ## Use Case: <br>
-Developers, optimization engineers, and researchers using NVIDIA cuOpt use this skill to have an agent iteratively reformulate models, tune solver settings, and test custom algorithms on a family of MIP instances, producing a validated best-strategy solve.py, experiment artifacts, a summary, and a progress dashboard. <br>
+Developers, operations-research engineers, and optimization practitioners use this skill to have an agent iteratively reformulate, tune, and orchestrate cuOpt solves on a family of MIP instances within a time budget, producing a best-found solve.py, experiment artifacts, a summary, and a progress dashboard. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -25,7 +25,8 @@ Risk: Review before execution as proposals could introduce incorrect or misleadi
 Mitigation: Review and scan skill before deployment. <br>
 
 ## Reference(s): <br>
-- [cuOpt installation guide](https://docs.nvidia.com/cuopt/user-guide/latest/install.html) <br>
+- [cuOpt Python installation](https://docs.nvidia.com/cuopt/user-guide/latest/install.html) <br>
+- [cuOpt User Guide](https://docs.nvidia.com/cuopt/user-guide/latest/introduction.html) <br>
 - [scripts/solve.py](scripts/solve.py) <br>
 - [scripts/evaluate.py](scripts/evaluate.py) <br>
 - [scripts/check_modifications.py](scripts/check_modifications.py) <br>
@@ -35,9 +36,9 @@ Mitigation: Review and scan skill before deployment. <br>
 
 ## Skill Output: <br>
 **Output Type(s):** [Code, Files, Shell commands, Analysis] <br>
-**Output Format:** [Python solve.py script, experiment directories with metrics.csv/report.json, Markdown summary.md, and an HTML dashboard] <br>
+**Output Format:** [Python solve.py script, experiment directories with metrics.csv and report.json, Markdown summary.md, and an HTML dashboard] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [Solutions are checked for feasibility against the original instance; dual bounds are not verified by the harness and must be reviewed by the user.] <br>
+**Other Properties Related to Output:** [Harness validates solution feasibility but not dual bounds; the user must review the final solve to confirm reported bounds are valid.] <br>
 
 ## Evaluation Agents Used: <br>
 - Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`) <br>
@@ -46,7 +47,7 @@ Mitigation: Review and scan skill before deployment. <br>
 
 
 ## Evaluation Tasks: <br>
-3 evaluation tasks (3 positive), 1 attempt per task, each task attempt run in its own isolated sandbox pod (`k8s-sandbox`); each task was also attempted without the skill as a baseline. <br>
+3 evaluation tasks (3 positive), 1 attempt per task, each in its own isolated sandbox pod (environment `k8s-sandbox`); evaluator version `1.6.10`, evaluation date 2026-11-30. <br>
 
 ## Evaluation Metrics Used: <br>
 Reported benchmark dimensions: <br>
@@ -70,24 +71,20 @@ Underlying evaluation signals used in this run: <br>
 ## Evaluation Results: <br>
 > ✅ **Overall verdict: PASS — Recommended for publication**
 
-### Publication Recommendation
-
-Recommended for publication based on the completed evaluation evidence in this report.
+**Publication Recommendation:** Recommended for publication based on the completed evaluation evidence in this report.
 
 ### Results at a Glance
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 94.6% — baseline ran, but no comparable score was available; uplift unavailable | 90.4% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 94.9% — baseline ran, but no comparable score was available; uplift unavailable | 93.8% — baseline ran, but no comparable score was available; uplift unavailable |
 | Security | 100.0% → 100.0% (±0.0 points) | 100.0% → 100.0% (±0.0 points) |
-| Correctness | 40.0% → 100.0% (+60.0 points) | 46.7% → 100.0% (+53.3 points) |
-| Discoverability | 91.7% — baseline ran, but no comparable score was available; uplift unavailable | 95.0% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 27.8% → 83.3% (+55.5 points) | 0.0% → 61.1% (+61.1 points) |
-| Efficiency | 98.0% — baseline ran, but no comparable score was available; uplift unavailable | 96.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Correctness | 40.0% → 100.0% (+60.0 points) | 53.3% → 100.0% (+46.7 points) |
+| Discoverability | 100.0% — baseline ran, but no comparable score was available; uplift unavailable | 95.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 27.8% → 94.5% (+66.7 points) | 22.2% → 77.8% (+55.6 points) |
+| Efficiency | 80.2% — baseline ran, but no comparable score was available; uplift unavailable | 96.0% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
-
-Example: `47.0% → 92.0% (+45.0 points)` means the skill-assisted run scored 92.0%, 45.0 percentage points above its 47.0% no-skill baseline.
 
 ### Comparison details
 
@@ -96,9 +93,9 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 98.3% → 95.9% (-2.4 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 98.3% → 93.7% (-4.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 84.4% → 92.0% (+7.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 87.1% → 92.0% (+4.9 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ### Tier Status
 
