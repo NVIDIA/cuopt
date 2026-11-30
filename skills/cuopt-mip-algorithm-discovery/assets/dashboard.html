@@ -232,7 +232,7 @@ const SCHEMA=6, CACHE_KEY='cuopt-observatory-v6:'+location.pathname;
 const panels=new Map(),pendingReads=new Map();
 let data={schema:SCHEMA,source:'',loadedAt:null,experiments:[],warnings:[],campaignFiles:{}};
 let root=null,busy=false,downloading=false,revision=0,lastRendered=-1,renderTimer=null,rendering=null;
-let listingSupported=null;
+let listingSupported=null,discoveryCursor=1;
 let refreshAbort=null;
 function num(value) {
  if(value===null||value===undefined)return NaN;
@@ -329,7 +329,9 @@ async function loadExperiment(name,force=false,listed=false){
   // Read only pending instance metrics when a listed experiment has no aggregate CSV yet.
   if(rows===null&&listed){
    const known=[...new Set(data.experiments.flatMap(e=>e.instances.map(i=>i.name)))];
-   const inputs=new URL('../instances/',root),listing=await readText(inputs);if(listing)known.push(...listingNames(listing,inputs,/\.(mps|lp|qps)(\.(gz|bz2))?$/i));
+   const inputs=new URL('../instances/',root);
+   try{const listing=await readText(inputs);if(listing)known.push(...listingNames(listing,inputs,/\.(mps|lp|qps)(\.(gz|bz2))?$/i));}
+   catch(error){if(refreshAbort?.signal.aborted)throw error;warn('Input inventory: '+error.message);}
    const available=[];
    await pool([...new Set(known)],async instance=>{const path=`${name}/artifacts/${encodeURIComponent(instanceStem(instance))}/metrics.json`,metrics=await readJSON(new URL(path,root));if(metrics)available.push({name:instance,row:metrics});},3);
    if(available.length)instances=available;
@@ -421,11 +423,12 @@ async function collect(force=false){
  if(listed){const names=new Set(listed);retain(e=>names.has(e.name));await pool(listed,name=>loadExperiment(name,force,true));return;}
  // Revisit gaps below the highest known ID as well as probing for new experiments.
  const highest=Math.max(0,...data.experiments.map(e=>e.id));
- let start=1,found=true;
+ let start=discoveryCursor,found=true;
  while(found||start<=highest){
   const batch=Array.from({length:16},(_,i)=>'experiment_'+String(start+i).padStart(3,'0'));found=false;
-  await pool(batch,async name=>{if(await loadExperiment(name,force))found=true;});start+=16;
+  await pool(batch,async name=>{if(await loadExperiment(name,force))found=true;});discoveryCursor=start+=16;
  }
+ discoveryCursor=1;
 }
 function reportCompletedAt(report){
  const timestamp=typeof report?.completed_at==='string'?Date.parse(report.completed_at):NaN;
