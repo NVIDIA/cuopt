@@ -2676,13 +2676,13 @@ template <typename i_t, typename f_t>
 bool pdlp_solver_t<i_t, f_t>::prepare_average_solution()
 {
   // Nothing to do if never_restart_to_average
-  if (settings_.hyper_params.never_restart_to_average) {return false;}
+  if (settings_.hyper_params.never_restart_to_average) { return false; }
 
   // A warm start already filled the average on the first step.
   const bool warm_start_was_given = settings_.get_pdlp_warm_start_data().is_populated();
-  const bool rescale_average = internal_solver_iterations_ > 0 || !warm_start_was_given;
+  const bool rescale_average      = internal_solver_iterations_ > 0 || !warm_start_was_given;
 
-  // We were given a warm_start average and we are on the first iteration 
+  // We were given a warm_start average and we are on the first iteration
   if (!rescale_average) { return false; }
 
   // Scaling the weighted average and unscaling it again is not exact in floating point
@@ -2726,10 +2726,9 @@ void pdlp_solver_t<i_t, f_t>::unscale_iterates_for_evaluation(bool include_avera
         sub.pdhg_solver_.get_dual_slack());
     });
   } else {
-    initial_scaling_strategy_.unscale_solutions(
-      pdhg_solver_.get_potential_next_primal_solution(),
-      pdhg_solver_.get_potential_next_dual_solution(),
-      pdhg_solver_.get_dual_slack());
+    initial_scaling_strategy_.unscale_solutions(pdhg_solver_.get_potential_next_primal_solution(),
+                                                pdhg_solver_.get_potential_next_dual_solution(),
+                                                pdhg_solver_.get_dual_slack());
   }
 }
 
@@ -2753,10 +2752,9 @@ void pdlp_solver_t<i_t, f_t>::scale_iterates_for_solver(bool include_average)
         sub.pdhg_solver_.get_dual_slack());
     });
   } else {
-    initial_scaling_strategy_.scale_solutions(
-      pdhg_solver_.get_potential_next_primal_solution(),
-      pdhg_solver_.get_potential_next_dual_solution(),
-      pdhg_solver_.get_dual_slack());
+    initial_scaling_strategy_.scale_solutions(pdhg_solver_.get_potential_next_primal_solution(),
+                                              pdhg_solver_.get_potential_next_dual_solution(),
+                                              pdhg_solver_.get_dual_slack());
   }
 }
 
@@ -2766,25 +2764,23 @@ void pdlp_solver_t<i_t, f_t>::pdlp_try_restart(bool is_major_iteration,
                                                std::vector<int>& has_restarted)
 {
   if (settings_.hyper_params.restart_strategy ==
-        static_cast<int>(
-          pdlp::pdlp_restart_strategy_t<i_t, f_t>::restart_strategy_t::NO_RESTART) ||
+        static_cast<int>(pdlp::pdlp_restart_strategy_t<i_t, f_t>::restart_strategy_t::NO_RESTART) ||
       !(is_major_iteration || artificial_restart)) {
     return;
   }
 
-  restart_strategy_.compute_restart(
-    pdhg_solver_,
-    unscaled_primal_avg_solution_,
-    unscaled_dual_avg_solution_,
-    total_pdlp_iterations_,
-    primal_step_size_,
-    dual_step_size_,
-    primal_weight_,
-    step_size_,
-    current_termination_strategy_.get_convergence_information(),
-    average_termination_strategy_.get_convergence_information(),
-    best_primal_weight_,
-    has_restarted);
+  restart_strategy_.compute_restart(pdhg_solver_,
+                                    unscaled_primal_avg_solution_,
+                                    unscaled_dual_avg_solution_,
+                                    total_pdlp_iterations_,
+                                    primal_step_size_,
+                                    dual_step_size_,
+                                    primal_weight_,
+                                    step_size_,
+                                    current_termination_strategy_.get_convergence_information(),
+                                    average_termination_strategy_.get_convergence_information(),
+                                    best_primal_weight_,
+                                    has_restarted);
 }
 
 template <typename i_t, typename f_t>
@@ -3113,7 +3109,8 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
           "dual_step_size", dual_step_size_.data(), dual_step_size_.size(), std::cout);
       }
 
-      // Update the average solution if needed, return true if the average solution should be re-scaled later
+      // Update the average solution if needed, return true if the average solution should be
+      // re-scaled later
       bool should_rescale_average = prepare_average_solution();
 
       // In case of batch mode, primal/dual iterates and scaled problem fields are ROW-major
@@ -3129,7 +3126,8 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
                      pdhg_solver_.get_potential_next_dual_solution());
 
       // We go back to the unscaled problem here.
-      // Evaluation is done on the unscaled problem and solutions to ensure we don't terminate with an unscaled solution that is not respecting the termination criterias.
+      // Evaluation is done on the unscaled problem and solutions to ensure we don't terminate with
+      // an unscaled solution that is not respecting the termination criterias.
       unscale_iterates_for_evaluation(should_rescale_average);
 
       PDLP_DEBUG_LOG("after scale slack", pdhg_solver_.get_dual_slack());
@@ -3146,7 +3144,9 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       }
 
       // Check for termination
-      if (auto termination_solution = check_termination(timer)) { return std::move(*termination_solution); }
+      if (auto termination_solution = check_termination(timer)) {
+        return std::move(*termination_solution);
+      }
 
       const auto& convergence      = current_termination_strategy_.get_convergence_information();
       const f_t reduced_matrix_kkt = std::max({convergence.get_relative_l2_primal_residual_value(),
@@ -3160,7 +3160,8 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       pdlp_try_restart(is_major_iteration, artificial_restart_check_main_loop, has_restarted);
 
       if (!settings_.hyper_params.rescale_for_restart) {
-        scale_iterates_for_solver(/*include_average=*/false); // No need to scale the average solution here
+        scale_iterates_for_solver(
+          /*include_average=*/false);  // No need to scale the average solution here
       }
 
       const bool checkpoint_restarted = std::any_of(
