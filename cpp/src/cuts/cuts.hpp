@@ -33,7 +33,9 @@
 namespace cuopt::mathematical_optimization::mip {
 template <typename i_t, typename f_t>
 struct clique_table_t;
-}
+template <typename i_t, typename f_t>
+class probing_cache_t;
+}  // namespace cuopt::mathematical_optimization::mip
 
 namespace cuopt::mathematical_optimization::mip {
 
@@ -110,6 +112,14 @@ struct probing_implied_bound_t {
   std::vector<f_t> one_lower_bound;
   std::vector<f_t> one_upper_bound;
 };
+
+// Extract probing cache into CPU-only CSR struct for implied bounds cuts
+template <typename i_t, typename f_t>
+void extract_probing_implied_bounds(
+  const std::vector<i_t>& reverse_original_ids,
+  const simplex::user_problem_t<i_t, f_t>& branch_and_bound_problem,
+  const probing_cache_t<i_t, f_t>& probing_cache,
+  probing_implied_bound_t<i_t, f_t>& probing_implied_bound);
 
 template <typename i_t, typename f_t>
 struct inequality_t {
@@ -668,8 +678,6 @@ class flow_cover_generation_t {
     in_c1.clear();
     in_c2.clear();
     ubar_candidates.clear();
-    in_l1.clear();
-    in_l2.clear();
     best_in_l1.clear();
     best_in_l2.clear();
     simple_generalized_flow_cover_in_l2.clear();
@@ -717,8 +725,6 @@ class flow_cover_generation_t {
   std::vector<uint8_t> in_c1;
   std::vector<uint8_t> in_c2;
   std::vector<f_t> ubar_candidates;
-  std::vector<uint8_t> in_l1;
-  std::vector<uint8_t> in_l2;
   std::vector<uint8_t> best_in_l1;
   std::vector<uint8_t> best_in_l2;
   std::vector<uint8_t> simple_generalized_flow_cover_in_l2;
