@@ -28,6 +28,7 @@ enum class dim_t {
   MISMATCH,
   BREAK,
   VEHICLE_FIXED_COST,
+  ONBOARD_CONFLICT,
   SIZE
 };
 
@@ -226,6 +227,11 @@ struct break_dimension_info_t {
   constexpr bool has_constraints() const { return has_breaks; };
 };
 
+struct onboard_conflict_dimension_info_t {
+  bool enabled = false;
+  HDI bool has_constraints() const { return enabled; }
+};
+
 struct vehicle_fixed_cost_dimension_info_t {
   constexpr bool has_constraints() const { return false; };
 };
@@ -260,6 +266,8 @@ static HDI const auto& get_dimension_of(const T& obj) noexcept
     return obj.break_dim;
   } else if constexpr (I == dim_t::VEHICLE_FIXED_COST) {
     return obj.vehicle_fixed_cost_dim;
+  } else if constexpr (I == dim_t::ONBOARD_CONFLICT) {
+    return obj.onboard_conflict_dim;
   }
 }
 
@@ -297,6 +305,8 @@ constexpr auto dim_to_string() noexcept
     return "Break dimension";
   } else if constexpr (I == (int)dim_t::VEHICLE_FIXED_COST) {
     return "Vehicle cost dimension";
+  } else if constexpr (I == (int)dim_t::ONBOARD_CONFLICT) {
+    return "Onboard pickup-delivery groups";
   }
 }
 
@@ -406,6 +416,7 @@ class enabled_dimensions_t {
   service_time_dimension_info_t service_time_dim;
   mismatch_dimension_info_t mismatch_dim;
   break_dimension_info_t break_dim;
+  onboard_conflict_dimension_info_t onboard_conflict_dim;
   vehicle_fixed_cost_dimension_info_t vehicle_fixed_cost_dim;
 
   objective_cost_t objective_weights;

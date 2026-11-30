@@ -1,6 +1,6 @@
 /* clang-format off */
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: Apache-2.0
  */
 /* clang-format on */
@@ -78,7 +78,30 @@ struct injection_info_t {
         added_node_ids.insert(tmp_routes[j]);
       }
 
+      desired_vehicle_ids.push_back(curr_vehicle_id);
+      sol_routes.push_back({sol_n_routes++, new_route});
+
       if (p->order_info.is_pdp()) {
+        if (p->dimensions_info.onboard_conflict_dim.has_constraints()) {
+          std::set<int> open_pickups;
+          for (const auto& route : sol_routes) {
+            open_pickups.clear();
+            for (const auto& task : route.second) {
+              if (task.is_pickup()) {
+                open_pickups.insert(task.node());
+              } else {
+                cuopt_expects(
+                  open_pickups.erase(p->get_brother_node_info(task).node()) == 1,
+                  error_type_t::ValidationError,
+                  "Initial solution delivers a request before its pickup on that vehicle");
+              }
+            }
+            cuopt_expects(
+              open_pickups.empty(),
+              error_type_t::ValidationError,
+              "Initial solution must serve both tasks of a request on the same vehicle");
+          }
+        }
         for (int node_id : added_node_ids) {
           int brother_id = p->get_brother_node_info(p->get_node_info_of_node(node_id)).node();
           auto cond      = added_node_ids.count(brother_id) > 0;
@@ -89,8 +112,6 @@ struct injection_info_t {
         }
       }
 
-      desired_vehicle_ids.push_back(curr_vehicle_id);
-      sol_routes.push_back({sol_n_routes++, new_route});
       cuopt_expects(sol_n_routes <= p->get_fleet_size(),
                     error_type_t::ValidationError,
                     "One solution has more vehicles than the fleet size");

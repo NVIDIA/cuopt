@@ -191,6 +191,14 @@
     }
   }
   {
+    const auto* _chunk = take_top(static_cast<int32_t>(cuopt::remote::FIELD_PICKUP_DELIVERY_GROUPS));
+    if (_chunk) {
+      decode_i32(*_chunk, p.pickup_delivery_groups);
+    } else {
+      copy_repeated_to_vector(pb.pickup_delivery_groups(), p.pickup_delivery_groups);
+    }
+  }
+  {
     const auto* _chunk = take_top(static_cast<int32_t>(cuopt::remote::FIELD_BREAK_LOCATIONS));
     if (_chunk) {
       decode_i32(*_chunk, p.break_locations);

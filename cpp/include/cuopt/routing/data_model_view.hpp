@@ -14,6 +14,7 @@
 #include <raft/core/handle.hpp>
 
 #include <unordered_set>
+#include <vector>
 namespace cuopt {
 namespace CUOPT_EXPORT routing {
 
@@ -299,6 +300,17 @@ class data_model_view_t {
    * @param[in] delivery_indices  device memory pointer to delivery indices
    */
   void set_pickup_delivery_pairs(i_t const* pickup_indices, i_t const* delivery_indices);
+
+  /**
+   * Set one nonnegative host group ID per pickup–delivery pair in pair order.
+   * Only orders in the same group may be onboard together. Empty input clears the rule.
+   */
+  void set_pickup_delivery_groups(std::vector<i_t> group_ids);
+
+  const std::vector<i_t>& get_pickup_delivery_groups() const noexcept
+  {
+    return pickup_delivery_groups_;
+  }
 
   /**
    * @brief Control if vehicles return to the depot after the last stop for
@@ -695,6 +707,7 @@ class data_model_view_t {
   i_t const* break_locations_{nullptr};
   i_t n_break_locations_{};
   std::vector<detail::break_dimension_t<i_t, f_t>> break_dimensions_{};
+  std::vector<i_t> pickup_delivery_groups_;
   i_t const* pickup_indices_{nullptr};
   i_t const* delivery_indices_{nullptr};
   detail::vehicle_time_window_t<i_t, f_t> vehicle_tw_{};

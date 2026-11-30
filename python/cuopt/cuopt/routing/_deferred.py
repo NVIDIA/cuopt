@@ -61,6 +61,7 @@ _SETTERS = (
     "set_order_prizes",
     "set_order_service_times",
     "set_order_time_windows",
+    "set_pickup_delivery_groups",
     "set_pickup_delivery_pairs",
     "set_skip_first_trips",
     "set_vehicle_fixed_costs",
@@ -176,6 +177,18 @@ class _DeferredDataModel:
     # -- transient build (never cached; see module docstring) --
     def _build(self):
         """Build a fresh device (Cython) data model by replaying the calls."""
+        configs = self._recorded("set_pickup_delivery_groups")
+        if configs and configs[-1][0].size:
+            pickup_delivery = self._recorded("set_pickup_delivery_pairs")
+            depot_included = not self._recorded("set_order_locations")
+            expected = (self.get_num_orders() - depot_included) // 2
+            if pickup_delivery and any(
+                len(indices) != expected for indices in pickup_delivery[-1]
+            ):
+                raise ValueError(
+                    "Pickup and delivery indices must cover all order pairs"
+                )
+
         model = _built_cls()(*self._init_args)
         for name, args, kwargs in self._calls:
             getattr(model, name)(*args, **kwargs)

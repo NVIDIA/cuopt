@@ -65,6 +65,7 @@ cdef extern from "cuopt/routing/solve.hpp" namespace "cuopt::routing":
             const i_t* break_locations, i_t n_break_locations
         ) except +
         void set_vehicle_types(const uint8_t* vehicle_types) except +
+        void set_pickup_delivery_groups(vector[int] group_ids) except +
         void set_pickup_delivery_pairs(
             const i_t* pickup_indices, const i_t* delivery_indices
         ) except +

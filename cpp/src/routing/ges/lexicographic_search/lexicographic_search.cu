@@ -184,8 +184,7 @@ __global__ void lexicographic_search(typename solution_t<i_t, f_t, REQUEST>::vie
     temp_node = node_stack.s_route.get_node(start_idx);
     ++node_stack.stack_top;
     if (!node_stack.template is_stack_top_insertion<REQUEST>()) {
-      if (!node_stack.s_route.get_node(start_idx - 1)
-             .forward_feasible(node_stack.s_route.vehicle_info())) {
+      if (!node_stack.partial_forward_feasible(node_stack.s_route.get_node(start_idx - 1))) {
         continue;
       }
       copy_forward_data(temp_node, node_stack.s_route.get_node(start_idx - 1));
@@ -223,8 +222,8 @@ __global__ void lexicographic_search(typename solution_t<i_t, f_t, REQUEST>::vie
     if (node_stack.template is_stack_top_insertion<REQUEST>()) {
       node_stack.calculate_forward_to_delivery(start_idx, temp_node);
       cuopt_assert(node_stack.check_dim_to_delivery(start_idx, temp_node), "Mismatch");
-      if (!temp_node.forward_feasible(node_stack.s_route.vehicle_info()) ||
-          !node_stack.delivery_node.forward_feasible(node_stack.s_route.vehicle_info())) {
+      if (!node_stack.partial_forward_feasible(temp_node) ||
+          !node_stack.partial_forward_feasible(node_stack.delivery_node)) {
         continue;
       }
     }
@@ -268,7 +267,8 @@ __global__ void lexicographic_search(typename solution_t<i_t, f_t, REQUEST>::vie
         }
         // feasible combine checks whether the top of the stack is feasible to combine with next
         // node in the route
-        if (node_t<i_t, f_t, REQUEST>::feasible_combine(
+        if (node_stack.has_complete_group_edit() &&
+            node_t<i_t, f_t, REQUEST>::feasible_combine(
               from_node,
               node_stack.s_route.get_node(node_stack.top().intra_idx + 1),
               node_stack.s_route.vehicle_info(),

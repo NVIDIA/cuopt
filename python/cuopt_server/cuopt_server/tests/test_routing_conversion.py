@@ -189,3 +189,28 @@ def test_host_optimization_model_updates_are_unimplemented():
     ):
         with pytest.raises(NotImplementedError):
             getattr(model, name)()
+
+
+def test_onboard_conflicts_survive_rest_conversion():
+    cost = np.ones((5, 5), dtype=np.int32)
+    np.fill_diagonal(cost, 0)
+    optimization_data = conversion.populate_optimization_data(
+        cost_matrix_data=CostMatrices(data={0: cost.tolist()}),
+        fleet_data=FleetData(vehicle_locations=[[0, 0]]),
+        task_data=TaskData(
+            task_locations=[1, 2, 3, 4],
+            pickup_and_delivery_pairs=[[0, 1], [2, 3]],
+            pickup_delivery_groups=[40, 70],
+        ),
+        solver_config=SolverSettingsConfig(time_limit=1),
+    )
+    prepared, cost_matrix, travel_time_matrix, _ = (
+        conversion.prep_optimization_data(optimization_data)
+    )
+    _, data_model = conversion.create_data_model(
+        prepared,
+        cost_matrix=cost_matrix,
+        travel_time_matrix=travel_time_matrix,
+    )
+    summary = problem_summary(data_model)
+    assert summary["pickup_delivery_groups"] == [40, 70]

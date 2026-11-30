@@ -209,6 +209,15 @@ cpu_routing_problem_t::to_device(raft::handle_t* handle) const
     data->service_times.push_back(std::move(d));
   }
 
+  if (!pickup_delivery_groups.empty()) {
+    const auto expected_pairs = (orders - static_cast<int>(order_locations.empty())) / 2;
+    if (pickup_indices.size() != static_cast<size_t>(expected_pairs) ||
+        delivery_indices.size() != static_cast<size_t>(expected_pairs)) {
+      throw std::invalid_argument(
+        "Pickup-delivery groups require one value per pickup-delivery pair");
+    }
+    view.set_pickup_delivery_groups(pickup_delivery_groups);
+  }
   if (!pickup_indices.empty() && !delivery_indices.empty()) {
     data->pickup_indices   = copy_vector(pickup_indices, stream);
     data->delivery_indices = copy_vector(delivery_indices, stream);
@@ -246,11 +255,11 @@ cpu_routing_problem_t::to_device(raft::handle_t* handle) const
   for (auto const& ub : uniform_breaks) {
     auto n_dims = static_cast<int32_t>(ub.load_window_active.size());
     if ((n_dims == 0 && (!ub.load_window_min.empty() || !ub.load_window_max.empty())) ||
-        (n_dims > 0 &&
-         (n_dims != static_cast<int32_t>(capacity_dimensions.size()) ||
-          ub.load_window_min.size() != static_cast<size_t>(n_dims) * fleet_size ||
-          ub.load_window_max.size() != static_cast<size_t>(n_dims) * fleet_size))) {
-      throw std::invalid_argument("cpu_routing_problem_t::to_device: invalid uniform break load windows");
+        (n_dims > 0 && (n_dims != static_cast<int32_t>(capacity_dimensions.size()) ||
+                        ub.load_window_min.size() != static_cast<size_t>(n_dims) * fleet_size ||
+                        ub.load_window_max.size() != static_cast<size_t>(n_dims) * fleet_size))) {
+      throw std::invalid_argument(
+        "cpu_routing_problem_t::to_device: invalid uniform break load windows");
     }
     auto d_e = copy_vector(ub.earliest, stream);
     auto d_l = copy_vector(ub.latest, stream);
@@ -281,11 +290,11 @@ cpu_routing_problem_t::to_device(raft::handle_t* handle) const
     for (auto const& brk : breaks) {
       auto n_dims = static_cast<int32_t>(brk.load_window_active.size());
       if ((n_dims == 0 && (!brk.load_window_min.empty() || !brk.load_window_max.empty())) ||
-          (n_dims > 0 &&
-           (n_dims != static_cast<int32_t>(capacity_dimensions.size()) ||
-            brk.load_window_min.size() != static_cast<size_t>(n_dims) ||
-            brk.load_window_max.size() != static_cast<size_t>(n_dims)))) {
-        throw std::invalid_argument("cpu_routing_problem_t::to_device: invalid vehicle break load windows");
+          (n_dims > 0 && (n_dims != static_cast<int32_t>(capacity_dimensions.size()) ||
+                          brk.load_window_min.size() != static_cast<size_t>(n_dims) ||
+                          brk.load_window_max.size() != static_cast<size_t>(n_dims)))) {
+        throw std::invalid_argument(
+          "cpu_routing_problem_t::to_device: invalid vehicle break load windows");
       }
       auto d_locs            = copy_vector(brk.locations, stream);
       int32_t n_locs         = d_locs ? static_cast<int32_t>(d_locs->size()) : 0;
@@ -293,18 +302,17 @@ cpu_routing_problem_t::to_device(raft::handle_t* handle) const
       auto d_active          = copy_vector(brk.load_window_active, stream);
       auto d_min             = copy_vector(brk.load_window_min, stream);
       auto d_max             = copy_vector(brk.load_window_max, stream);
-      view.add_vehicle_break(
-        vehicle_id,
-        brk.earliest,
-        brk.latest,
-        brk.duration,
-        loc_ptr,
-        n_locs,
-        false,
-        d_active ? d_active->data() : nullptr,
-        d_min ? d_min->data() : nullptr,
-        d_max ? d_max->data() : nullptr,
-        n_dims);
+      view.add_vehicle_break(vehicle_id,
+                             brk.earliest,
+                             brk.latest,
+                             brk.duration,
+                             loc_ptr,
+                             n_locs,
+                             false,
+                             d_active ? d_active->data() : nullptr,
+                             d_min ? d_min->data() : nullptr,
+                             d_max ? d_max->data() : nullptr,
+                             n_dims);
       if (d_locs) { data->vehicle_break_locations.push_back(std::move(d_locs)); }
       if (d_active) { data->vehicle_break_load_window_active.push_back(std::move(d_active)); }
       if (d_min) { data->vehicle_break_load_window_min.push_back(std::move(d_min)); }

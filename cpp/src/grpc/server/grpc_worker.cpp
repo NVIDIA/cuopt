@@ -459,9 +459,11 @@ static bool read_unified_chunked_from_pipe(int read_fd, DeserializedJob& dj)
       if (!apply_job_parameters(dj, req.settings())) { return false; }
       dj.enable_incumbents    = req.has_enable_incumbents() ? req.enable_incumbents() : true;
       dj.enable_set_incumbent = req.has_enable_set_incumbent() ? req.enable_set_incumbent() : false;
-    } else if (request.has_vrp_request()) {
+    } else if (request.has_vrp_request() || request.has_vrp_pickup_delivery_groups_request()) {
 #ifdef CUOPT_ENABLE_GRPC_ROUTING
-      const auto& req = request.vrp_request();
+      const auto& req = request.has_vrp_pickup_delivery_groups_request()
+                          ? request.vrp_pickup_delivery_groups_request()
+                          : request.vrp_request();
       SERVER_LOG_INFO("[Worker] IPC path: CHUNKED VRP (%zu container arrays)",
                       container_arrays.size());
       map_proto_to_routing_problem(req.problem(), dj.routing_problem, arrays, container_arrays);
@@ -559,7 +561,8 @@ static void read_problem_from_pipe(int worker_id, const JobQueueEntry& job, Dese
     if (!submit_request.ParseFromArray(request_data.data(),
                                        static_cast<int>(request_data.size())) ||
         (!submit_request.has_lp_request() && !submit_request.has_mip_request() &&
-         !submit_request.has_vrp_request())) {
+         !submit_request.has_vrp_request() &&
+         !submit_request.has_vrp_pickup_delivery_groups_request())) {
       return;
     }
     if (submit_request.has_lp_request()) {
@@ -577,7 +580,9 @@ static void read_problem_from_pipe(int worker_id, const JobQueueEntry& job, Dese
       dj.enable_set_incumbent = req.has_enable_set_incumbent() ? req.enable_set_incumbent() : false;
     } else {
 #ifdef CUOPT_ENABLE_GRPC_ROUTING
-      const auto& req = submit_request.vrp_request();
+      const auto& req = submit_request.has_vrp_pickup_delivery_groups_request()
+                          ? submit_request.vrp_pickup_delivery_groups_request()
+                          : submit_request.vrp_request();
       SERVER_LOG_INFO("[Worker] IPC path: UNARY VRP (%zu bytes)", request_data.size());
       map_proto_to_routing_problem(req.problem(), dj.routing_problem);
       map_proto_to_routing_settings(req.settings(), dj.routing_settings);

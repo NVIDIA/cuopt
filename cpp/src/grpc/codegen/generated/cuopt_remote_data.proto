@@ -126,6 +126,7 @@ enum ArrayFieldId {
   FIELD_PICKUP_INDICES = 32;            // raw int32 (little-endian on supported platforms), 4 B/elem
   FIELD_DELIVERY_INDICES = 33;          // raw int32 (little-endian on supported platforms), 4 B/elem
   FIELD_BREAK_LOCATIONS = 34;           // raw int32 (little-endian on supported platforms), 4 B/elem
+  FIELD_PICKUP_DELIVERY_GROUPS = 37;    // raw int32 (little-endian on supported platforms), 4 B/elem
 }
 
 message QuadraticConstraint {

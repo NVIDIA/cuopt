@@ -689,6 +689,28 @@ class DataModel(_DeferredDataModel):
         super().set_vehicle_types(vehicle_types)
 
     @catch_cuopt_exception
+    def set_pickup_delivery_groups(self, group_ids):
+        """Require orders onboard together to belong to the same group.
+
+        Pass one nonnegative int32 ID per pickup–delivery pair, in pair order.
+        Once all onboard orders have been delivered, the vehicle can pick up
+        orders from any group. Pass an empty array to clear the rule.
+        """
+        groups = _to_numpy_array(group_ids)
+        if groups.ndim != 1 or (
+            groups.size
+            and (
+                groups.dtype.kind not in "iu"
+                or np.any(groups < 0)
+                or np.any(groups > np.iinfo(np.int32).max)
+            )
+        ):
+            raise ValueError(
+                "group_ids must be a one-dimensional array of nonnegative int32 IDs"
+            )
+        super().set_pickup_delivery_groups(groups.astype(np.int32, copy=False))
+
+    @catch_cuopt_exception
     def set_pickup_delivery_pairs(self, pickup_indices, delivery_indices):
         """
         Set pick-up delivery pairs given by indices to the orders.

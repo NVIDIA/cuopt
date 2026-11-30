@@ -42,6 +42,7 @@
       case cuopt::remote::FIELD_ORDER_PRIZES:
       case cuopt::remote::FIELD_PICKUP_INDICES:
       case cuopt::remote::FIELD_DELIVERY_INDICES:
+      case cuopt::remote::FIELD_PICKUP_DELIVERY_GROUPS:
       case cuopt::remote::FIELD_BREAK_LOCATIONS:
         return 4;
     }

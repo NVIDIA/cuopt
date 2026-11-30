@@ -172,7 +172,10 @@ def test_uniform_break_load_windows_reject_invalid_bound_length():
             np.full(2, 20, np.int32),
             np.full(2, 5, np.int32),
             break_load_windows=[
-                {"min": np.array([0], np.int32), "max": np.array([0], np.int32)}
+                {
+                    "min": np.array([0], np.int32),
+                    "max": np.array([0], np.int32),
+                }
             ],
         )
 
@@ -311,3 +314,12 @@ def test_unmapped_setter_raises():
     dm._calls.append(("set_made_up_field", (np.array([1, 2, 3]),), {}))
     with pytest.raises(KeyError, match="set_made_up_field"):
         problem_summary(dm)
+
+
+def test_pickup_delivery_groups_replace_and_clear_in_grpc_ir():
+    dm = routing.DataModel(5, 1, 4)
+    dm.set_pickup_delivery_groups([10, 20])
+    dm.set_pickup_delivery_groups([40, 2**31 - 1])
+    assert problem_summary(dm)["pickup_delivery_groups"] == [40, 2**31 - 1]
+    dm.set_pickup_delivery_groups([])
+    assert problem_summary(dm)["pickup_delivery_groups"] == []

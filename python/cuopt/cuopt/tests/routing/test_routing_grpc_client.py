@@ -98,3 +98,59 @@ def test_invalid_job_id():
     assert client.status(missing) == grpc_routing.JobStatus.NOT_FOUND
     with pytest.raises(grpc_routing.RoutingSolveError):
         client.cancel(missing)
+
+
+def _onboard_separation_problem(overlap, locations=5):
+    model = routing.DataModel(locations, 1, 4)
+    cost = np.ones((locations, locations), dtype=np.float32)
+    np.fill_diagonal(cost, 0)
+    model.add_cost_matrix(cost)
+    model.set_order_locations(np.array([1, 2, 3, 4], np.int32))
+    model.set_pickup_delivery_pairs(
+        np.array([0, 2], np.int32), np.array([1, 3], np.int32)
+    )
+    times = np.array(
+        [10, 40, 20, 30] if overlap else [10, 20, 30, 40], np.int32
+    )
+    model.set_order_time_windows(times, times)
+    model.set_pickup_delivery_groups([10, 20])
+    return model
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+def test_remote_onboard_conflict(overlap):
+    result = _client().solve(
+        _onboard_separation_problem(overlap), {"time_limit": 2.0}
+    )
+    assert (result["status"] == 0) == (not overlap), result["status_message"]
+
+
+@pytest.mark.skipif(
+    not os.environ.get("CUOPT_GRPC_SERVER_LEGACY"),
+    reason="set CUOPT_GRPC_SERVER_LEGACY to a server without onboard conflicts",
+)
+def test_legacy_server_rejects_constrained_request():
+    host, _, port = os.environ["CUOPT_GRPC_SERVER_LEGACY"].rpartition(":")
+    client = grpc_routing.RoutingClient(host, int(port))
+    with pytest.raises(
+        grpc_routing.RoutingSolveError, match="No problem data"
+    ):
+        client.submit(_onboard_separation_problem(True), {"time_limit": 1.0})
+    assert client.solve(_small_vrp(), {"time_limit": 1.0})["status"] == 0
+
+
+@pytest.mark.skipif(
+    not os.environ.get("CUOPT_GRPC_SERVER_SMALL_MESSAGES"),
+    reason="set CUOPT_GRPC_SERVER_SMALL_MESSAGES to a server with a 4096-byte limit",
+)
+def test_onboard_conflict_with_chunked_submission():
+    host, _, port = os.environ["CUOPT_GRPC_SERVER_SMALL_MESSAGES"].rpartition(
+        ":"
+    )
+    client = grpc_routing.RoutingClient(host, int(port))
+    # The 64-by-64 float matrix exceeds a 4096-byte unary message limit.
+    result = client.solve(
+        _onboard_separation_problem(overlap=True, locations=64),
+        {"time_limit": 2.0},
+    )
+    assert result["status"] == 1, result["status_message"]

@@ -316,3 +316,27 @@ TEST(RoutingProblemMapper, ChunkRestoresFlattenedVehicleBreaks)
   EXPECT_EQ(back.vehicle_breaks[1][1].locations, (std::vector<int32_t>{1, 4}));
   EXPECT_EQ(back.vehicle_breaks[1][1].earliest, 60);
 }
+
+TEST(RoutingProblemMapper, OnboardConflictInlineAndChunked)
+{
+  auto problem                   = make_base_problem();
+  problem.pickup_delivery_groups = {101, 0, 300};
+  cuopt::remote::RoutingProblem proto;
+  cuopt::routing::cpu_routing_problem_t restored;
+
+  cuopt::routing::map_routing_problem_to_proto(problem, &proto);
+  cuopt::routing::map_proto_to_routing_problem(proto, restored);
+  EXPECT_EQ(restored.pickup_delivery_groups, problem.pickup_delivery_groups);
+
+  cuopt::routing::map_routing_problem_to_proto(problem, &proto, false, false);
+  EXPECT_EQ(proto.pickup_delivery_groups_size(), 0);
+  std::map<int32_t, std::vector<uint8_t>> arrays;
+  auto store = [&](int32_t field, const std::vector<int32_t>& values) {
+    auto& bytes = arrays[field];
+    bytes.resize(values.size() * sizeof(int32_t));
+    std::memcpy(bytes.data(), values.data(), bytes.size());
+  };
+  store(cuopt::remote::FIELD_PICKUP_DELIVERY_GROUPS, problem.pickup_delivery_groups);
+  cuopt::routing::map_proto_to_routing_problem(proto, restored, arrays, {});
+  EXPECT_EQ(restored.pickup_delivery_groups, problem.pickup_delivery_groups);
+}

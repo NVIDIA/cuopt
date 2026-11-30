@@ -34,6 +34,8 @@
                               problem.pickup_indices, upload_id, chunk_data_budget);
   chunk_top_level_typed_array(chunks, static_cast<int32_t>(cuopt::remote::FIELD_DELIVERY_INDICES),
                               problem.delivery_indices, upload_id, chunk_data_budget);
+  chunk_top_level_typed_array(chunks, static_cast<int32_t>(cuopt::remote::FIELD_PICKUP_DELIVERY_GROUPS),
+                              problem.pickup_delivery_groups, upload_id, chunk_data_budget);
   chunk_top_level_typed_array(chunks, static_cast<int32_t>(cuopt::remote::FIELD_BREAK_LOCATIONS),
                               problem.break_locations, upload_id, chunk_data_budget);
   for (size_t _i = 0; _i < problem.capacity_dimensions.size(); ++_i) {

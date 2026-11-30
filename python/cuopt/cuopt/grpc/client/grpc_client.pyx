@@ -777,6 +777,7 @@ HANDLED_SETTERS = frozenset({
     "set_order_time_windows",
     "set_vehicle_time_windows",
     "set_vehicle_locations",
+    "set_pickup_delivery_groups",
     "set_pickup_delivery_pairs",
     "add_capacity_dimension",
     "set_order_service_times",
@@ -971,6 +972,8 @@ cdef void _populate(cpu_routing_problem_t& p, data_model) except *:
         elif name == "set_vehicle_locations":
             _fill_i32(p.vehicle_start_locations, args[0])
             _fill_i32(p.vehicle_return_locations, args[1])
+        elif name == "set_pickup_delivery_groups":
+            _fill_i32(p.pickup_delivery_groups, args[0])
         elif name == "set_pickup_delivery_pairs":
             _fill_i32(p.pickup_indices, args[0])
             _fill_i32(p.delivery_indices, args[1])
@@ -1155,6 +1158,7 @@ def problem_summary(data_model):
         "order_service_times": p.order_service_times.size(),
         "pickup_indices": p.pickup_indices.size(),
         "delivery_indices": p.delivery_indices.size(),
+        "pickup_delivery_groups": _i32_to_list(p.pickup_delivery_groups),
         "capacity_dimensions": p.capacity_dimensions.size(),
         "break_locations": p.break_locations.size(),
         "uniform_breaks": p.uniform_breaks.size(),

@@ -84,7 +84,9 @@ submit_result_t grpc_client_t::submit_vrp(
   // the hard send limit, the other arrays are omitted too and sent as chunks.
   // Unified upload uses the same SolveVRPRequest as the unary RPC.
   cuopt::remote::SubmitJobRequest header;
-  auto* vrp_job = header.mutable_vrp_request();
+  const bool has_groups = !problem.pickup_delivery_groups.empty();
+  auto* vrp_job =
+    has_groups ? header.mutable_vrp_pickup_delivery_groups_request() : header.mutable_vrp_request();
   vrp_job->mutable_header()->set_version(1);
   vrp_job->mutable_header()->set_problem_category(cuopt::remote::VRP);
   map_routing_problem_to_proto(problem, vrp_job->mutable_problem(), false, true);
@@ -140,7 +142,8 @@ submit_result_t grpc_client_t::submit_vrp(
     }
   } else {
     cuopt::remote::SubmitJobRequest submit_request;
-    auto* vrp = submit_request.mutable_vrp_request();
+    auto* vrp = has_groups ? submit_request.mutable_vrp_pickup_delivery_groups_request()
+                           : submit_request.mutable_vrp_request();
     vrp->mutable_header()->set_version(1);
     vrp->mutable_header()->set_problem_category(cuopt::remote::VRP);
     map_routing_problem_to_proto(problem, vrp->mutable_problem());

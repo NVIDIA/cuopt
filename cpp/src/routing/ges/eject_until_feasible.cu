@@ -140,16 +140,20 @@ __global__ void eject_until_feasible_kernel(typename solution_t<i_t, f_t, REQUES
         if (ejected_idx < 1 || ejected_idx > n_nodes_route - 1) { ejected_idx = 1; }
       }
     } else {
-      const double excess_of_route = sh_route.get_weighted_excess(d_default_weights);
-      i_t min_node_per_thread      = -1;
-      i_t counter_per_thread       = 1;
+      // This ranking omits one task. The group score is recomputed after both
+      // endpoints of the selected pickup–delivery request have been removed.
+      infeasible_cost_t partial_weights(d_default_weights);
+      partial_weights[dim_t::ONBOARD_CONFLICT] = 0.;
+      const double excess_of_route             = sh_route.get_weighted_excess(partial_weights);
+      i_t min_node_per_thread                  = -1;
+      i_t counter_per_thread                   = 1;
       // find the ejection that causes the best reduction in excess
       for (i_t i = threadIdx.x + 1; i < n_nodes_route; i += blockDim.x) {
         const auto prev_node = sh_route.get_node(i - 1);
         const auto next_node = sh_route.get_node(i + 1);
         if (sh_route.requests().node_info[i].is_break()) { continue; }
         f_t total_excess = node_t<i_t, f_t, REQUEST>::total_excess_of_combine(
-          prev_node, next_node, sh_route.vehicle_info());
+          prev_node, next_node, sh_route.vehicle_info(), partial_weights);
         if (total_excess < excess_of_route || is_originally_feasible_route) {
           if (thread_rng.next_u32() % counter_per_thread == 0) { min_node_per_thread = i; }
           ++counter_per_thread;

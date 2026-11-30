@@ -172,6 +172,7 @@ class problem_t {
             solver_settings_t<i_t, f_t> const& solver_settings_);
 
   void populate_dimensions_info();
+  void populate_onboard_conflicts();
   void sort_viable_matrix(rmm::device_uvector<i_t>& viable_from_matrix,
                           rmm::device_uvector<i_t>& viable_to_matrix);
 
@@ -227,6 +228,7 @@ class problem_t {
 
     typename fleet_info_t<i_t, f_t>::view_t fleet_info;
     typename order_info_t<i_t, f_t>::view_t order_info;
+    raft::device_span<const i_t> onboard_events;
     raft::device_span<const i_t> pickup_indices;
     raft::device_span<const i_t> delivery_indices;
     enabled_dimensions_t dimensions_info;
@@ -249,6 +251,7 @@ class problem_t {
       v.pickup_indices   = raft::device_span<const i_t>{p_idx, (size_t)get_num_requests()};
       v.delivery_indices = raft::device_span<const i_t>{d_idx, (size_t)get_num_requests()};
     }
+    v.onboard_events  = {onboard_events.data(), onboard_events.size()};
     v.dimensions_info = dimensions_info;
     v.viables         = viables.view();
 
@@ -307,6 +310,8 @@ class problem_t {
   fleet_info_t<i_t, f_t> fleet_info;
   typename fleet_info_t<i_t, f_t>::host_t fleet_info_h;
   order_info_t<i_t, f_t> order_info;
+  std::vector<i_t> onboard_events_h;
+  rmm::device_uvector<i_t> onboard_events;
   typename order_info_t<i_t, f_t>::host_t order_info_h;
   enabled_dimensions_t dimensions_info;
 

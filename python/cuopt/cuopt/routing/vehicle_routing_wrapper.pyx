@@ -382,6 +382,10 @@ cdef class DataModel:
             <const uint8_t *> c_vehicle_types
         )
 
+    def set_pickup_delivery_groups(self, group_ids):
+        cdef vector[int] groups = group_ids.tolist()
+        self.c_data_model_view.get().set_pickup_delivery_groups(groups)
+
     def set_pickup_delivery_pairs(self, pickup_indices, delivery_indices):
         self.pickup_indices = type_cast(pickup_indices, np.int32,
                                         "pickup_indices")

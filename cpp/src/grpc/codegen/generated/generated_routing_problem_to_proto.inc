@@ -63,6 +63,9 @@
     copy_vector_to_repeated(p.delivery_indices, pb->mutable_delivery_indices());
   }
   if (include_other_arrays) {
+    copy_vector_to_repeated(p.pickup_delivery_groups, pb->mutable_pickup_delivery_groups());
+  }
+  if (include_other_arrays) {
     copy_vector_to_repeated(p.break_locations, pb->mutable_break_locations());
   }
 

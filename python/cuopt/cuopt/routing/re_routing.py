@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2022-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 import cudf
@@ -67,6 +67,13 @@ def construct_rerouting_model(
        are not initiated. For the partially fulfilled orders, we create dummy
        pickup orders at vehicle start locations
     """
+
+    configs = original_model._recorded("set_pickup_delivery_groups")
+    if configs and configs[-1][0].size:
+        raise NotImplementedError(
+            "Rerouting with pickup–delivery groups requires support "
+            "for cargo already onboard at the start of a route"
+        )
 
     # Error checking
     if new_order_data is not None:

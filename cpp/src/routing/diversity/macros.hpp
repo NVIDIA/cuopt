@@ -34,7 +34,7 @@ constexpr int BREAK = 7;
 
 constexpr int VEHICLE_FIXED_COST = 8;
 
-constexpr int NDIM = 9;
+constexpr int NDIM = static_cast<int>(cuopt::routing::detail::dim_t::SIZE);
 
 #define MACHINE_EPSILON 0.000001
 #define MOVE_EPSILON    0.0001

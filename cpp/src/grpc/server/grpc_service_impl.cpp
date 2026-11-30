@@ -23,7 +23,7 @@ class CuOptRemoteServiceImpl final : public cuopt::remote::CuOptRemoteService::S
       problem_category = cuopt::remote::LP;
     } else if (request->has_mip_request()) {
       problem_category = cuopt::remote::MIP;
-    } else if (request->has_vrp_request()) {
+    } else if (request->has_vrp_request() || request->has_vrp_pickup_delivery_groups_request()) {
       problem_category = cuopt::remote::VRP;
     } else {
       return Status(StatusCode::INVALID_ARGUMENT, "No problem data provided");
@@ -133,9 +133,12 @@ class CuOptRemoteServiceImpl final : public cuopt::remote::CuOptRemoteService::S
         return Status(StatusCode::INVALID_ARGUMENT,
                       "Chunked upload header must leave numeric arrays empty");
       }
-    } else if (job.has_vrp_request()) {
+    } else if (job.has_vrp_request() || job.has_vrp_pickup_delivery_groups_request()) {
       problem_category    = cuopt::remote::VRP;
-      const auto& problem = job.vrp_request().problem();
+      const auto& vrp     = job.has_vrp_pickup_delivery_groups_request()
+                              ? job.vrp_pickup_delivery_groups_request()
+                              : job.vrp_request();
+      const auto& problem = vrp.problem();
       for (const auto& matrix : problem.cost_matrices()) {
         if (!matrix.values().empty()) {
           return Status(StatusCode::INVALID_ARGUMENT,

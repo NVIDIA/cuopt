@@ -7,7 +7,14 @@ from enum import Enum
 from typing import Dict, List, Optional, Union
 
 import jsonref
-from pydantic import BaseModel, Extra, Field, RootModel, root_validator
+from pydantic import (
+    BaseModel,
+    Extra,
+    Field,
+    RootModel,
+    StrictInt,
+    root_validator,
+)
 
 from ..._version import __version_major_minor__
 
@@ -392,7 +399,9 @@ class FleetData(StrictModel):
             "If not set, any location can be used for the break."
         ),
     )
-    vehicle_break_load_windows: Optional[List[List[Optional[List[List[int]]]]]] = Field(
+    vehicle_break_load_windows: Optional[
+        List[List[Optional[List[List[int]]]]]
+    ] = Field(
         default=None,
         description=(
             "Optional homogeneous break load windows. Outer list indexes break dimensions,"
@@ -576,6 +585,13 @@ class TaskData(StrictModel):
             "        [dem_2_tsk_1, dem_2_tsk_2, dem_2_tsk_3]"
             " \n\n "
             "    ]"
+        ),
+    )
+    pickup_delivery_groups: Optional[List[StrictInt]] = Field(
+        default=None,
+        description=(
+            "One nonnegative int32 group ID per pickup-delivery pair. "
+            "Only orders in the same group may be onboard together."
         ),
     )
     pickup_and_delivery_pairs: Optional[List[List[int]]] = Field(

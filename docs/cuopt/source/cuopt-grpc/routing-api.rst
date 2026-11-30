@@ -49,6 +49,14 @@ is not forwarded: the solver would write that file on the server.
 the solve; the remote solve does not. Any other ``dict`` key is silently
 ignored.
 
+Pickup–delivery groups
+======================
+
+Set :meth:`cuopt.routing.DataModel.set_pickup_delivery_groups` to require
+orders onboard together to belong to the same group. The client sends these
+jobs through the ``vrp_pickup_delivery_groups_request`` variant. Older
+servers reject the submission.
+
 .. _routing-api-solution-fields:
 
 Solution Fields

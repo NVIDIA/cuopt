@@ -115,6 +115,7 @@ class OptimizationDataModel:
             "task_ids": None,
             "demand": None,
             "pickup_and_delivery_pairs": None,
+            "pickup_delivery_groups": None,
             "task_time_windows": None,
             "service_times": None,
             "prizes": None,
@@ -261,6 +262,7 @@ class OptimizationDataModel:
             .tolist()
             if self.task_data["pickup_and_delivery_pairs"] is not None
             else None,
+            "pickup_delivery_groups": self.task_data["pickup_delivery_groups"],
             "task_time_windows": self.task_data["task_time_windows"]
             .to_numpy()
             .tolist()
@@ -844,6 +846,7 @@ class OptimizationDataModel:
         task_service_times,
         prizes,
         order_vehicle_match,
+        pickup_delivery_groups=None,
     ):
         if not self.is_route_detail_set:
             return (
@@ -879,6 +882,7 @@ class OptimizationDataModel:
         )
 
         if is_valid[0]:
+            self.task_data["pickup_delivery_groups"] = pickup_delivery_groups
             if task_ids is not None:
                 self.task_data["task_ids"] = cudf.Series(task_ids)
             else:

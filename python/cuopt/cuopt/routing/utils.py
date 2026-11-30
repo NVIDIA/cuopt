@@ -546,6 +546,11 @@ def create_data_model_from_yaml(file_path):
             cudf.Series(pickup), cudf.Series(delivery)
         )
 
+    if "pickup_delivery_groups" in yaml_dict:
+        data_model.set_pickup_delivery_groups(
+            yaml_dict["pickup_delivery_groups"]
+        )
+
     if "capacity_dimensions" in yaml_dict:
         cap_dims = yaml_dict["capacity_dimensions"]
         for cnt, cap_dim in enumerate(cap_dims):  # noqa
@@ -697,6 +702,12 @@ def save_data_model_to_yaml(data_model, solver_settings, solution, fname):
         )
         write_yaml_dict_if_not_empty(
             yamldict, "pickup_delivery_pairs", pickup_delivery_pairs
+        )
+
+    groups = data_model._recorded("set_pickup_delivery_groups")
+    if groups:
+        write_yaml_dict_if_not_empty(
+            yamldict, "pickup_delivery_groups", groups[-1][0].tolist()
         )
 
     (

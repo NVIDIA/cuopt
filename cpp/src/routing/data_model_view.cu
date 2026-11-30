@@ -13,8 +13,8 @@
 #include <rmm/exec_policy.hpp>
 #include <routing/structures.hpp>
 #include <routing/utilities/check_input.hpp>
-#include <utilities/copy_helpers.hpp>
 #include <unordered_set>
+#include <utilities/copy_helpers.hpp>
 
 #include <thrust/sort.h>
 #include <thrust/unique.h>
@@ -171,8 +171,8 @@ void data_model_view_t<i_t, f_t>::add_break_dimension(i_t const* break_earliest,
                     break_load_window_max != nullptr,
                   error_type_t::ValidationError,
                   "Break load window inputs cannot be null");
-    load_window_active_h =
-      cuopt::host_copy(break_load_window_active, n_break_load_window_dims, handle_ptr_->get_stream());
+    load_window_active_h = cuopt::host_copy(
+      break_load_window_active, n_break_load_window_dims, handle_ptr_->get_stream());
   }
   if (validate_input) {
     cuopt_expects(detail::check_min_max_values(break_earliest,
@@ -203,8 +203,8 @@ void data_model_view_t<i_t, f_t>::add_break_dimension(i_t const* break_earliest,
     if (!load_window_active_h[dim]) { continue; }
     auto* min_ptr = break_load_window_min + dim * get_fleet_size();
     auto* max_ptr = break_load_window_max + dim * get_fleet_size();
-    auto min_h = cuopt::host_copy(min_ptr, get_fleet_size(), handle_ptr_->get_stream());
-    auto max_h = cuopt::host_copy(max_ptr, get_fleet_size(), handle_ptr_->get_stream());
+    auto min_h    = cuopt::host_copy(min_ptr, get_fleet_size(), handle_ptr_->get_stream());
+    auto max_h    = cuopt::host_copy(max_ptr, get_fleet_size(), handle_ptr_->get_stream());
     for (i_t vehicle_id = 0; vehicle_id < get_fleet_size(); ++vehicle_id) {
       cuopt_expects(min_h[vehicle_id] <= max_h[vehicle_id],
                     error_type_t::ValidationError,
@@ -257,8 +257,8 @@ void data_model_view_t<i_t, f_t>::add_vehicle_break(i_t vehicle_id,
                     break_load_window_max != nullptr,
                   error_type_t::ValidationError,
                   "Break load window inputs cannot be null");
-    load_window_active_h =
-      cuopt::host_copy(break_load_window_active, n_break_load_window_dims, handle_ptr_->get_stream());
+    load_window_active_h = cuopt::host_copy(
+      break_load_window_active, n_break_load_window_dims, handle_ptr_->get_stream());
     load_window_min_h =
       cuopt::host_copy(break_load_window_min, n_break_load_window_dims, handle_ptr_->get_stream());
     load_window_max_h =
@@ -412,6 +412,12 @@ void data_model_view_t<i_t, f_t>::set_pickup_delivery_pairs(i_t const* pickup_in
                 "delivery_indices input cannot be null");
   pickup_indices_   = pickup_indices;
   delivery_indices_ = delivery_indices;
+}
+
+template <typename i_t, typename f_t>
+void data_model_view_t<i_t, f_t>::set_pickup_delivery_groups(std::vector<i_t> group_ids)
+{
+  pickup_delivery_groups_ = std::move(group_ids);
 }
 
 template <typename i_t, typename f_t>

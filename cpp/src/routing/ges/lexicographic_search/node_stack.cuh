@@ -29,6 +29,8 @@ DI static void copy_forward_data(dst_t& dst, const src_t& src)
                                  std::is_same<dst_t, node_t<int, float, request_t::VRP>>::value;
 
   if constexpr (is_src_a_node && !is_dst_a_node) {
+    auto onboard = dst.onboard_data();
+    if (!onboard.empty()) { src.onboard_conflict_dim.forward.write(onboard.data()); }
     dst.cost_forward             = src.cost_dim.cost_forward;
     dst.transit_time_forward     = src.time_dim.transit_time_forward;
     dst.latest_arrival_forward   = src.time_dim.latest_arrival_forward;
@@ -42,6 +44,11 @@ DI static void copy_forward_data(dst_t& dst, const src_t& src)
       }
     });
   } else if constexpr (is_dst_a_node && !is_src_a_node) {
+    auto onboard = src.onboard_data();
+    if (!onboard.empty()) {
+      using state_t                    = std::decay_t<decltype(dst.onboard_conflict_dim.forward)>;
+      dst.onboard_conflict_dim.forward = state_t::read(onboard.data());
+    }
     dst.cost_dim.cost_forward             = src.cost_forward;
     dst.time_dim.transit_time_forward     = src.transit_time_forward;
     dst.time_dim.latest_arrival_forward   = src.latest_arrival_forward;
@@ -61,11 +68,14 @@ DI static void copy_forward_data(dst_t& dst, const src_t& src)
     dst.unavoidable_wait_forward = src.unavoidable_wait_forward;
     dst.departure_forward        = src.departure_forward;
     dst.excess_forward           = src.excess_forward;
-    for (auto i = 0; i < dst.gathered.size(); ++i) {
-      dst.gathered[i]    = src.gathered[i];
+    for (size_t i = 0; i < dst.gathered.size(); ++i) {
+      dst.gathered[i] = src.gathered[i];
+    }
+    for (size_t i = 0; i < dst.max_to_node.size(); ++i) {
       dst.max_to_node[i] = src.max_to_node[i];
     }
   } else {
+    dst.onboard_conflict_dim.forward      = src.onboard_conflict_dim.forward;
     dst.cost_dim.cost_forward             = src.cost_dim.cost_forward;
     dst.time_dim.transit_time_forward     = src.time_dim.transit_time_forward;
     dst.time_dim.latest_arrival_forward   = src.time_dim.latest_arrival_forward;
@@ -132,6 +142,9 @@ struct node_stack_t {
     raft::device_span<i_t> max_to_node;
     NodeInfo<i_t> node_info;
     // instead of dummy var, the align keyword forces struct to have it
+
+    // The capacity counters occupy the first entries, followed by optional onboard state.
+    DI auto onboard_data() const { return gathered.subspan(max_to_node.size()); }
 
     DI i_t id() const { return node_info.node(); }
 
@@ -204,6 +217,12 @@ struct node_stack_t {
     size_t sh_size =
       size_of_stack + size_of_stack_buffers_for_capacity + size_of_best_sequence + size_of_p_score;
 
+    using onboard_state_t = typename onboard_conflict_node_t<i_t, f_t>::state_t;
+    if (solution_ptr->problem_ptr->dimensions_info.onboard_conflict_dim.has_constraints()) {
+      sh_size += max_neighbors<i_t, REQUEST>(k_max) * threads_per_block_lexico *
+                 onboard_state_t::words * sizeof(i_t);
+    }
+
     if (solution_ptr->problem_ptr->dimensions_info.time_dim.has_constraints()) {
       const size_t shared_for_time_buffers =
         (2 + (max_neighbors<i_t, REQUEST>(k_max) + 1)) *
@@ -242,8 +261,11 @@ struct node_stack_t {
     });
 
     thrust::tie(p_scores, sh_ptr) = wrap_ptr_as_span<i_t>(sh_ptr, route_length);
+    using onboard_state_t         = typename onboard_conflict_node_t<i_t, f_t>::state_t;
+    const auto onboard_stride =
+      dim_info().onboard_conflict_dim.has_constraints() ? onboard_state_t::words : 0;
     thrust::tie(gathered, sh_ptr) =
-      wrap_ptr_as_span<i_t>(sh_ptr, stack.size() * n_capacity_dimensions);
+      wrap_ptr_as_span<i_t>(sh_ptr, stack.size() * (n_capacity_dimensions + onboard_stride));
     thrust::tie(max_to_node, sh_ptr) =
       wrap_ptr_as_span<i_t>(sh_ptr, stack.size() * n_capacity_dimensions);
 
@@ -264,12 +286,11 @@ struct node_stack_t {
 
   DI void set_item_stack_ptrs()
   {
-    auto n_capacity_dimensions = gathered.size() / stack.size();
-    for (i_t i = threadIdx.x; i < stack.size(); i += blockDim.x) {
-      size_t offset     = i * n_capacity_dimensions;
-      stack[i].gathered = raft::device_span<i_t>{gathered.data() + offset, n_capacity_dimensions};
-      stack[i].max_to_node =
-        raft::device_span<i_t>{max_to_node.data() + offset, n_capacity_dimensions};
+    const auto gathered_stride = gathered.size() / stack.size();
+    const auto capacity_stride = max_to_node.size() / stack.size();
+    for (size_t i = threadIdx.x; i < stack.size(); i += blockDim.x) {
+      stack[i].gathered    = gathered.subspan(i * gathered_stride, gathered_stride);
+      stack[i].max_to_node = max_to_node.subspan(i * capacity_stride, capacity_stride);
     }
     __syncthreads();
   }
@@ -602,7 +623,7 @@ struct node_stack_t {
       check_dim_between(
         from_idx, to_idx, s_route.requests().node_info[top().from_idx], temp_node.node_info()),
       "Mismatch");
-    return temp_node.forward_feasible(s_route.vehicle_info());
+    return partial_forward_feasible(temp_node);
   }
 
   template <request_t r_t, std::enable_if_t<r_t == request_t::PDP, bool> = true>
@@ -622,7 +643,7 @@ struct node_stack_t {
           from_idx, to_idx, s_route.requests().node_info[top().from_idx], temp_node.node_info()),
         "Mismatch");
     }
-    return temp_node.forward_feasible(s_route.vehicle_info());
+    return partial_forward_feasible(temp_node);
   }
 
   // temp_node is the next node after which we will insert the delivery
@@ -639,7 +660,7 @@ struct node_stack_t {
     calculate_forward_to_delivery(prev_idx + 1, temp_node);
     cuopt_assert(check_dim_to_delivery(prev_idx + 1, temp_node), "Mismatch");
 
-    return temp_node.forward_feasible(s_route.vehicle_info());
+    return partial_forward_feasible(temp_node);
   }
 
   DI bool expand_insertion(node_t<i_t, f_t, REQUEST>& temp_node)
@@ -654,7 +675,39 @@ struct node_stack_t {
 
     calculate_forward_to_delivery(to_idx, temp_node);
     cuopt_assert(check_dim_to_delivery(to_idx, temp_node), "Mismatch");
-    return temp_node.forward_feasible(s_route.vehicle_info());
+    return partial_forward_feasible(temp_node);
+  }
+
+  DI bool partial_forward_feasible(const node_t<i_t, f_t, REQUEST>& node) const
+  {
+    // The stack can temporarily omit a pickup while retaining its delivery.
+    // Its signed moments do not describe physical cargo until the pair is removed.
+    if (!dim_info().onboard_conflict_dim.has_constraints()) {
+      return node.forward_feasible(s_route.vehicle_info());
+    }
+    infeasible_cost_t weights(d_default_weights);
+    weights[dim_t::ONBOARD_CONFLICT] = 0.;
+    return node.forward_feasible(s_route.vehicle_info(), weights);
+  }
+
+  DI bool has_complete_group_edit()
+  {
+    if constexpr (REQUEST == request_t::PDP) {
+      if (!dim_info().onboard_conflict_dim.has_constraints()) { return true; }
+      if (stack_top % 2 != 1 || stack_top <= delivery_insertion_idx_in_permutation ||
+          (stack_top - 1) / 2 != n_ejected_pickups) {
+        return false;
+      }
+      for (i_t i = 0; i < stack_top; ++i) {
+        if (i == delivery_insertion_idx_in_permutation) { continue; }
+        const auto& item = get_stack_item(i);
+        if (item.node_info.is_break() ||
+            !check_paired_pickup_is_ejected(s_route.requests().brother_id(item.intra_idx))) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   // RUNTIME CHECK FUNCTIONS
@@ -730,8 +783,7 @@ struct node_stack_t {
           }
         });
         if (!advance) {
-          cuopt_assert(iter_node.forward_feasible(s_route.vehicle_info()),
-                       "Iter node is not forward feasible!");
+          cuopt_assert(partial_forward_feasible(iter_node), "Iter node is not forward feasible!");
         }
         beginning_of_hole = iter_node;
         iter_node         = next_node;
@@ -771,13 +823,12 @@ struct node_stack_t {
                 "max_to_node mismatch");
             }
           });
-          if (!iter_node.forward_feasible(s_route.vehicle_info())) {
+          if (!partial_forward_feasible(iter_node)) {
             printf("excess forward %f departure forward %f \n",
                    iter_node.time_dim.excess_forward,
                    iter_node.time_dim.departure_forward);
           }
-          cuopt_assert(iter_node.forward_feasible(s_route.vehicle_info()),
-                       "Iter node is not forward feasible!");
+          cuopt_assert(partial_forward_feasible(iter_node), "Iter node is not forward feasible!");
           cuopt_assert(delivery_copy.time_dim.forward_feasible(s_route.vehicle_info()),
                        "Delivery node is not forward time feasible!");
           auto next_node = s_route.get_node(i + 1);
@@ -845,8 +896,7 @@ struct node_stack_t {
           }
         });
         if (!advance) {
-          cuopt_assert(iter_node.forward_feasible(s_route.vehicle_info()),
-                       "Iter node is not forward feasible!");
+          cuopt_assert(partial_forward_feasible(iter_node), "Iter node is not forward feasible!");
         }
         beginning_of_hole = iter_node;
         iter_node         = next_node;

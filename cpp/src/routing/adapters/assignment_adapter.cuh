@@ -64,6 +64,12 @@ assignment_t<i_t> ges_solver_t<i_t, f_t, REQUEST>::get_ges_assignment(
     });
   }
 
+  const auto& conflict_info = problem.dimensions_info.onboard_conflict_dim;
+  std::vector<int> service_route;
+  if (conflict_info.has_constraints() && sol_status == solution_status_t::SUCCESS) {
+    service_route.assign(problem.get_num_orders(), -1);
+  }
+
   int n_routes                = 0;
   double total_objective_cost = 0.;
   detail::objective_cost_t obj_costs;
@@ -102,6 +108,44 @@ assignment_t<i_t> ges_solver_t<i_t, f_t, REQUEST>::get_ges_assignment(
       i_t skip_first_trip  = sol.problem_ptr->skip_first_trip_h[vehicle_id];
       i_t route_end        = size_including_depot - drop_return_trip;
       i_t route_begin      = skip_first_trip;
+      if (!service_route.empty() && sol_status == solution_status_t::SUCCESS) {
+        i_t active_group  = 0;
+        i_t onboard_count = 0;
+        for (int pos = 1; pos + 1 < size_including_depot; ++pos) {
+          const auto& task = node_infos_h[pos];
+          if (!task.is_service_node()) { continue; }
+
+          const auto id = task.node();
+          if (id < 0 || static_cast<size_t>(id) >= service_route.size() ||
+              service_route[id] != -1) {
+            sol_status = solution_status_t::INFEASIBLE;
+            break;
+          }
+          const auto partner      = problem.pair_indices_h[id];
+          const int partner_route = service_route[partner];
+          if ((task.is_pickup() && partner_route != -1) ||
+              (task.is_delivery() && partner_route != route_id)) {
+            sol_status = solution_status_t::INFEASIBLE;
+            break;
+          }
+          service_route[id] = route_id;
+
+          const i_t event = problem.onboard_events_h[id];
+          const i_t group = task.is_pickup() ? event : -event;
+          if (group <= 0 || (onboard_count > 0 && active_group != group) ||
+              (task.is_delivery() && onboard_count == 0)) {
+            sol_status = solution_status_t::INFEASIBLE;
+            break;
+          }
+          if (task.is_pickup()) {
+            active_group = group;
+            ++onboard_count;
+          } else {
+            --onboard_count;
+          }
+        }
+      }
+
       for (int i = route_begin; i < route_end; ++i) {
         auto node_info            = node_infos_h[i];
         auto node_id              = node_info.node();
@@ -145,6 +189,18 @@ assignment_t<i_t> ges_solver_t<i_t, f_t, REQUEST>::get_ges_assignment(
     truck_id_out        = cuopt::device_copy(truck_id_out_h, stream);
     arrival_out         = cuopt::device_copy(arrival_out_h, stream);
     node_types_out      = cuopt::device_copy(node_types_out_h, stream);
+  }
+  if (!service_route.empty() && sol_status == solution_status_t::SUCCESS) {
+    for (size_t id = 0; id < service_route.size(); ++id) {
+      if (service_route[id] >= 0 &&
+          service_route[id] != service_route[problem.pair_indices_h[id]]) {
+        sol_status = solution_status_t::INFEASIBLE;
+        break;
+      }
+    }
+  }
+  if (!service_route.empty() && sol_status == solution_status_t::INFEASIBLE) {
+    sol_string = "Selected routes failed pickup-delivery onboard group validation";
   }
   sol.sol_handle->sync_stream();
 

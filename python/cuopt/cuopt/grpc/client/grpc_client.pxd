@@ -87,6 +87,7 @@ cdef extern from "cuopt/routing/cpu_routing_problem.hpp" namespace "cuopt::routi
         cpp_map[int32_t, vector[int32_t]] order_service_times
         vector[int32_t] pickup_indices
         vector[int32_t] delivery_indices
+        vector[int32_t] pickup_delivery_groups
         vector[cpu_capacity_dimension_t] capacity_dimensions
         vector[int32_t] break_locations
         vector[cpu_uniform_break_t] uniform_breaks

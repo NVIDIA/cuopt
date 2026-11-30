@@ -106,6 +106,7 @@ class cpu_routing_problem_t {
 
   std::vector<int32_t> pickup_indices;
   std::vector<int32_t> delivery_indices;
+  std::vector<int32_t> pickup_delivery_groups;
 
   std::vector<cpu_capacity_dimension_t> capacity_dimensions;
 

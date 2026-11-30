@@ -14,6 +14,7 @@
 #include <routing/utilities/seed_generator.cuh>
 
 #include <algorithm>
+#include <map>
 
 namespace cuopt {
 namespace routing {
@@ -30,6 +31,7 @@ problem_t<i_t, f_t>::problem_t(const data_model_view_t<i_t, f_t>& data_model_vie
     handle_ptr(data_model_view_.get_handle_ptr()),
     fleet_info(data_model_view_.get_handle_ptr(), 0),
     order_info(data_model_view_.get_handle_ptr(), 0),
+    onboard_events(0, handle_ptr->get_stream()),
     viables(data_model_view_),
     start_depot_node_infos(0, handle_ptr->get_stream()),
     return_depot_node_infos(0, handle_ptr->get_stream()),
@@ -70,6 +72,7 @@ problem_t<i_t, f_t>::problem_t(const data_model_view_t<i_t, f_t>& data_model_vie
   handle_ptr->sync_stream();
 
   populate_dimensions_info();
+  populate_onboard_conflicts();
   auto& problem_ref   = *this;
   auto pickup_indices = data_view_ptr->get_pickup_delivery_pair().first;
   bool is_pdp         = pickup_indices != nullptr;
@@ -241,6 +244,40 @@ std::vector<i_t> problem_t<i_t, f_t>::get_preferred_order_of_vehicles() const
   });
 
   return sorted_vehicle_ids;
+}
+
+template <typename i_t, typename f_t>
+void problem_t<i_t, f_t>::populate_onboard_conflicts()
+{
+  const auto& groups = data_view_ptr->get_pickup_delivery_groups();
+  if (groups.empty()) { return; }
+  cuopt_expects(order_info.is_pdp() && groups.size() == static_cast<size_t>(get_num_requests()),
+                error_type_t::ValidationError,
+                "Pickup-delivery groups require one group ID per pair");
+  cuopt_expects(std::all_of(groups.begin(), groups.end(), [](i_t group) { return group >= 0; }),
+                error_type_t::ValidationError,
+                "Pickup-delivery group IDs must be nonnegative");
+
+  const auto stream                = handle_ptr->get_stream();
+  const auto [pickups, deliveries] = data_view_ptr->get_pickup_delivery_pair();
+  const auto pickups_h             = cuopt::host_copy(pickups, groups.size(), stream);
+  const auto deliveries_h          = cuopt::host_copy(deliveries, groups.size(), stream);
+  std::map<i_t, i_t> ordinals;
+  onboard_events_h.assign(get_num_orders(), 0);
+  for (size_t i = 0; i < groups.size(); ++i) {
+    const auto pickup   = pickups_h[i];
+    const auto delivery = deliveries_h[i];
+    cuopt_expects(
+      pickup != delivery && onboard_events_h[pickup] == 0 && onboard_events_h[delivery] == 0,
+      error_type_t::ValidationError,
+      "Every pickup and delivery task must belong to exactly one pair");
+    const auto code            = ordinals.try_emplace(groups[i], ordinals.size() + 1).first->second;
+    onboard_events_h[pickup]   = code;
+    onboard_events_h[delivery] = -code;
+  }
+  dimensions_info.onboard_conflict_dim.enabled = true;
+  onboard_events                               = cuopt::device_copy(onboard_events_h, stream);
+  dimensions_info.enable_dimension(dim_t::ONBOARD_CONFLICT);
 }
 
 template <typename i_t, typename f_t>

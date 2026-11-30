@@ -91,6 +91,9 @@ DI node_t<i_t, f_t, REQUEST> create_node(const typename problem_t<i_t, f_t>::vie
   });
 
   node.prize_dim.prize = problem.order_info.prizes[node_idx];
+  if (problem.dimensions_info.has_dimension(dim_t::ONBOARD_CONFLICT)) {
+    node.onboard_conflict_dim.event = problem.onboard_events[node_idx];
+  }
 
   node.request = request_info_t<i_t, REQUEST>(node_info, brother_info);
   if (node.dimensions_info.break_dim.has_load_windows) {
@@ -163,6 +166,9 @@ constexpr node_t<i_t, f_t, REQUEST> create_node(const problem_t<i_t, f_t>* probl
   });
 
   node.prize_dim.prize = problem->order_info_h.prizes[node_idx];
+  if (problem->dimensions_info.has_dimension(dim_t::ONBOARD_CONFLICT)) {
+    node.onboard_conflict_dim.event = problem->onboard_events_h[node_idx];
+  }
 
   node.request = request_info_t<i_t, REQUEST>(node_info, brother_info);
   if (node.dimensions_info.break_dim.has_load_windows) {

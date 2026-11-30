@@ -85,18 +85,18 @@ void check_pickup_delivery_pairs(data_model_view_t<i_t, f_t> const& data_model)
   auto n_requests = (n_orders - (int)depot_included) / 2;
   cuopt_expects(detail::check_min_max_values(pickup_indices,
                                              n_requests,
-                                             std::numeric_limits<uint16_t>::min(),
-                                             std::numeric_limits<uint16_t>::max(),
+                                             static_cast<i_t>(depot_included),
+                                             n_orders - 1,
                                              handle_ptr->get_stream()),
                 error_type_t::ValidationError,
-                "Pickup indices must be between 0 and max uint16_t!");
+                "Pickup indices must reference service tasks in the model");
   cuopt_expects(detail::check_min_max_values(delivery_indices,
                                              n_requests,
-                                             std::numeric_limits<uint16_t>::min(),
-                                             std::numeric_limits<uint16_t>::max(),
+                                             static_cast<i_t>(depot_included),
+                                             n_orders - 1,
                                              handle_ptr->get_stream()),
                 error_type_t::ValidationError,
-                "Delivery indices must be between 0 and max uint16_t!");
+                "Delivery indices must reference service tasks in the model");
 }
 
 template <typename i_t, typename f_t>

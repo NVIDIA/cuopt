@@ -113,10 +113,13 @@ service CuOptRemoteService {
 
 // Request to submit a new job
 message SubmitJobRequest {
+  reserved 4;  // Retired onboard conflict prototype.
   oneof job_data {
     SolveLPRequest lp_request = 1;
     SolveMIPRequest mip_request = 2;
     SolveVRPRequest vrp_request = 3;
+    // Older servers reject an unknown job variant instead of ignoring the constraint.
+    SolveVRPRequest vrp_pickup_delivery_groups_request = 5;
   }
 }
 

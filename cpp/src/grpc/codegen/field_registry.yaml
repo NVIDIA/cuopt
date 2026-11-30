@@ -1600,6 +1600,7 @@ routing_problem:
   - order_prizes: {field_num: 33, array_id: 31, type: repeated float}
   - pickup_indices: {field_num: 40, array_id: 32, type: repeated int32}
   - delivery_indices: {field_num: 41, array_id: 33, type: repeated int32}
+  - pickup_delivery_groups: {field_num: 45, array_id: 37, type: repeated int32}
   - break_locations: {field_num: 60, array_id: 34, type: repeated int32}
   member_records:
   - cost_matrices:

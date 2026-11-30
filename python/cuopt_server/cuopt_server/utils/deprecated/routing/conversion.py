@@ -141,6 +141,7 @@ def populate_optimization_data(
                 task_data.service_times,
                 task_data.prizes,
                 task_data.order_vehicle_match,
+                pickup_delivery_groups=task_data.pickup_delivery_groups,
             )
         )
 
@@ -409,6 +410,10 @@ def create_data_model(
             optimization_data.solver_config["objectives"],
             optimization_data.solver_config["objective_weights"],
         )
+
+    groups = optimization_data.task_data["pickup_delivery_groups"]
+    if groups is not None:
+        data_model.set_pickup_delivery_groups(groups)
 
     if optimization_data.task_data["prizes"] is not None:
         data_model.set_order_prizes(optimization_data.task_data["prizes"])
