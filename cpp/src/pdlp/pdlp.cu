@@ -13,7 +13,7 @@
 #include <pdlp/cusparse_view.hpp>
 #include <pdlp/distributed_pdlp/distributed_utils.hpp>
 #include <pdlp/distributed_pdlp/partitioner.hpp>
-#include <pdlp/ordinary_graph_batch_observer.hpp>
+#include <pdlp/ordinary_iteration_graph_observer.hpp>
 #include <pdlp/pdlp.cuh>
 #include <pdlp/problem_memory.cuh>
 #include <pdlp/swap_and_resize_helper.cuh>
@@ -35,6 +35,7 @@
 #include <raft/core/nvtx.hpp>
 #include <raft/linalg/eltwise.cuh>
 #include <raft/linalg/ternary_op.cuh>
+#include <raft/util/cudart_utils.hpp>
 
 #include <rmm/device_buffer.hpp>
 #include <rmm/device_scalar.hpp>
@@ -2374,33 +2375,19 @@ void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarte
 
     PDLP_DEBUG_SYNC();
   } else {
-    // Read the scalar inputs together before evaluating the unchanged host expression.
+    // Use one synchronization for all scalar inputs.
     auto& inputs = h_fixed_error_inputs_.front();
-    RAFT_CUDA_TRY(cudaMemcpyAsync(&inputs.norm_squared_delta_primal,
-                                  step_size_strategy_.get_norm_squared_delta_primal().data(),
-                                  sizeof(f_t),
-                                  cudaMemcpyDeviceToHost,
-                                  stream_view_.get()));
-    RAFT_CUDA_TRY(cudaMemcpyAsync(&inputs.norm_squared_delta_dual,
-                                  step_size_strategy_.get_norm_squared_delta_dual().data(),
-                                  sizeof(f_t),
-                                  cudaMemcpyDeviceToHost,
-                                  stream_view_.get()));
-    RAFT_CUDA_TRY(cudaMemcpyAsync(&inputs.primal_weight,
-                                  primal_weight_.data(),
-                                  sizeof(f_t),
-                                  cudaMemcpyDeviceToHost,
-                                  stream_view_.get()));
-    RAFT_CUDA_TRY(cudaMemcpyAsync(&inputs.step_size,
-                                  step_size_.data(),
-                                  sizeof(f_t),
-                                  cudaMemcpyDeviceToHost,
-                                  stream_view_.get()));
-    RAFT_CUDA_TRY(cudaMemcpyAsync(&inputs.interaction,
-                                  step_size_strategy_.get_interaction().data(),
-                                  sizeof(f_t),
-                                  cudaMemcpyDeviceToHost,
-                                  stream_view_.get()));
+    raft::copy(&inputs.norm_squared_delta_primal,
+               step_size_strategy_.get_norm_squared_delta_primal().data(),
+               1,
+               stream_view_);
+    raft::copy(&inputs.norm_squared_delta_dual,
+               step_size_strategy_.get_norm_squared_delta_dual().data(),
+               1,
+               stream_view_);
+    raft::copy(&inputs.primal_weight, primal_weight_.data(), 1, stream_view_);
+    raft::copy(&inputs.step_size, step_size_.data(), 1, stream_view_);
+    raft::copy(&inputs.interaction, step_size_strategy_.get_interaction().data(), 1, stream_view_);
     stream_view_.sync();
     fixed_error_computation<f_t>(inputs.norm_squared_delta_primal,
                                  inputs.norm_squared_delta_dual,
@@ -2667,27 +2654,27 @@ void pdlp_solver_t<i_t, f_t>::project_initial_primal_transform()
 }
 namespace detail {
 namespace {
-thread_local ordinary_graph_batch_stats_t* graph_batch_stats_sink = nullptr;
+thread_local ordinary_iteration_graph_stats_t* iteration_graph_stats_sink = nullptr;
 }  // namespace
 
-scoped_ordinary_graph_batch_observer_t::scoped_ordinary_graph_batch_observer_t(
-  ordinary_graph_batch_stats_t& stats) noexcept
-  : previous_{graph_batch_stats_sink}
+scoped_ordinary_iteration_graph_observer_t::scoped_ordinary_iteration_graph_observer_t(
+  ordinary_iteration_graph_stats_t& stats) noexcept
+  : previous_{iteration_graph_stats_sink}
 {
-  stats                  = {};
-  graph_batch_stats_sink = &stats;
+  stats                      = {};
+  iteration_graph_stats_sink = &stats;
 }
 
-scoped_ordinary_graph_batch_observer_t::~scoped_ordinary_graph_batch_observer_t() noexcept
+scoped_ordinary_iteration_graph_observer_t::~scoped_ordinary_iteration_graph_observer_t() noexcept
 {
-  graph_batch_stats_sink = previous_;
+  iteration_graph_stats_sink = previous_;
 }
 
-static void record_ordinary_graph_batch_stats(uint64_t launches,
-                                              uint64_t iterations,
-                                              uint64_t recoveries) noexcept
+static void record_ordinary_iteration_graph_stats(uint64_t launches,
+                                                  uint64_t iterations,
+                                                  uint64_t recoveries) noexcept
 {
-  if (auto* stats = graph_batch_stats_sink) {
+  if (auto* stats = iteration_graph_stats_sink) {
     ++stats->reports;
     stats->launches += launches;
     stats->iterations += iterations;
@@ -2697,27 +2684,27 @@ static void record_ordinary_graph_batch_stats(uint64_t launches,
 }  // namespace detail
 
 template <typename f_t>
-struct ordinary_graph_batch_t {
-  ordinary_graph_batch_t(cuda::stream_ref stream, int iterations_per_graph)
+struct ordinary_iteration_graph_t {
+  ordinary_iteration_graph_t(cuda::stream_ref stream, int iterations_per_graph)
     : stream{stream},
       iterations_per_graph{iterations_per_graph},
       halpern_weights{static_cast<size_t>(iterations_per_graph > 1 ? iterations_per_graph : 0),
                       stream}
   {
   }
-  ~ordinary_graph_batch_t()
+  ~ordinary_iteration_graph_t()
   {
     if (iterations_per_graph > 1) {
       // The local graph must not outlive pending use of the solver's buffers.
       RAFT_CUDA_TRY_NO_THROW(cudaStreamSynchronize(stream.get()));
       CUOPT_LOG_INFO(
-        "PDLP graph batching: batch_launches=%llu batched_iterations=%llu "
+        "PDLP iteration graph: launches=%llu iterations=%llu "
         "eager_recoveries=%llu",
         static_cast<unsigned long long>(launches),
         static_cast<unsigned long long>(iterations),
         static_cast<unsigned long long>(recoveries));
     }
-    detail::record_ordinary_graph_batch_stats(launches, iterations, recoveries);
+    detail::record_ordinary_iteration_graph_stats(launches, iterations, recoveries);
   }
   cuda::stream_ref stream;
   int iterations_per_graph;
@@ -2729,11 +2716,11 @@ struct ordinary_graph_batch_t {
 };
 
 template <typename i_t>
-static bool ordinary_graph_batch_fits(i_t total,
-                                      i_t internal,
-                                      i_t limit,
-                                      int iterations_per_graph,
-                                      const pdlp_hyper_params_t& hyper_params)
+static bool ordinary_iteration_graph_fits(i_t total,
+                                          i_t internal,
+                                          i_t limit,
+                                          int iterations_per_graph,
+                                          const pdlp_hyper_params_t& hyper_params)
 {
   if (iterations_per_graph <= 1 || hyper_params.major_iteration <= 0 ||
       total > std::numeric_limits<i_t>::max() - iterations_per_graph - 2 || internal > limit ||
@@ -3058,7 +3045,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     (graph_hyper.reduced_matrix == reduced_matrix_mode_t::DEFAULT &&
      !should_skip_concurrent_cpu_solvers(static_cast<std::size_t>(op_problem_scaled_.nnz),
                                          settings_.large_nnz_threshold));
-  bool graph_batch_eligible =
+  bool iteration_graph_eligible =
     std::is_same_v<i_t, int> && std::is_same_v<f_t, double> && !inside_mip_ &&
     !is_distributed_master() && !batch_mode_ && climber_strategies_.size() == 1 &&
     !pdhg_solver_.get_graph_all().is_legacy_batch_mode() &&
@@ -3067,22 +3054,24 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     graph_hyper.use_reflected_primal_dual && !graph_hyper.use_adaptive_step_size_strategy &&
     graph_hyper.never_restart_to_average && !graph_hyper.artificial_restart_in_main_loop;
 #ifdef PDLP_DEBUG_MODE
-  graph_batch_eligible = false;
+  iteration_graph_eligible = false;
 #endif
   const int requested_iterations_per_graph = graph_hyper.iterations_per_graph;
-  // Reject batches that cannot fit between checkpoints before allocating their weights.
-  // PDHG's conditional-major checkpoint is required even when host checks are disabled.
-  graph_batch_eligible =
-    graph_batch_eligible && requested_iterations_per_graph > 1 && graph_hyper.major_iteration > 2 &&
+  // Reject graph iteration counts that cannot fit between checkpoints before allocating their
+  // weights. PDHG's conditional-major checkpoint is required even when host checks are disabled.
+  iteration_graph_eligible =
+    iteration_graph_eligible && requested_iterations_per_graph > 1 &&
+    graph_hyper.major_iteration > 2 &&
     requested_iterations_per_graph <= graph_hyper.major_iteration - 2 &&
     requested_iterations_per_graph < conditional_major<i_t>(std::numeric_limits<i_t>::max()) &&
     requested_iterations_per_graph <= settings_.iteration_limit;
-  const int iterations_per_graph = graph_batch_eligible ? requested_iterations_per_graph : 1;
-  ordinary_graph_batch_t<f_t> ordinary_batch{stream_view_, iterations_per_graph};
+  const int iterations_per_graph = iteration_graph_eligible ? requested_iterations_per_graph : 1;
+  ordinary_iteration_graph_t<f_t> iteration_graph{stream_view_, iterations_per_graph};
   if (iterations_per_graph > 1) {
-    CUOPT_LOG_INFO("PDLP graph batching: requested=%d effective=%d",
-                   requested_iterations_per_graph,
-                   iterations_per_graph);
+    CUOPT_LOG_INFO(
+      "PDLP iteration graph: requested_iterations_per_graph=%d effective_iterations_per_graph=%d",
+      requested_iterations_per_graph,
+      iterations_per_graph);
   }
 
   while (true) {
@@ -3319,33 +3308,33 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     PDLP_DEBUG_LOG("Is Major", takes_major_step);
     if (!is_major_iteration && !is_conditional_major && !error_occured &&
         !artificial_restart_check_main_loop && !restarted_this_iteration &&
-        ordinary_graph_batch_fits(total_pdlp_iterations_,
-                                  internal_solver_iterations_,
-                                  settings_.iteration_limit,
-                                  ordinary_batch.iterations_per_graph,
-                                  settings_.hyper_params)) {
+        ordinary_iteration_graph_fits(total_pdlp_iterations_,
+                                      internal_solver_iterations_,
+                                      settings_.iteration_limit,
+                                      iteration_graph.iterations_per_graph,
+                                      settings_.hyper_params)) {
       cuopt_assert(total_pdlp_iterations_ == pdhg_solver_.get_total_pdhg_iterations(),
-                   "PDLP and PDHG iteration counters must agree before graph batching");
+                   "PDLP and PDHG iteration counters must agree before graph execution");
       auto& average = restart_strategy_.weighted_average_solution_;
-      pdhg_solver_.take_ordinary_graph_batch(
-        ordinary_batch.graph,
-        static_cast<i_t>(ordinary_batch.iterations_per_graph),
+      pdhg_solver_.take_ordinary_iteration_graph(
+        iteration_graph.graph,
+        static_cast<i_t>(iteration_graph.iterations_per_graph),
         primal_step_size_,
         dual_step_size_,
         restart_strategy_.last_restart_duality_gap_.primal_solution_,
         restart_strategy_.last_restart_duality_gap_.dual_solution_,
         average.mutable_device_iterations_since_last_restart(),
-        ordinary_batch.halpern_weights);
-      // The captured body already advanced the device age by the full batch size.
+        iteration_graph.halpern_weights);
+      // The captured body already advanced the device age by the full graph iteration count.
       // Keep all host effects outside capture, including eager-recovery paths.
-      average.advance_host_iterations_since_last_restart(ordinary_batch.iterations_per_graph);
-      total_pdlp_iterations_ += ordinary_batch.iterations_per_graph;
-      internal_solver_iterations_ += ordinary_batch.iterations_per_graph;
-      ordinary_batch.iterations += ordinary_batch.iterations_per_graph;
-      if (ordinary_batch.graph.is_initialized()) {
-        ++ordinary_batch.launches;
+      average.advance_host_iterations_since_last_restart(iteration_graph.iterations_per_graph);
+      total_pdlp_iterations_ += iteration_graph.iterations_per_graph;
+      internal_solver_iterations_ += iteration_graph.iterations_per_graph;
+      iteration_graph.iterations += iteration_graph.iterations_per_graph;
+      if (iteration_graph.graph.is_initialized()) {
+        ++iteration_graph.launches;
       } else {
-        ++ordinary_batch.recoveries;
+        ++iteration_graph.recoveries;
       }
       continue;
     }

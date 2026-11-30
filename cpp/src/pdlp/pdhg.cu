@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 /* clang-format on */
-#include <pdlp/batched_halpern.cuh>
 #include <pdlp/distributed_pdlp/multi_gpu_engine.hpp>
+#include <pdlp/halpern_weights.cuh>
 #include <pdlp/pdhg.hpp>
 #include <pdlp/pdlp.cuh>
 #include <pdlp/pdlp_climber_strategy.hpp>
@@ -1691,7 +1691,7 @@ void pdhg_solver_t<i_t, f_t>::take_step(rmm::device_uvector<f_t>& primal_step_si
 }
 
 template <typename i_t, typename f_t>
-void pdhg_solver_t<i_t, f_t>::take_ordinary_graph_batch(
+void pdhg_solver_t<i_t, f_t>::take_ordinary_iteration_graph(
   manual_cuda_graph_t& graph,
   i_t iterations_per_graph,
   rmm::device_uvector<f_t>& primal_step_size,
@@ -1699,42 +1699,42 @@ void pdhg_solver_t<i_t, f_t>::take_ordinary_graph_batch(
   rmm::device_uvector<f_t>& initial_primal,
   rmm::device_uvector<f_t>& initial_dual,
   i_t* d_iterations_since_last_restart,
-  rmm::device_uvector<f_t>& batched_halpern_weights)
+  rmm::device_uvector<f_t>& graph_halpern_weights)
 {
   cuopt_assert(!batch_mode_ && !is_distributed_master() && !reduced_matrix_.active() &&
                  new_bounds_idx_.is_empty(),
-               "Ordinary graph batching requires the unchanged full single-problem operator");
+               "Ordinary iteration graphs require the unchanged full single-problem operator");
   cuopt_assert(iterations_per_graph > 0 &&
-                 batched_halpern_weights.size() >= static_cast<size_t>(iterations_per_graph),
-               "Graph batch requires one persistent Halpern weight per step");
+                 graph_halpern_weights.size() >= static_cast<size_t>(iterations_per_graph),
+               "Iteration graph requires one persistent Halpern weight per step");
   graph.run(stream_view_, [&]() {
-    enqueue_ordinary_graph_batch(iterations_per_graph,
-                                 primal_step_size,
-                                 dual_step_size,
-                                 initial_primal,
-                                 initial_dual,
-                                 d_iterations_since_last_restart,
-                                 batched_halpern_weights);
+    enqueue_ordinary_iteration_graph(iterations_per_graph,
+                                     primal_step_size,
+                                     dual_step_size,
+                                     initial_primal,
+                                     initial_dual,
+                                     d_iterations_since_last_restart,
+                                     graph_halpern_weights);
   });
   total_pdhg_iterations_ += iterations_per_graph;
 }
 
 template <typename i_t, typename f_t>
-void pdhg_solver_t<i_t, f_t>::enqueue_ordinary_graph_batch(
+void pdhg_solver_t<i_t, f_t>::enqueue_ordinary_iteration_graph(
   i_t iterations_per_graph,
   rmm::device_uvector<f_t>& primal_step_size,
   rmm::device_uvector<f_t>& dual_step_size,
   rmm::device_uvector<f_t>& initial_primal,
   rmm::device_uvector<f_t>& initial_dual,
   i_t* d_iterations_since_last_restart,
-  rmm::device_uvector<f_t>& batched_halpern_weights)
+  rmm::device_uvector<f_t>& graph_halpern_weights)
 {
-  // No restart or checkpoint occurs within this batch. Preserve the original
+  // No restart or checkpoint occurs within this graph. Preserve the original
   // device weight expression and keep all host bookkeeping outside capture.
-  detail::prepare_batched_halpern_weights(d_iterations_since_last_restart,
-                                          batched_halpern_weights.data(),
-                                          iterations_per_graph,
-                                          stream_view_);
+  detail::prepare_graph_halpern_weights(d_iterations_since_last_restart,
+                                        graph_halpern_weights.data(),
+                                        iterations_per_graph,
+                                        stream_view_);
   for (i_t step = 0; step < iterations_per_graph; ++step) {
     compute_At_y();
     if (std::is_same_v<f_t, double> && !cusparse_view_.mixed_precision_enabled_ &&
@@ -1748,7 +1748,7 @@ void pdhg_solver_t<i_t, f_t>::enqueue_ordinary_graph_batch(
         reflected_primal_.data(),
         primal_size_h_,
         primal_reflected_projection<f_t>(primal_step_size.data(),
-                                         batched_halpern_weights.data() + step,
+                                         graph_halpern_weights.data() + step,
                                          hyper_params_.reflection_coefficient),
         stream_view_);
     } else {
@@ -1762,7 +1762,7 @@ void pdhg_solver_t<i_t, f_t>::enqueue_ordinary_graph_batch(
                                   current_saddle_point_state_.get_primal_solution().data()),
         primal_size_h_,
         primal_reflected_projection<f_t>(primal_step_size.data(),
-                                         batched_halpern_weights.data() + step,
+                                         graph_halpern_weights.data() + step,
                                          hyper_params_.reflection_coefficient),
         stream_view_.get());
     }
@@ -1778,7 +1778,7 @@ void pdhg_solver_t<i_t, f_t>::enqueue_ordinary_graph_batch(
         reflected_dual_.data(),
         dual_size_h_,
         dual_reflected_projection<f_t>(dual_step_size.data(),
-                                       batched_halpern_weights.data() + step,
+                                       graph_halpern_weights.data() + step,
                                        hyper_params_.reflection_coefficient),
         stream_view_);
     } else {
@@ -1792,16 +1792,16 @@ void pdhg_solver_t<i_t, f_t>::enqueue_ordinary_graph_batch(
                                   current_saddle_point_state_.get_dual_solution().data()),
         dual_size_h_,
         dual_reflected_projection<f_t>(dual_step_size.data(),
-                                       batched_halpern_weights.data() + step,
+                                       graph_halpern_weights.data() + step,
                                        hyper_params_.reflection_coefficient),
         stream_view_.get());
     }
   }
-  detail::finish_batched_halpern(d_iterations_since_last_restart,
-                                 d_halpern_weight_.data(),
-                                 batched_halpern_weights.data(),
-                                 iterations_per_graph,
-                                 stream_view_);
+  detail::finish_graph_halpern(d_iterations_since_last_restart,
+                               d_halpern_weight_.data(),
+                               graph_halpern_weights.data(),
+                               iterations_per_graph,
+                               stream_view_);
 }
 
 template <typename i_t, typename f_t>

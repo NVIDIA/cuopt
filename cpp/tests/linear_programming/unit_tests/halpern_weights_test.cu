@@ -8,8 +8,8 @@
 #include <cuopt/mathematical_optimization/io/mps_data_model.hpp>
 #include <cuopt/mathematical_optimization/solve.hpp>
 
-#include <pdlp/batched_halpern.cuh>
-#include <pdlp/ordinary_graph_batch_observer.hpp>
+#include <pdlp/halpern_weights.cuh>
+#include <pdlp/ordinary_iteration_graph_observer.hpp>
 #include <pdlp/pdlp_constants.hpp>
 #include <pdlp/reflected_projection_direct.cuh>
 #include <utilities/manual_cuda_graph.cuh>
@@ -60,9 +60,9 @@ struct scalar_state {
     : stream{handle.get_stream()},
       iterations_per_graph{iterations_per_graph},
       age_reference{1, stream},
-      age_batched{1, stream},
+      age_graph{1, stream},
       weights_reference{static_cast<size_t>(iterations_per_graph + 2), stream},
-      weights_batched{static_cast<size_t>(iterations_per_graph + 2), stream},
+      graph_weights{static_cast<size_t>(iterations_per_graph + 2), stream},
       final_weight{1, stream}
   {
   }
@@ -73,9 +73,9 @@ struct scalar_state {
     const std::vector<double> guards(iterations_per_graph + 2, -123.25);
     const std::vector<double> final_guard{-456.5};
     upload(age_reference, ages, stream);
-    upload(age_batched, ages, stream);
+    upload(age_graph, ages, stream);
     upload(weights_reference, guards, stream);
-    upload(weights_batched, guards, stream);
+    upload(graph_weights, guards, stream);
     upload(final_weight, final_guard, stream);
     stream.sync();
   }
@@ -104,26 +104,23 @@ struct scalar_state {
 
   void prepare()
   {
-    detail::prepare_batched_halpern_weights(
-      age_batched.data(), weights_batched.data(), iterations_per_graph, stream);
+    detail::prepare_graph_halpern_weights(
+      age_graph.data(), graph_weights.data(), iterations_per_graph, stream);
   }
 
   void finish()
   {
-    detail::finish_batched_halpern(age_batched.data(),
-                                   final_weight.data(),
-                                   weights_batched.data(),
-                                   iterations_per_graph,
-                                   stream);
+    detail::finish_graph_halpern(
+      age_graph.data(), final_weight.data(), graph_weights.data(), iterations_per_graph, stream);
   }
 
   void check(int expected_age)
   {
     const auto expected = download(weights_reference, stream);
-    const auto observed = download(weights_batched, stream);
+    const auto observed = download(graph_weights, stream);
     expect_same_bits(expected, observed);
     EXPECT_EQ(download(age_reference, stream).at(0), expected_age);
-    EXPECT_EQ(download(age_batched, stream).at(0), expected_age);
+    EXPECT_EQ(download(age_graph, stream).at(0), expected_age);
     EXPECT_EQ(std::bit_cast<uint64_t>(download(final_weight, stream).at(0)),
               std::bit_cast<uint64_t>(expected.at(iterations_per_graph - 1)));
   }
@@ -131,27 +128,28 @@ struct scalar_state {
   raft::handle_t handle;
   cuda::stream_ref stream;
   int iterations_per_graph;
-  rmm::device_uvector<int> age_reference, age_batched;
-  rmm::device_uvector<double> weights_reference, weights_batched, final_weight;
+  rmm::device_uvector<int> age_reference, age_graph;
+  rmm::device_uvector<double> weights_reference, graph_weights, final_weight;
 };
 
-TEST(BatchedHalpern, WeightsMatchSequentialDeviceArithmetic)
+TEST(GraphHalpernWeights, WeightsMatchSequentialDeviceArithmetic)
 {
-  for (int batch : {1, 3, 4, 8, 12, 16, 24, 33}) {
-    scalar_state state(batch);
-    for (int age : {0, 1, 51, 199, 99999, std::numeric_limits<int>::max() - batch - 2}) {
+  for (int iterations_per_graph : {1, 3, 4, 8, 12, 16, 24, 33}) {
+    scalar_state state(iterations_per_graph);
+    for (int age :
+         {0, 1, 51, 199, 99999, std::numeric_limits<int>::max() - iterations_per_graph - 2}) {
       state.reset(age);
       state.reference();
       state.prepare();
-      EXPECT_EQ(download(state.age_batched, state.stream).at(0), age);
+      EXPECT_EQ(download(state.age_graph, state.stream).at(0), age);
       EXPECT_EQ(download(state.final_weight, state.stream).at(0), -456.5);
       state.finish();
-      state.check(age + batch);
+      state.check(age + iterations_per_graph);
     }
   }
 }
 
-TEST(BatchedHalpern, CapturedReplayReadsLiveRestartAge)
+TEST(GraphHalpernWeights, CapturedReplayReadsLiveRestartAge)
 {
   scalar_state state(24);
   state.reset(0);
@@ -178,7 +176,7 @@ TEST(BatchedHalpern, CapturedReplayReadsLiveRestartAge)
   }
 }
 
-TEST(BatchedHalpern, CaptureRecoveryAdvancesAgeOnce)
+TEST(GraphHalpernWeights, CaptureRecoveryAdvancesAgeOnce)
 {
   scalar_state state(24);
   state.reset(0);
@@ -256,7 +254,7 @@ void compare_projection_sequence(const std::vector<bound_t>& bounds)
       d_bounds.data(),
       new_reflected.data(),
       size,
-      projection_t<double>(step_size.data(), state.weights_batched.data() + iteration, 1.5),
+      projection_t<double>(step_size.data(), state.graph_weights.data() + iteration, 1.5),
       state.stream);
   }
   state.finish();
@@ -265,7 +263,7 @@ void compare_projection_sequence(const std::vector<bound_t>& bounds)
   expect_same_bits(download(ref_reflected, state.stream), download(new_reflected, state.stream));
 }
 
-TEST(BatchedHalpern, DirectProjectionSequencePreservesBits)
+TEST(GraphHalpernWeights, DirectProjectionSequencePreservesBits)
 {
   std::vector<double2> primal_bounds(257, double2{-1.0, 1.0});
   std::vector<double> dual_upper_bounds(257, 2.0);
@@ -273,12 +271,13 @@ TEST(BatchedHalpern, DirectProjectionSequencePreservesBits)
   compare_projection_sequence<dual_reflected_projection>(dual_upper_bounds);
 }
 
-class OrdinaryGraphBatching : public testing::Test {
+class OrdinaryIterationGraphs : public testing::Test {
  protected:
   static io::mps_data_model_t<int, double> make_model()
   {
     // Nearly parallel equality constraints keep this solve active beyond the initial
-    // frequent-checkpoint phase, so the default path must actually replay graph batches.
+    // frequent-checkpoint phase, so the default path must actually replay graphs with multiple
+    // iterations.
     io::mps_data_model_t<int, double> model;
     model.set_maximize(false);
     model.set_csr_constraint_matrix(std::vector<double>{1, 1, 1, 1.0001},
@@ -308,14 +307,14 @@ class OrdinaryGraphBatching : public testing::Test {
     raft::handle_t const* handle,
     const io::mps_data_model_t<int, double>& model,
     const pdlp_solver_settings_t<int, double>& settings,
-    detail::ordinary_graph_batch_stats_t& stats,
+    detail::ordinary_iteration_graph_stats_t& stats,
     bool use_solver_mode = true)
   {
-    detail::scoped_ordinary_graph_batch_observer_t observer{stats};
+    detail::scoped_ordinary_iteration_graph_observer_t observer{stats};
     return solve_lp(handle, model, settings, true, use_solver_mode);
   }
 
-  static void expect_dispatch(const detail::ordinary_graph_batch_stats_t& stats,
+  static void expect_dispatch(const detail::ordinary_iteration_graph_stats_t& stats,
                               int expected_iterations_per_graph)
   {
 #ifdef PDLP_DEBUG_MODE
@@ -333,29 +332,29 @@ class OrdinaryGraphBatching : public testing::Test {
   }
 };
 
-TEST_F(OrdinaryGraphBatching, DefaultExecutionMatchesSingleIterationGraphs)
+TEST_F(OrdinaryIterationGraphs, DefaultExecutionMatchesSingleIterationGraphs)
 {
   raft::handle_t handle;
   auto model                                            = make_model();
   auto settings                                         = make_settings();
   auto sequential_settings                              = settings;
   sequential_settings.hyper_params.iterations_per_graph = 1;
-  detail::ordinary_graph_batch_stats_t sequential_stats, batched_stats;
-  auto sequential = solve_observed(&handle, model, sequential_settings, sequential_stats);
-  auto batched    = solve_observed(&handle, model, settings, batched_stats);
+  detail::ordinary_iteration_graph_stats_t sequential_stats, graph_stats;
+  auto sequential     = solve_observed(&handle, model, sequential_settings, sequential_stats);
+  auto graph_solution = solve_observed(&handle, model, settings, graph_stats);
   expect_dispatch(sequential_stats, 1);
-  expect_dispatch(batched_stats, settings.hyper_params.iterations_per_graph);
+  expect_dispatch(graph_stats, settings.hyper_params.iterations_per_graph);
   ASSERT_EQ(sequential.get_termination_status(), pdlp_termination_status_t::IterationLimit);
-  EXPECT_EQ(batched.get_termination_status(), sequential.get_termination_status());
-  EXPECT_EQ(batched.get_additional_termination_information().number_of_steps_taken,
+  EXPECT_EQ(graph_solution.get_termination_status(), sequential.get_termination_status());
+  EXPECT_EQ(graph_solution.get_additional_termination_information().number_of_steps_taken,
             sequential.get_additional_termination_information().number_of_steps_taken);
   expect_same_bits(download(sequential.get_primal_solution(), handle.get_stream()),
-                   download(batched.get_primal_solution(), handle.get_stream()));
+                   download(graph_solution.get_primal_solution(), handle.get_stream()));
   expect_same_bits(download(sequential.get_dual_solution(), handle.get_stream()),
-                   download(batched.get_dual_solution(), handle.get_stream()));
+                   download(graph_solution.get_dual_solution(), handle.get_stream()));
 }
 
-TEST_F(OrdinaryGraphBatching, AutomaticColumnReductionPreservesSolutionAndIterationLimit)
+TEST_F(OrdinaryIterationGraphs, AutomaticColumnReductionPreservesSolutionAndIterationLimit)
 {
   raft::handle_t handle;
   auto model                   = make_model();
@@ -364,7 +363,7 @@ TEST_F(OrdinaryGraphBatching, AutomaticColumnReductionPreservesSolutionAndIterat
 
   auto sequential_settings                              = settings;
   sequential_settings.hyper_params.iterations_per_graph = 1;
-  detail::ordinary_graph_batch_stats_t sequential_stats, automatic_stats;
+  detail::ordinary_iteration_graph_stats_t sequential_stats, automatic_stats;
   auto sequential = solve_observed(&handle, model, sequential_settings, sequential_stats);
   auto automatic  = solve_observed(&handle, model, settings, automatic_stats);
   expect_dispatch(sequential_stats, 1);
@@ -379,11 +378,11 @@ TEST_F(OrdinaryGraphBatching, AutomaticColumnReductionPreservesSolutionAndIterat
                    download(automatic.get_dual_solution(), handle.get_stream()));
 }
 
-class OrdinaryGraphBatchingCheckpoints
-  : public OrdinaryGraphBatching,
+class OrdinaryIterationGraphsCheckpoints
+  : public OrdinaryIterationGraphs,
     public testing::WithParamInterface<std::tuple<int, int, bool, std::optional<int>, bool>> {};
 
-TEST_P(OrdinaryGraphBatchingCheckpoints, PreservesCheckpointAndIterationLimitResults)
+TEST_P(OrdinaryIterationGraphsCheckpoints, PreservesCheckpointAndIterationLimitResults)
 {
   raft::handle_t handle;
   auto model                                  = make_model();
@@ -398,26 +397,26 @@ TEST_P(OrdinaryGraphBatchingCheckpoints, PreservesCheckpointAndIterationLimitRes
   auto sequential_settings                              = settings;
   sequential_settings.hyper_params.iterations_per_graph = 1;
   // Preserve the test's checkpoint schedule instead of replacing it with a solver-mode preset.
-  detail::ordinary_graph_batch_stats_t sequential_stats, batched_stats;
+  detail::ordinary_iteration_graph_stats_t sequential_stats, graph_stats;
   auto sequential = solve_observed(&handle, model, sequential_settings, sequential_stats, false);
-  auto batched    = solve_observed(&handle, model, settings, batched_stats, false);
+  auto graph_solution = solve_observed(&handle, model, settings, graph_stats, false);
   expect_dispatch(sequential_stats, 1);
-  expect_dispatch(batched_stats,
+  expect_dispatch(graph_stats,
                   std::get<4>(GetParam()) ? settings.hyper_params.iterations_per_graph : 1);
 
   ASSERT_EQ(sequential.get_termination_status(), pdlp_termination_status_t::IterationLimit);
-  EXPECT_EQ(batched.get_termination_status(), sequential.get_termination_status());
-  EXPECT_EQ(batched.get_additional_termination_information().number_of_steps_taken,
+  EXPECT_EQ(graph_solution.get_termination_status(), sequential.get_termination_status());
+  EXPECT_EQ(graph_solution.get_additional_termination_information().number_of_steps_taken,
             sequential.get_additional_termination_information().number_of_steps_taken);
   expect_same_bits(download(sequential.get_primal_solution(), handle.get_stream()),
-                   download(batched.get_primal_solution(), handle.get_stream()));
+                   download(graph_solution.get_primal_solution(), handle.get_stream()));
   expect_same_bits(download(sequential.get_dual_solution(), handle.get_stream()),
-                   download(batched.get_dual_solution(), handle.get_stream()));
+                   download(graph_solution.get_dual_solution(), handle.get_stream()));
 }
 
 INSTANTIATE_TEST_SUITE_P(
   CheckpointBoundaries,
-  OrdinaryGraphBatchingCheckpoints,
+  OrdinaryIterationGraphsCheckpoints,
   testing::Values(std::tuple{1407, 200, true, std::nullopt, true},
                   std::tuple{1407, 211, true, std::nullopt, true},
                   std::tuple{1407, 211, false, std::nullopt, true},

@@ -180,7 +180,7 @@ TEST(DirectReflectedProjection, DualMatchesCubBitsAndPreservesTail)
   }
 }
 
-TEST(DirectReflectedProjection, CapturedBatchReadsLiveScalarParameters)
+TEST(DirectReflectedProjection, CapturedGraphReadsLiveScalarParameters)
 {
   constexpr size_t count = 257;
   compare_with_cub<primal_reflected_projection>(count, primal_bounds(count), 1.0, true);

@@ -35,7 +35,7 @@ class weighted_average_solution_t {
   i_t get_iterations_since_last_restart() const;
   rmm::device_scalar<i_t> const& get_d_iterations_since_last_restart() const;
 
-  // Graph batches advance the device age; update the matching host counter separately.
+  // Iteration graphs advance the device age; update the matching host counter separately.
   i_t* mutable_device_iterations_since_last_restart()
   {
     return d_iterations_since_last_restart_.data();

@@ -86,15 +86,15 @@ class pdhg_solver_t {
                  bool last_restart_was_average,
                  i_t total_pdlp_iterations,
                  bool is_major_iteration);
-  // Batch eligible single-problem fixed-step iterations between checkpoints.
-  void take_ordinary_graph_batch(manual_cuda_graph_t& graph,
-                                 i_t iterations_per_graph,
-                                 rmm::device_uvector<f_t>& primal_step_size,
-                                 rmm::device_uvector<f_t>& dual_step_size,
-                                 rmm::device_uvector<f_t>& initial_primal,
-                                 rmm::device_uvector<f_t>& initial_dual,
-                                 i_t* d_iterations_since_last_restart,
-                                 rmm::device_uvector<f_t>& batched_halpern_weights);
+  // Capture eligible single-problem fixed-step iterations between checkpoints.
+  void take_ordinary_iteration_graph(manual_cuda_graph_t& graph,
+                                     i_t iterations_per_graph,
+                                     rmm::device_uvector<f_t>& primal_step_size,
+                                     rmm::device_uvector<f_t>& dual_step_size,
+                                     rmm::device_uvector<f_t>& initial_primal,
+                                     rmm::device_uvector<f_t>& initial_dual,
+                                     i_t* d_iterations_since_last_restart,
+                                     rmm::device_uvector<f_t>& graph_halpern_weights);
   void update_solution(cusparse_view_t<i_t, f_t>& current_op_problem_evaluation_cusparse_view_);
   void refine_initial_primal_projection(const rmm::device_uvector<f_t>& bound_rescaling);
 
@@ -147,13 +147,13 @@ class pdhg_solver_t {
   i_t total_pdhg_iterations_;
 
  private:
-  void enqueue_ordinary_graph_batch(i_t iterations_per_graph,
-                                    rmm::device_uvector<f_t>& primal_step_size,
-                                    rmm::device_uvector<f_t>& dual_step_size,
-                                    rmm::device_uvector<f_t>& initial_primal,
-                                    rmm::device_uvector<f_t>& initial_dual,
-                                    i_t* d_iterations_since_last_restart,
-                                    rmm::device_uvector<f_t>& batched_halpern_weights);
+  void enqueue_ordinary_iteration_graph(i_t iterations_per_graph,
+                                        rmm::device_uvector<f_t>& primal_step_size,
+                                        rmm::device_uvector<f_t>& dual_step_size,
+                                        rmm::device_uvector<f_t>& initial_primal,
+                                        rmm::device_uvector<f_t>& initial_dual,
+                                        i_t* d_iterations_since_last_restart,
+                                        rmm::device_uvector<f_t>& graph_halpern_weights);
 
   void compute_next_primal_dual_solution(rmm::device_uvector<f_t>& primal_step_size,
                                          i_t iterations_since_last_restart,
