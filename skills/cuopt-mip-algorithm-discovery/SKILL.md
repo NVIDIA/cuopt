@@ -1,7 +1,7 @@
 ---
 name: cuopt-mip-algorithm-discovery
 version: "26.12.00"
-description: Run an autonomous research loop to find the best cuOpt solve strategy for MIP instances from the same family of instances, improving feasible solution quality and reducing optimality gaps.
+description: Run an autonomous research loop to find the best cuOpt solve strategy for MIP instances from the same family, improving feasible solution quality and reducing optimality gaps.
 license: Apache-2.0
 metadata:
   author: Simon Jegou, Raja Biswas, Miles Lubin
