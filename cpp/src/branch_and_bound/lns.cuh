@@ -8,6 +8,7 @@
 #pragma once
 
 #include <branch_and_bound/diving_heuristics.hpp>
+#include <branch_and_bound/heuristic_worker.hpp>
 
 namespace cuopt::mathematical_optimization::mip {
 
@@ -37,7 +38,7 @@ struct submip_stats_t {
 };
 
 template <typename i_t, typename f_t>
-void solve_submip(diving_worker_t<i_t, f_t>* worker,
+void solve_submip(heuristic_worker_t<i_t, f_t>* worker,
                   branch_and_bound_stats_t<i_t, f_t>& bnb_stats,
                   const simplex::user_problem_t<i_t, f_t>& original_problem,
                   submip_stats_t& submip_stats,
@@ -46,21 +47,21 @@ void solve_submip(diving_worker_t<i_t, f_t>* worker,
                   simplex::simplex_solver_settings_t<i_t, f_t> submip_settings);
 
 template <typename i_t, typename f_t>
-void mutation(diving_worker_t<i_t, f_t>* worker,
+void mutation(heuristic_worker_t<i_t, f_t>* worker,
               branch_and_bound_stats_t<i_t, f_t>& bnb_stats,
               const simplex::user_problem_t<i_t, f_t>& original_problem,
               submip_stats_t& submip_stats,
               simplex::simplex_solver_settings_t<i_t, f_t> settings);
 
 template <typename i_t, typename f_t>
-void rins(diving_worker_t<i_t, f_t>* worker,
+void rins(heuristic_worker_t<i_t, f_t>* worker,
           branch_and_bound_stats_t<i_t, f_t>& bnb_stats,
           const simplex::user_problem_t<i_t, f_t>& original_problem,
           submip_stats_t& submip_stats,
           simplex::simplex_solver_settings_t<i_t, f_t> submip_settings);
 
 template <typename i_t, typename f_t>
-void rens(diving_worker_t<i_t, f_t>* worker,
+void rens(heuristic_worker_t<i_t, f_t>* worker,
           branch_and_bound_stats_t<i_t, f_t>& bnb_stats,
           const simplex::user_problem_t<i_t, f_t>& original_problem,
           submip_stats_t& submip_stats,
