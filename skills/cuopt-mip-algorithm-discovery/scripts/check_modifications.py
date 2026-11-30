@@ -15,8 +15,9 @@ def protected_source(path):
             start = min(
                 [node.lineno] + [d.lineno for d in node.decorator_list]
             )
+            node.body = []
             lines[start - 1 : node.end_lineno] = [
-                f"<editable {node.name}>\n".encode()
+                f"<editable {ast.dump(node)}>\n".encode()
             ]
     return b"".join(lines)
 

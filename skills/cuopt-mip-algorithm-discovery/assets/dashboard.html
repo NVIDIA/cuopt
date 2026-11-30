@@ -190,13 +190,13 @@ input { accent-color: #486f00; }
 <script id="snapshot" type="application/json">null</script>
 <script id="view-state" type="application/json">{}</script>
 <!-- Pinned charting dependencies; users do not need to install anything. -->
-<script data-library="chartjs" src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js" crossorigin="anonymous"></script>
-<script data-library="hammer" src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js" crossorigin="anonymous"></script>
-<script data-library="zoom" src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.2.0/dist/chartjs-plugin-zoom.min.js" crossorigin="anonymous"></script>
+<script data-library="chartjs" integrity="sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ" src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js" crossorigin="anonymous"></script>
+<script data-library="hammer" integrity="sha384-Cs3dgUx6+jDxxuqHvVH8Onpyj2LF1gKZurLDlhqzuJmUqVYMJ0THTWpxK5Z086Zm" src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js" crossorigin="anonymous"></script>
+<script data-library="zoom" integrity="sha384-dwwI6ICEN/0ZQlS5owhUa/6ZzvwUPmjH45bFVCAcjgjTulbHJvlE+TGU3g1k0N3R" src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.2.0/dist/chartjs-plugin-zoom.min.js" crossorigin="anonymous"></script>
 <!-- Markdown is sanitized before insertion; source highlighting never executes Python. -->
-<script data-library="marked" src="https://cdn.jsdelivr.net/npm/marked@18.1.3/lib/marked.umd.js" crossorigin="anonymous"></script>
-<script data-library="dompurify" src="https://cdn.jsdelivr.net/npm/dompurify@3.4.17/dist/purify.min.js" crossorigin="anonymous"></script>
-<script data-library="highlight" src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.12.0/highlight.min.js" crossorigin="anonymous"></script>
+<script data-library="marked" integrity="sha384-tp/syYhgK+FeVVrz2SPmgKX5atVZ8P8hReAvOPUn58M265VNy1IbdmZAY7Jmd0gF" src="https://cdn.jsdelivr.net/npm/marked@18.1.3/lib/marked.umd.js" crossorigin="anonymous"></script>
+<script data-library="dompurify" integrity="sha384-P0JNneQf81HOl9VwNXK76cQ9VMD6Nfsnepxb0cCOg8+UzEdzgPHAPV4wVQrvYQSx" src="https://cdn.jsdelivr.net/npm/dompurify@3.4.17/dist/purify.min.js" crossorigin="anonymous"></script>
+<script data-library="highlight" integrity="sha384-wjfDDhOPPdjtva8vWBhWeVprSpmxisEu5aYT3q1JyACqXpdKpo3PWZTMVq24MBix" src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.12.0/highlight.min.js" crossorigin="anonymous"></script>
 <script id="app">
 
 'use strict';
@@ -329,9 +329,9 @@ async function loadExperiment(name,force=false,listed=false){
   // Read only pending instance metrics when a listed experiment has no aggregate CSV yet.
   if(rows===null&&listed){
    const known=[...new Set(data.experiments.flatMap(e=>e.instances.map(i=>i.name)))];
-   if(!known.length){const inputs=new URL('../instances/',root),listing=await readText(inputs);if(listing)known.push(...listingNames(listing,inputs,/\.(mps|lp|qps)(\.(gz|bz2))?$/i));}
+   const inputs=new URL('../instances/',root),listing=await readText(inputs);if(listing)known.push(...listingNames(listing,inputs,/\.(mps|lp|qps)(\.(gz|bz2))?$/i));
    const available=[];
-   await pool(known,async instance=>{const path=`${name}/artifacts/${instanceStem(instance)}/metrics.json`,metrics=await readJSON(new URL(path,root));if(metrics)available.push({name:instance,row:metrics});},3);
+   await pool([...new Set(known)],async instance=>{const path=`${name}/artifacts/${encodeURIComponent(instanceStem(instance))}/metrics.json`,metrics=await readJSON(new URL(path,root));if(metrics)available.push({name:instance,row:metrics});},3);
    if(available.length)instances=available;
   }
   upsert({id,name,report,reportPath:`${name}/report.json`,completedAt:reportCompletedAt(report),instances,complete:report!==null&&rows!==null});return true;
@@ -419,12 +419,12 @@ async function collect(force=false){
  let listed=null;
  if(listingSupported!==false){try{const text=await readText(root),names=text&&listingNames(text,root,/^experiment_\d+$/);if(names?.length){listingSupported=true;listed=names;}else listingSupported=false;}catch{listingSupported=false;}}
  if(listed){const names=new Set(listed);retain(e=>names.has(e.name));await pool(listed,name=>loadExperiment(name,force,true));return;}
- // Completed experiments are re-read only when their report changes.
- const known=data.experiments.map(e=>e.name);await pool(known,name=>loadExperiment(name,force));
- let start=Math.max(0,...data.experiments.map(e=>e.id))+1,found=true;
- while(found){
+ // Revisit gaps below the highest known ID as well as probing for new experiments.
+ const highest=Math.max(0,...data.experiments.map(e=>e.id));
+ let start=1,found=true;
+ while(found||start<=highest){
   const batch=Array.from({length:16},(_,i)=>'experiment_'+String(start+i).padStart(3,'0'));found=false;
-  await pool(batch,async name=>{if(await loadExperiment(name))found=true;});start+=16;
+  await pool(batch,async name=>{if(await loadExperiment(name,force))found=true;});start+=16;
  }
 }
 function reportCompletedAt(report){
@@ -671,7 +671,7 @@ async function drawPlot(plot,points,key,gap=false) {
   datasets=[chartDataset(primal,'Primal objective',chartColors.primal,yr),chartDataset(dual,'Dual bound',chartColors.dual,yr)];
   // Listed first so it is drawn on top of the coinciding primal and dual points.
   if(optimal.length)datasets.unshift(chartDataset(optimal,'Proven optimal',chartColors.primal,yr,{borderColor:'#20261c',borderWidth:1.5}));
-  const sense=points[0]?.instance?.row.sense;
+  const sense=[...primal,...dual].find(p=>['minimize','maximize'].includes(p.instance?.row.sense))?.instance.row.sense;
   if(sense==='minimize'||sense==='maximize')datasets.push(
    paretoDataset(primal,'Primal Pareto frontier',chartColors.primal,yr,sense==='maximize'),
    paretoDataset(dual,'Dual Pareto frontier',chartColors.dual,yr,sense==='minimize'));
@@ -779,7 +779,7 @@ function syncLegend(plot){
   else if(dataset.label==='Proven optimal')marker.classList.add('legend-outline');
   marker.style.color=dataset.borderColor;marker.style.backgroundColor=dataset.backgroundColor;
   const text=document.createElement('span');text.textContent=dataset.label;button.append(marker,text);
-  button.addEventListener('click',()=>{chart.setDatasetVisibility(index,!chart.isDatasetVisible(index));chart.update('none');syncLegend(plot);});legend.append(button);
+  button.addEventListener('click',()=>{chart.setDatasetVisibility(index,!chart.isDatasetVisible(index));chart.update('none');button.setAttribute('aria-pressed',String(chart.isDatasetVisible(index)));});legend.append(button);
  });
 }
 
@@ -852,13 +852,16 @@ async function download(){
   for(const key of ['aggregate','objective-improvement','dual-bound-improvement'])clone.querySelector('#'+key).replaceChildren();clone.querySelector('#availability').replaceChildren();clone.querySelector('#instances').replaceChildren();
   // Embed the CDN dependencies in explicit downloads so snapshots remain offline-capable.
   const libraries=[...clone.querySelectorAll('script[data-library][src]')];
-  await Promise.all(libraries.map(async script=>{const url=new URL(script.getAttribute('src'));const response=await fetch(url);if(!response.ok)throw Error('Cannot bundle '+url.href);const source=await response.text();script.removeAttribute('src');script.removeAttribute('crossorigin');script.textContent=source.replace(/<\/script/gi,'<\\/script');}));
+  await Promise.all(libraries.map(async script=>{const url=new URL(script.getAttribute('src'));const response=await fetch(url,{integrity:script.getAttribute('integrity')});if(!response.ok)throw Error('Cannot bundle '+url.href);const source=await response.text();script.removeAttribute('src');script.removeAttribute('crossorigin');script.removeAttribute('integrity');script.textContent=source.replace(/<\/script/gi,'<\\/script');}));
   clone.querySelector('#snapshot').textContent=JSON.stringify(data).replace(/</g,'\\u003c');clone.querySelector('#view-state').textContent=JSON.stringify(viewState).replace(/</g,'\\u003c');clone.querySelector('#download').removeAttribute('disabled');clone.querySelector('#detail').removeAttribute('open');
   const blob=new Blob(['<!doctype html>\n'+clone.outerHTML],{type:'text/html'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='cuopt-research-'+new Date().toISOString().slice(0,19).replace(/:/g,'-')+'.html';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);$('status').textContent='Snapshot saved';
  }catch(error){$('status').textContent='Download failed: '+error.message;}finally{downloading=false;$('download').disabled=false;}
 }
 $('download').onclick=download;$('close').onclick=()=>$('detail').close();
-if(typeof Chart==='undefined'||!Chart.registry.plugins.get('zoom')||typeof marked==='undefined'||typeof DOMPurify==='undefined'||typeof hljs==='undefined')throw Error('Dashboard dependencies could not load. The live page needs access to cdn.jsdelivr.net.');
+if(typeof Chart==='undefined'||!Chart.registry.plugins.get('zoom')||typeof marked==='undefined'||typeof DOMPurify==='undefined'||typeof hljs==='undefined'){
+ $('status').textContent='Dashboard dependencies could not load. The live page needs access to cdn.jsdelivr.net.';
+ throw Error($('status').textContent);
+}
 Chart.defaults.font.family='system-ui, sans-serif';Chart.defaults.color='#394332';
 $('download').disabled=true;
 const restored=restore();if(restored){render().catch(error=>$('status').textContent=error.message);$('status').textContent='Showing saved results · checking for updates…';}

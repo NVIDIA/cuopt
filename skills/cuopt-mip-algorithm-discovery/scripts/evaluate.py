@@ -87,6 +87,11 @@ def evaluate(
     Score outer timeouts as unsolved and continue. Other subprocess errors propagate.
     """
 
+    if (experiment_dir / "report.json").exists() or (
+        experiment_dir / "metrics.csv"
+    ).exists():
+        raise ValueError("Use a new directory for a completed experiment")
+
     # Check paths
     code_path = experiment_dir / "solve.py"
     if not code_path.exists():
@@ -100,6 +105,9 @@ def evaluate(
     )
     if not instances:
         raise ValueError(f"No instances found in {instances_dir}")
+    assert len({p.stem for p in instances}) == len(instances), (
+        "Instance stems must be unique"
+    )
 
     # Pass runtime configuration without forwarding unrelated credentials to candidate code.
     env = {
@@ -139,6 +147,12 @@ def evaluate(
         print(f"Running {instance_path.name}", flush=True)
         output_dir.mkdir(parents=True, exist_ok=True)
         metrics_path = output_dir / "metrics.json"
+        for name in (
+            "metrics_before_timeout.json",
+            "solution.npz",
+            "incumbents.csv",
+        ):
+            (output_dir / name).unlink(missing_ok=True)
         metrics_path.unlink(
             missing_ok=True
         )  # Only the current attempt can produce this result.
@@ -209,11 +223,6 @@ def aggregate_metrics(
     Average gaps and times over all instances, including infeasible and unsolved cases.
     Score improvements against baseline_dir, or zero for the baseline run itself.
     """
-    assert len(experiment_name or "") <= EXPERIMENT_NAME_MAX_LENGTH
-    assert (
-        len(experiment_description or "") <= EXPERIMENT_DESCRIPTION_MAX_LENGTH
-    )
-
     instances = sorted(
         p
         for p in instances_dir.iterdir()
@@ -322,6 +331,10 @@ if __name__ == "__main__":
         "--no-save-solution", dest="save_solution", action="store_false"
     )
     args = parser.parse_args()
+    assert len(args.experiment_name) <= EXPERIMENT_NAME_MAX_LENGTH
+    assert (
+        len(args.experiment_description) <= EXPERIMENT_DESCRIPTION_MAX_LENGTH
+    )
     evaluate(
         args.experiment_dir,
         args.instances_dir,

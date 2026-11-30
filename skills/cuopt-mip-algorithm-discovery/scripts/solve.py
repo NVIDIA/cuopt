@@ -66,6 +66,8 @@ def compute_optimality_gap(
     objective_value: float, dual_bound: float, symmetric: bool = True
 ) -> float:
     """Divide the absolute gap by both magnitudes, or by the incumbent magnitude when symmetric=False."""
+    if dual_bound is None:
+        return math.inf
     if symmetric:
         denominator = abs(objective_value) + abs(dual_bound)
     else:
