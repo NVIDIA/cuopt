@@ -106,18 +106,15 @@ class RouteOpening : public ::testing::Test {
     const auto previous_first  = snapshot(*first);
     const auto previous_second = snapshot(*second);
     const auto previous_rng    = rng;
-    bool guiding               = true;
-    EXPECT_FALSE(recombiner.recombine(*first, *second, guiding, rng));
+    EXPECT_FALSE(recombiner.recombine(*first, rng));
     handle.sync_stream();
     EXPECT_TRUE(snapshot(*first) == previous_first);
     EXPECT_TRUE(snapshot(*second) == previous_second);
     EXPECT_TRUE(rng == previous_rng);
   }
 
-  void open_and_check_route(bool expected_guiding = false)
+  void open_and_check_route(solution_t& offspring, solution_t& untouched)
   {
-    auto& offspring                 = expected_guiding ? *second : *first;
-    auto& untouched                 = expected_guiding ? *first : *second;
     const auto previous_untouched   = snapshot(untouched);
     const auto previous_first_route = offspring.routes.front();
     std::vector<bool> previously_unserviced(problem->get_num_orders());
@@ -125,9 +122,7 @@ class RouteOpening : public ::testing::Test {
       previously_unserviced[node] = offspring.unserviced(node);
     }
 
-    bool guiding = !expected_guiding;
-    ASSERT_TRUE(recombiner.recombine(*first, *second, guiding, rng));
-    ASSERT_EQ(guiding, expected_guiding);
+    ASSERT_TRUE(recombiner.recombine(offspring, rng));
     handle.sync_stream();
 
     EXPECT_TRUE(snapshot(untouched) == previous_untouched);
@@ -181,7 +176,7 @@ TYPED_TEST(RouteOpening, SeedsOneCompleteRequestOnUnusedVehicle)
   this->first->add_new_routes({{0, this->request_nodes(0)}});
   this->serve_all(*this->second);
   ASSERT_EQ(this->first->routes.size(), 1);
-  this->open_and_check_route();
+  this->open_and_check_route(*this->first, *this->second);
 }
 
 TYPED_TEST(RouteOpening, ReusesAllocatedEmptyRoute)
@@ -192,7 +187,7 @@ TYPED_TEST(RouteOpening, ReusesAllocatedEmptyRoute)
   ASSERT_EQ(this->first->routes.size(), 2);
   ASSERT_TRUE(this->first->routes.back().is_empty());
   ASSERT_TRUE(this->first->sol.get_unused_vehicles().empty());
-  this->open_and_check_route();
+  this->open_and_check_route(*this->first, *this->second);
 }
 
 TYPED_TEST(RouteOpening, ExcludesProblemsWithoutPrizes)
@@ -208,13 +203,12 @@ TYPED_TEST(RouteOpening, ExcludesSolutionsWithoutAvailableVehicles)
 {
   this->initialize();
   this->first->add_new_routes({{0, this->request_nodes(0)}, {1, this->request_nodes(1)}});
-  this->second->add_new_routes({{0, this->request_nodes(1)}, {1, this->request_nodes(2)}});
+  this->second->add_new_routes({{0, this->request_nodes(1)}});
   ASSERT_TRUE(this->first->has_unserviced_nodes);
   ASSERT_TRUE(this->second->has_unserviced_nodes);
   ASSERT_EQ(this->first->routes.size(), this->problem->get_fleet_size());
-  ASSERT_EQ(this->second->routes.size(), this->problem->get_fleet_size());
   ASSERT_TRUE(this->first->sol.get_unused_vehicles().empty());
-  ASSERT_TRUE(this->second->sol.get_unused_vehicles().empty());
+  ASSERT_FALSE(this->second->sol.get_unused_vehicles().empty());
   this->expect_no_open();
 }
 
@@ -222,20 +216,23 @@ TYPED_TEST(RouteOpening, ExcludesSolutionsWithoutUnservedRequests)
 {
   this->initialize();
   this->serve_all(*this->first);
-  this->serve_all(*this->second);
+  this->second->add_new_routes({{0, this->request_nodes(0)}});
   ASSERT_FALSE(this->first->has_unserviced_nodes);
-  ASSERT_FALSE(this->second->has_unserviced_nodes);
+  ASSERT_TRUE(this->second->has_unserviced_nodes);
   ASSERT_FALSE(this->first->sol.get_unused_vehicles().empty());
+  ASSERT_FALSE(this->second->sol.get_unused_vehicles().empty());
   this->expect_no_open();
 }
 
-TYPED_TEST(RouteOpening, FallsBackToEligibleSecondParent)
+TYPED_TEST(RouteOpening, SeedsOnlySelectedSolution)
 {
   this->initialize();
-  this->serve_all(*this->first);
+  this->first->add_new_routes({{0, this->request_nodes(1)}});
   this->second->add_new_routes({{0, this->request_nodes(0)}});
+  ASSERT_TRUE(this->first->has_unserviced_nodes);
+  ASSERT_FALSE(this->first->sol.get_unused_vehicles().empty());
   ASSERT_EQ(this->second->routes.size(), 1);
-  this->open_and_check_route(true);
+  this->open_and_check_route(*this->second, *this->first);
 }
 
 using PdpRouteOpening = RouteOpening<std::integral_constant<request_t, request_t::PDP>>;
@@ -247,7 +244,9 @@ TEST_F(PdpRouteOpening, ExcludesPartiallyServedPair)
                           {problem->get_node_info_of_node(1),
                            problem->get_node_info_of_node(2),
                            problem->get_node_info_of_node(5)}}});
-  serve_all(*second);
+  second->add_new_routes({{0, request_nodes(0)}});
+  ASSERT_TRUE(second->has_unserviced_nodes);
+  ASSERT_FALSE(second->sol.get_unused_vehicles().empty());
   ASSERT_TRUE(first->unserviced(0));
   ASSERT_FALSE(first->unserviced(1));
   ASSERT_FALSE(first->unserviced(2));
