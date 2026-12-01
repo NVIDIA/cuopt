@@ -20,20 +20,14 @@ template <class Solution>
 struct route_open {
   using i_t = typename Solution::i_type;
 
-  bool recombine(Solution& a, Solution& b, bool& guiding, std::mt19937& rng)
+  bool recombine(Solution& offspring, std::mt19937& rng)
   {
     raft::common::nvtx::range fun_scope("route_open");
-    guiding = false;
-    if (!a.problem->has_prize_collection()) { return false; }
+    if (!offspring.problem->has_prize_collection()) { return false; }
 
-    const auto candidates_a = get_candidates(a);
-    const auto candidates_b = get_candidates(b);
-    if (candidates_a.empty() && candidates_b.empty()) { return false; }
+    const auto candidates = get_candidates(offspring);
+    if (candidates.empty()) { return false; }
 
-    guiding = candidates_a.empty() ||
-              (!candidates_b.empty() && std::uniform_int_distribution<int>(0, 1)(rng));
-    auto& offspring         = guiding ? b : a;
-    const auto& candidates  = guiding ? candidates_b : candidates_a;
     auto available_vehicles = offspring.sol.get_unused_vehicles();
     for (const auto& route : offspring.routes) {
       if (route.is_empty()) { available_vehicles.push_back(route.vehicle_id); }

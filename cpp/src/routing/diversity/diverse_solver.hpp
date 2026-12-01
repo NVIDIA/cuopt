@@ -1145,7 +1145,9 @@ struct solve {
 
     switch (recombiner) {
       case recombiner_t::ROUTE_OPEN: {
-        success = ro.recombine(a, b, guiding, rng);
+        guiding         = next_random() % 2;
+        auto& offspring = guiding ? b : a;
+        success         = ro.recombine(offspring, rng);
         if (success) { recombine_stats.add_success(); }
         break;
       }
