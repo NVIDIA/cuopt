@@ -137,7 +137,7 @@ Before running anything, settle the inputs and send the user a dedicated message
 1. **Inputs.** Restate the inputs, with defaults for optional ones, and ask only for what is missing. Without held-out instances, ask whether to reserve some development instances or proceed without a validated generalization claim.
 2. **⚠️ Dual bounds are not verified.** The harness checks feasibility, not dual bounds, so a wrong gap or a false `Optimal` can go undetected. The user must review the final `solve` to confirm its bound is valid.
 3. **Budget.** Estimate how many full experiments fit: GPUs × usable budget ÷ (development instances × per-instance time limit). Below about 16, warn that the search will be shallow.
-4. **Monitoring.** Copy `dashboard.html` into the working directory and give its path for monitoring the experiments. Say they can message you during the run to steer the search.
+4. **Monitoring.** Copy `dashboard.html` into the working directory, serve it (e.g., `python -m http.server`), and share its URL. Say they can message you during the run to steer the search.
 
 ### Research loop
 
