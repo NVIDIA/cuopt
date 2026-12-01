@@ -406,7 +406,20 @@ bool local_search_t<i_t, f_t, REQUEST>::perform_prize_collection(solution_t<i_t,
                                                                          move_candidates.view());
   RAFT_CHECK_CUDA(sol.sol_handle->get_stream().get());
 
-  if (!move_candidates.prize_move_candidates.has_improving_routes(sol.sol_handle)) {
+  if (move_candidates.prize_move_candidates.has_improving_routes(sol.sol_handle)) {
+    n_blocks    = sol.get_n_routes();
+    shared_size = sol.check_routes_can_insert_and_get_sh_size(request_info_t<i_t, REQUEST>::size());
+    if (!set_shmem_of_kernel(execute_moves<i_t, f_t, REQUEST>, shared_size)) { return false; }
+    execute_moves<i_t, f_t, REQUEST>
+      <<<n_blocks, TPB, shared_size, sol.sol_handle->get_stream().get()>>>(sol.view(),
+                                                                           move_candidates.view());
+    RAFT_CHECK_CUDA(sol.sol_handle->get_stream().get());
+
+    sol.compute_cost();
+
+    sol.global_runtime_checks(false, false, "perform_prize_collection_end");
+    return true;
+  } else {
     if constexpr (REQUEST == request_t::PDP) {
       if (sol.get_n_routes() == 0 || sol.get_num_requests() == 0) { return false; }
       move_candidates.prize_move_candidates.reset(sol.sol_handle);
@@ -434,19 +447,6 @@ bool local_search_t<i_t, f_t, REQUEST>::perform_prize_collection(solution_t<i_t,
     }
     return false;
   }
-
-  n_blocks    = sol.get_n_routes();
-  shared_size = sol.check_routes_can_insert_and_get_sh_size(request_info_t<i_t, REQUEST>::size());
-  if (!set_shmem_of_kernel(execute_moves<i_t, f_t, REQUEST>, shared_size)) { return false; }
-  execute_moves<i_t, f_t, REQUEST>
-    <<<n_blocks, TPB, shared_size, sol.sol_handle->get_stream().get()>>>(sol.view(),
-                                                                         move_candidates.view());
-  RAFT_CHECK_CUDA(sol.sol_handle->get_stream().get());
-
-  sol.compute_cost();
-
-  sol.global_runtime_checks(false, false, "perform_prize_collection_end");
-  return true;
 }
 
 template bool local_search_t<int, float, request_t::PDP>::perform_prize_collection(
