@@ -169,7 +169,7 @@ When changing model dimensions, build a fresh `DataModel` with the complete tran
 
 Use the preinstalled cuOpt for every LP or MIP solve, including auxiliary solves and diagnostics. Do not use any other LP or MIP solvers, even through scipy.
 
-Keep `mip_absolute_gap` and `mip_relative_gap` at their cuOpt defaults (0 and 1e-4) in every cuOpt solve. Return `Optimal` only when the original objective and a valid dual bound satisfy cuOpt's gap criterion. Leave `mip_heuristics_only` unset.
+Keep `mip_absolute_gap` and `mip_relative_gap` at their cuOpt defaults in every cuOpt solve. Return `Optimal` only when the original objective and a valid dual bound satisfy cuOpt's gap criterion. Leave `mip_heuristics_only` unset.
 
 The harness cannot validate the dual bound. Every reported bound must be valid for the original model. If it comes from anything other than a single cuOpt solve of that model, explain why it is valid.
 
