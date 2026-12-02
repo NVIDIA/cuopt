@@ -243,8 +243,7 @@ class DataModel(data_model_wrapper.DataModel):
         Update the linear objective coefficients for a sequence re-solve.
         Writes ``coefficients`` onto this DataModel. If a barrier cache is
         present, also maps them into the presolved space and marks
-        it dirty (quadratic ``Q``, ``A``, bounds, and the quadratic
-        constraints must stay unchanged).
+        it dirty. ``set_*`` calls release the cache.
 
         Parameters
         ----------
@@ -260,9 +259,9 @@ class DataModel(data_model_wrapper.DataModel):
         Update the linear-equality constraint right-hand side (b) for a sequence re-solve.
 
         Writes ``b`` onto this DataModel. If a barrier cache is present, also
-        maps ``b`` into the presolved space and marks it dirty
-        (quadratic ``Q``, ``A``, row senses, bounds, and the quadratic
-        constraints must stay unchanged).
+        maps ``b`` into the presolved space and marks it dirty. ``set_*``
+        calls release the cache. Explicit constraint bounds, if set, are
+        updated to match ``b``.
 
         Range rows and folding in the first solve are not supported and raise;
         run a full solve for those models. Rows that presolve dropped as empty
@@ -282,11 +281,11 @@ class DataModel(data_model_wrapper.DataModel):
         Raises
         ------
         ValueError
-            If this DataModel holds an invalid barrier-cache capsule.
+            If this DataModel holds an invalid barrier-cache capsule, or
+            ``b`` changes a range row's bounds or does not match them.
         InputValidationError
-            If ``b`` has the wrong length, the cached convert used range rows
-            or folding, or the barrier cache has no transform from a prior
-            ``CUOPT_SEQUENCE_SOLVE`` solve.
+            If ``b`` has the wrong length, or the cached convert used range
+            rows or folding.
         """
         super().update_rhs(b)
 
