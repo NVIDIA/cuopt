@@ -83,7 +83,10 @@ __global__ void find_closed_segment_ejections(
       if (removed_nodes < 2 * request_size) { continue; }
 
       const auto suffix = original_route.get_node(end + 1);
-      if (!node_t<i_t, f_t, REQUEST>::feasible_combine(prefix, suffix, vehicle_info)) { continue; }
+      if (!node_t<i_t, f_t, REQUEST>::combine(
+            prefix, suffix, vehicle_info, d_default_weights, 0.)) {
+        continue;
+      }
       const double delta =
         node_t<i_t, f_t, REQUEST>::cost_combine(prefix,
                                                 suffix,
@@ -137,9 +140,15 @@ __global__ void execute_closed_segment_ejections(
     route_t<i_t, f_t, REQUEST>::view_t::compute_forward(sh_route);
     route_t<i_t, f_t, REQUEST>::view_t::compute_backward(sh_route);
     sh_route.compute_cost();
-    const double delta =
-      sh_route.get_cost(move_candidates.include_objective, move_candidates.weights) -
-      original_route.get_cost(move_candidates.include_objective, move_candidates.weights);
+    double delta = infeasible_cost_t::dot(
+      move_candidates.weights,
+      infeasible_cost_t::nominal_diff(sh_route.get_infeasibility_cost(),
+                                      original_route.get_infeasibility_cost()));
+    if (move_candidates.include_objective) {
+      delta +=
+        objective_cost_t::dot(original_route.dimensions_info().objective_weights,
+                              sh_route.get_objective_cost() - original_route.get_objective_cost());
+    }
     apply = sh_route.get_num_service_nodes() >= request_info_t<i_t, REQUEST>::size() &&
             sh_route.is_feasible() && delta > -std::numeric_limits<double>::max() &&
             delta < -EPSILON;
@@ -157,9 +166,11 @@ __global__ void execute_closed_segment_ejections(
   sh_route.compute_intra_indices(solution.route_node_map);
   __syncthreads();
   original_route.copy_from(sh_route);
+  __syncthreads();
   if (threadIdx.x == 0) {
     solution.routes_to_copy[route_id]   = 1;
     solution.routes_to_search[route_id] = 1;
+    atomicAdd(move_candidates.prize_move_candidates.n_applied_segments, 1);
   }
 }
 

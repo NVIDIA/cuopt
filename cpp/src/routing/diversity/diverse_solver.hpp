@@ -1132,7 +1132,7 @@ struct solve {
       }
       if (recombine_options.size() == 0) { return false; }
     }
-    recombine_options.insert(recombiner_t::ROUTE_OPEN);
+    if (p->has_prize_collection()) { recombine_options.insert(recombiner_t::ROUTE_OPEN); }
     std::uniform_int_distribution<int> dist(0, recombine_options.size() - 1);
 
     const auto& dimensions_info = a.problem->dimensions_info;
