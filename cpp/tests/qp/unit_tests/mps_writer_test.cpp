@@ -314,13 +314,14 @@ TEST(mps_writer, quadratic_objective_with_default_names_round_trip)
 
 TEST(mps_writer, rejects_quadratic_indices_without_a_matching_variable)
 {
-  std::vector<double> const lb{0.0, 0.0}, ub{10.0, 10.0}, values{2.0, 3.0};
+  std::vector<double> const c{0.0, 0.0}, lb{0.0, 0.0}, ub{10.0, 10.0}, values{2.0, 3.0};
   std::vector<int> const good{0, 1}, too_large{0, 7}, negative{-1, 1}, offsets{0, 1, 2};
   std::string const path = std::string(::testing::TempDir()) + "quadratic_bad_index.mps";
   temp_mps_file_guard_t guard(path);
   auto expect_rejected = [&](bool with_bounds, auto&& add_quadratic_terms) {
     io::mps_data_model_t<int, double> model;
     if (with_bounds) {
+      model.set_objective_coefficients(c);
       model.set_variable_lower_bounds(lb);
       model.set_variable_upper_bounds(ub);
     }
