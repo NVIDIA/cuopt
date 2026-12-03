@@ -138,10 +138,7 @@ assignment_t<i_t> ges_solver_t<i_t, f_t, REQUEST>::compute_ges_solution(
   solver.perform_search(expected_route_count, feasible_only);
   if (solver.reserve_population.is_feasible()) {
     auto best_adapted = solver.reserve_population.best_feasible();
-    if (problem.has_prize_collection()) {
-      polish_economic_prize_routes(best_adapted.sol);
-      best_adapted.populate_host_data(true);
-    }
+    if (problem.has_prize_collection()) { polish_economic_prize_routes(best_adapted.sol); }
     auto& best_sol = best_adapted.sol;
     return get_ges_assignment(best_sol, solver.injection_info.accepted);
   } else {

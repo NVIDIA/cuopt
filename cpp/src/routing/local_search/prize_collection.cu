@@ -264,6 +264,10 @@ bool local_search_t<i_t, f_t, REQUEST>::perform_prize_collection(solution_t<i_t,
       <<<sol.get_n_routes(), TPB, shared_size, sol.sol_handle->get_stream().get()>>>(
         sol.view(), move_candidates.view());
     RAFT_CHECK_CUDA(sol.sol_handle->get_stream().get());
+    if (move_candidates.prize_move_candidates.n_applied_segments.value(
+          sol.sol_handle->get_stream()) == 0) {
+      return false;
+    }
     sol.compute_cost();
     sol.global_runtime_checks(false, false, "perform_prize_collection_segment_end");
     return true;

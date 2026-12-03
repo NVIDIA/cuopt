@@ -250,6 +250,7 @@ class ClosedSegmentRemoval : public ::testing::Test {
       solution->check_routes_can_insert_and_get_sh_size(1);
       insert_test_break<request_type>
         <<<1, 1, 0, handle.get_stream().get()>>>(solution->view(), position);
+      RAFT_CHECK_CUDA(handle.get_stream().get());
     }
     solution->compute_backward_forward();
     solution->compute_cost();
@@ -322,6 +323,7 @@ class ClosedSegmentRemoval : public ::testing::Test {
     candidates.prize_move_candidates.reset_segments(&sol_handle);
     detail::find_closed_segment_ejections<int, float, request_type>
       <<<1, block_size, 0, handle.get_stream().get()>>>(solution->view(), candidates.view());
+    RAFT_CHECK_CUDA(handle.get_stream().get());
     handle.sync_stream();
     return host_copy(
              candidates.prize_move_candidates.segment_candidates.data(), 1, handle.get_stream())
@@ -385,6 +387,9 @@ class ClosedSegmentRemoval : public ::testing::Test {
 
     ASSERT_TRUE(local_search->perform_prize_collection(*solution));
     handle.sync_stream();
+    EXPECT_EQ(local_search->move_candidates.prize_move_candidates.n_applied_segments.value(
+                handle.get_stream()),
+              1);
     ASSERT_EQ(solution->get_n_routes(), 1);
     EXPECT_EQ(solution->get_route(0).get_vehicle_id(), 0);
     EXPECT_EQ(solution->get_route(0).get_num_service_nodes(),
@@ -474,6 +479,42 @@ TYPED_TEST(ClosedSegmentRemoval, ContinuesPastLosingClosuresToRemoveThreeRequest
   this->remove_and_check_requests({1, 2, 3}, 7);
 }
 
+TYPED_TEST(ClosedSegmentRemoval, PreservesSmallImprovementWithLargeFixedCost)
+{
+  auto input       = make_removal_case(this->request_type);
+  input.fixed_cost = 1e20f;
+  this->initialize(input);
+  const auto original_cost      = this->solution->get_total_cost(this->weights);
+  const auto original_objective = this->solution->get_objective_cost();
+  auto expected_nodes           = this->route_nodes();
+  expected_nodes.erase(expected_nodes.begin() + this->request_size + 1, expected_nodes.end() - 1);
+  this->expect_segment(this->request_size + 1, 3 * this->request_size, -4);
+
+  ASSERT_TRUE(this->local_search->perform_prize_collection(*this->solution));
+  this->handle.sync_stream();
+  EXPECT_EQ(this->local_search->move_candidates.prize_move_candidates.n_applied_segments.value(
+              this->handle.get_stream()),
+            1);
+  EXPECT_EQ(this->route_nodes(), expected_nodes);
+  EXPECT_EQ(this->solution->get_n_routes(), 1);
+  EXPECT_EQ(this->solution->get_route(0).get_vehicle_id(), 0);
+  EXPECT_TRUE(this->solution->is_feasible());
+  const auto objective = this->solution->get_objective_cost();
+  EXPECT_DOUBLE_EQ(objective[objective_t::VEHICLE_FIXED_COST], input.fixed_cost);
+  EXPECT_DOUBLE_EQ(
+    detail::objective_cost_t::dot(this->solution->get_route(0).dimensions_info().objective_weights,
+                                  objective - original_objective),
+    -4);
+  // The unchanged fixed cost rounds away the improvement in the total objective.
+  EXPECT_DOUBLE_EQ(this->solution->get_total_cost(this->weights), original_cost);
+  for (int order = 0; order < this->problem->get_num_orders(); ++order) {
+    const auto [route_id, intra_idx] = this->solution->route_node_map.get_route_id_and_intra_idx(
+      this->problem->get_node_info_of_node(order));
+    EXPECT_EQ(route_id, order < this->request_size ? 0 : -1);
+    EXPECT_EQ(intra_idx, order < this->request_size ? order + 1 : -1);
+  }
+}
+
 using PdpClosedSegmentRemoval =
   ClosedSegmentRemoval<std::integral_constant<request_t, request_t::PDP>>;
 using VrpClosedSegmentRemoval =
@@ -544,6 +585,7 @@ TEST_F(PdpClosedSegmentRemoval, RepairsCapacityInfeasibility)
   detail::execute_closed_segment_ejections<int, float, request_type>
     <<<1, 128, shared_size, handle.get_stream().get()>>>(solution->view(),
                                                          local_search->move_candidates.view());
+  RAFT_CHECK_CUDA(handle.get_stream().get());
   solution->compute_cost();
   handle.sync_stream();
   ASSERT_EQ(solution->get_n_routes(), 1);
@@ -575,6 +617,71 @@ TEST_F(PdpClosedSegmentRemoval, RejectsDirectedTimeWindowViolation)
   check_stalled_single_removals();
   EXPECT_DOUBLE_EQ(deletion_objective({1, 2}), deletion_objective({}) - 4);
   expect_no_removal();
+}
+
+TEST_F(PdpClosedSegmentRemoval, ReportsNoAppliedSegmentWhenExecutionRejectsEveryCandidate)
+{
+  auto input = make_removal_case(request_t::PDP, true);
+  std::fill(input.times.begin(), input.times.end(), 0);
+  input.time(1, 2)      = 0x1p-54f;
+  input.delivery_latest = 0;
+  initialize(input);
+  check_stalled_single_removals();
+  expect_no_removal();
+  solution->unset_routes_to_copy();
+  solution->unset_routes_to_search();
+  const auto before          = snapshot();
+  auto& candidates           = local_search->move_candidates.prize_move_candidates;
+  const int previous_applied = 1;
+  candidates.n_applied_segments.set_value_async(previous_applied, handle.get_stream());
+  candidates.reset_segments(&sol_handle);
+  EXPECT_EQ(candidates.n_applied_segments.value(handle.get_stream()), 0);
+
+  // Recheck a scored candidate whose shortcut introduces a positive time excess.
+  const detail::segment_ejection_cand_t candidate{2, 5, -4};
+  raft::copy(candidates.segment_candidates.data(), &candidate, 1, handle.get_stream());
+  ASSERT_TRUE(candidates.has_improving_segments(&sol_handle));
+  const auto shared_size = solution->check_routes_can_insert_and_get_sh_size(request_size);
+  ASSERT_TRUE(set_shmem_of_kernel(
+    detail::execute_closed_segment_ejections<int, float, request_type>, shared_size));
+  detail::execute_closed_segment_ejections<int, float, request_type>
+    <<<1, 128, shared_size, handle.get_stream().get()>>>(solution->view(),
+                                                         local_search->move_candidates.view());
+  RAFT_CHECK_CUDA(handle.get_stream().get());
+  handle.sync_stream();
+  EXPECT_EQ(candidates.n_applied_segments.value(handle.get_stream()), 0);
+  EXPECT_TRUE(snapshot() == before);
+  EXPECT_EQ(host_copy(solution->routes_to_copy, handle.get_stream()).front(), 0);
+  EXPECT_EQ(host_copy(solution->routes_to_search, handle.get_stream()).front(), 0);
+}
+
+TEST_F(PdpClosedSegmentRemoval, ChoosesFeasibleSegmentOverTiedTinyTimeExcess)
+{
+  removal_case_t input;
+  input.locations       = {1, 5, 2, 2, 3, 3, 4, 4};
+  input.route_orders    = {0, 2, 3, 4, 5, 6, 7, 1};
+  input.demands         = {1, -1, 1, -1, 1, -1, 1, -1};
+  input.prizes          = {50, 50, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5};
+  input.capacity        = 2;
+  input.delivery_latest = 0;
+  input.cost(0, 1)      = 0;
+  input.cost(5, 0)      = 0;
+  input.cost(1, 2)      = 10;
+  input.cost(2, 3)      = 0;
+  input.cost(3, 4)      = 0;
+  input.cost(4, 5)      = 10;
+  input.cost(1, 4)      = 0;
+  input.cost(2, 5)      = 0;
+  input.cost(1, 5)      = 8;
+  input.cost(1, 3)      = 10;
+  input.cost(2, 4)      = 0;
+  input.cost(3, 5)      = 10;
+  std::fill(input.times.begin(), input.times.end(), 0);
+  input.time(1, 4) = 0x1p-54f;
+  initialize(input);
+  ASSERT_DOUBLE_EQ(deletion_objective({1, 2}), deletion_objective({2, 3}));
+  EXPECT_GT(deletion_objective({1, 2, 3}), deletion_objective({2, 3}));
+  remove_and_check_requests({2, 3});
 }
 
 TEST_F(PdpClosedSegmentRemoval, PreservesBreakDepotsCapacityAndVehicleCost)

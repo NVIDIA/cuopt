@@ -11,6 +11,7 @@
 
 #include <thrust/count.h>
 #include <raft/core/host_span.hpp>
+#include <rmm/device_scalar.hpp>
 #include <rmm/device_uvector.hpp>
 
 namespace cuopt {
@@ -66,7 +67,8 @@ class prize_move_candidates_t {
   prize_move_candidates_t(i_t fleet_size, solution_handle_t<i_t, f_t> const* sol_handle)
     : best_cand_per_route(fleet_size, sol_handle->get_stream()),
       segment_candidates(fleet_size, sol_handle->get_stream()),
-      locks_per_route(fleet_size, sol_handle->get_stream())
+      locks_per_route(fleet_size, sol_handle->get_stream()),
+      n_applied_segments(sol_handle->get_stream())
   {
     async_fill(best_cand_per_route,
                prize_cand_t{0, 0, 0, 0, std::numeric_limits<double>::max()},
@@ -95,6 +97,7 @@ class prize_move_candidates_t {
   void reset_segments(solution_handle_t<i_t, f_t> const* sol_handle)
   {
     async_fill(segment_candidates, segment_ejection_cand_t{}, sol_handle->get_stream());
+    n_applied_segments.set_value_to_zero_async(sol_handle->get_stream());
   }
 
   bool has_improving_segments(solution_handle_t<i_t, f_t> const* sol_handle) const
@@ -109,6 +112,7 @@ class prize_move_candidates_t {
     raft::device_span<prize_cand_t> best_cand_per_route;
     raft::device_span<segment_ejection_cand_t> segment_candidates;
     raft::device_span<i_t> locks_per_route;
+    i_t* n_applied_segments;
   };
 
   view_t view()
@@ -119,12 +123,14 @@ class prize_move_candidates_t {
     v.segment_candidates = raft::device_span<segment_ejection_cand_t>{segment_candidates.data(),
                                                                       segment_candidates.size()};
     v.locks_per_route    = raft::device_span<i_t>(locks_per_route.data(), locks_per_route.size());
+    v.n_applied_segments = n_applied_segments.data();
     return v;
   }
 
   rmm::device_uvector<prize_cand_t> best_cand_per_route;
   rmm::device_uvector<segment_ejection_cand_t> segment_candidates;
   rmm::device_uvector<i_t> locks_per_route;
+  rmm::device_scalar<i_t> n_applied_segments;
 };
 
 }  // namespace detail
