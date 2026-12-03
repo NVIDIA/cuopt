@@ -48,6 +48,7 @@ ConfigureTest(ROUTING_UNIT_TEST
       ${CMAKE_CURRENT_SOURCE_DIR}/unit_tests/capacity_route_resize.cu
       ${CMAKE_CURRENT_SOURCE_DIR}/unit_tests/heterogenous_fleet.cu
       ${CMAKE_CURRENT_SOURCE_DIR}/unit_tests/prize_collection.cu
+      ${CMAKE_CURRENT_SOURCE_DIR}/unit_tests/closed_segment_removal.cu
       ${CMAKE_CURRENT_SOURCE_DIR}/unit_tests/route_opening.cu
       ${CMAKE_CURRENT_SOURCE_DIR}/unit_tests/objective_function.cu
       ${CMAKE_CURRENT_SOURCE_DIR}/unit_tests/batch_tsp.cu
