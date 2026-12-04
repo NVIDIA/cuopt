@@ -371,10 +371,9 @@ __device__ i_t find_request_insertion(typename solution_t<i_t, f_t, REQUEST>::vi
 
   // Empty-route replacements follow request-list order, so a bounded prefix
   // can omit the best unserved request.
-  const bool scan_all_requests = REQUEST == request_t::PDP &&
-                                 search_type == search_type_t::IMPROVE && insert_unserviced &&
+  const bool scan_all_requests = search_type == search_type_t::IMPROVE && insert_unserviced &&
                                  ejected_pickup_id < solution.get_num_orders() &&
-                                 route.get_num_nodes() == 1 && route.get_num_service_nodes() == 0;
+                                 route.get_num_service_nodes() == 0;
   if (!scan_all_requests) {
     size_of_compacted_requests = min(size_of_compacted_requests, get_n_viable<REQUEST>());
   }
