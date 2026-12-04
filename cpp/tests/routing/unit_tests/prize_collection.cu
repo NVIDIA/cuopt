@@ -190,13 +190,16 @@ TEST(prize_collection, two_vs_one)
   ASSERT_EQ(h_routing_solution.route[1], 1);
 }
 
-TEST(prize_collection, SingletonExchangeBeyondCandidateLimit)
+class SingletonExchangeBeyondCandidateLimit : public testing::TestWithParam<int> {};
+
+TEST_P(SingletonExchangeBeyondCandidateLimit, FindsBestReplacement)
 {
   constexpr int candidate_limit = 64;
-  constexpr int n_requests      = candidate_limit + 2;
+  constexpr int n_requests      = 2 * candidate_limit + 4;
   constexpr int n_orders        = 2 * n_requests;
   constexpr int n_locations     = n_orders + 1;
   constexpr int winning_pickup  = 2;
+  const int winning_candidate   = GetParam();
   std::vector<float> h_costs(n_locations * n_locations, 1);
   for (int location = 0; location < n_locations; ++location) {
     h_costs[location * n_locations + location] = 0;
@@ -210,8 +213,8 @@ TEST(prize_collection, SingletonExchangeBeyondCandidateLimit)
     h_pickups.push_back(2 * request);
     h_deliveries.push_back(2 * request + 1);
   }
-  h_pickups.push_back(winning_pickup);
-  h_deliveries.push_back(winning_pickup + 1);
+  h_pickups.insert(h_pickups.begin() + winning_candidate + 1, winning_pickup);
+  h_deliveries.insert(h_deliveries.begin() + winning_candidate + 1, winning_pickup + 1);
   std::vector<float> h_prizes(n_orders, 1);
   h_prizes[0]                  = 2;
   h_prizes[1]                  = 2;
@@ -250,8 +253,8 @@ TEST(prize_collection, SingletonExchangeBeyondCandidateLimit)
   ASSERT_EQ(solution.get_route(0).n_nodes.value(stream), 3);
   ASSERT_DOUBLE_EQ(original_cost, -1.);
 
-  // Empty-route candidates retain pair-list order, not geometric or prize ranking.
-  // The winning low-ID pair follows all 64 inferior unserved candidates.
+  // Candidate positions exercise multiple iterations per thread and preserve
+  // the selected request ID when a later candidate is worse.
   const auto h_request_pickups =
     host_copy(problem.view().pickup_indices.data(), n_requests, stream);
   const auto h_original_routes = host_copy(solution.route_node_map.route_id_per_node, stream);
@@ -263,9 +266,10 @@ TEST(prize_collection, SingletonExchangeBeyondCandidateLimit)
   for (const int pickup : h_request_pickups) {
     if (h_original_routes[pickup] == -1) { h_unserved_pickups.push_back(pickup); }
   }
-  ASSERT_EQ(h_unserved_pickups.size(), candidate_limit + 1);
-  ASSERT_EQ(h_unserved_pickups[candidate_limit], winning_pickup);
-  for (int candidate = 0; candidate < candidate_limit; ++candidate) {
+  ASSERT_EQ(h_unserved_pickups.size(), n_requests - 1);
+  ASSERT_EQ(h_unserved_pickups[winning_candidate], winning_pickup);
+  for (int candidate = 0; candidate < n_requests - 1; ++candidate) {
+    if (candidate == winning_candidate) { continue; }
     const int pickup = h_unserved_pickups[candidate];
     ASSERT_NE(pickup, winning_pickup);
     ASSERT_GT(3 - h_prizes[pickup] - h_prizes[pickup + 1], original_cost);
@@ -295,6 +299,10 @@ TEST(prize_collection, SingletonExchangeBeyondCandidateLimit)
   EXPECT_TRUE(solution.is_feasible());
   EXPECT_DOUBLE_EQ(solution.get_total_cost(weights), -7.);
 }
+
+INSTANTIATE_TEST_SUITE_P(prize_collection,
+                         SingletonExchangeBeyondCandidateLimit,
+                         testing::Values(0, 64, 128, 130));
 
 }  // namespace test
 }  // namespace routing
