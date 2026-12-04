@@ -32,8 +32,10 @@ interfaces — the user guide:
 | C, CLI, Java, gRPC, REST server | https://docs.nvidia.com/cuopt/user-guide/latest/ |
 | FAQ | https://docs.nvidia.com/cuopt/user-guide/latest/faq.html |
 
-These pages track the newest release. For any other version, read `docs/cuopt/source/` on
-its branch in the repo: `release/<major>.<minor>`, or `main` if that branch does not exist.
+These pages track the newest release. For any other version, read `docs/cuopt/source/` at that
+release's tag in the repo: `v<major>.<minor>.00`, for example `v25.10.00` (patch releases end in
+`.01`). Release branches are `release/<major>.<minor>` from 25.12 on and `branch-<major>.<minor>`
+for 25.10 and earlier. `main` is the next, unreleased version, so do not use it for a released one.
 
 ## Gotchas
 
