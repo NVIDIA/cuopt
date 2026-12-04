@@ -369,12 +369,19 @@ __device__ i_t find_request_insertion(typename solution_t<i_t, f_t, REQUEST>::vi
     }
   }
 
-  size_of_compacted_requests = min(size_of_compacted_requests, get_n_viable<REQUEST>());
-  cuopt_assert(size_of_compacted_requests <= blockDim.x,
-               "size_of_compacted_requests should be smaller!");
-  // only continue if the thread is working on a valid request
-  if (threadIdx.x < size_of_compacted_requests) {
-    i_t node_id = compacted_requests[threadIdx.x];
+  // Empty-route replacements follow request-list order, so a bounded prefix
+  // can omit the best unserved request.
+  const bool scan_all_requests = REQUEST == request_t::PDP &&
+                                 search_type == search_type_t::IMPROVE && insert_unserviced &&
+                                 ejected_pickup_id < solution.get_num_orders() &&
+                                 route.get_num_nodes() == 1 && route.get_num_service_nodes() == 0;
+  if (!scan_all_requests) {
+    size_of_compacted_requests = min(size_of_compacted_requests, get_n_viable<REQUEST>());
+  }
+  i_t selected_node_id = -1;
+  for (i_t candidate_idx = threadIdx.x; candidate_idx < size_of_compacted_requests;
+       candidate_idx += blockDim.x) {
+    i_t node_id = compacted_requests[candidate_idx];
     request_id_t<REQUEST> request_id;
     if constexpr (REQUEST == request_t::PDP) {
       request_id =
@@ -404,6 +411,7 @@ __device__ i_t find_request_insertion(typename solution_t<i_t, f_t, REQUEST>::vi
     double excess_limit = get_excess_limit<i_t, f_t, REQUEST, search_type>(
       solution, move_candidates, route.get_id(), excess_curr_route, other_route_id);
 
+    cand_t trial = cand_t::create<search_type>();
     if constexpr (search_type != search_type_t::RANDOM) {
       find_brother_insertion<i_t, f_t, REQUEST, pick_mode_t::COST_DELTA, pickup_first>(
         solution,
@@ -413,7 +421,7 @@ __device__ i_t find_request_insertion(typename solution_t<i_t, f_t, REQUEST>::vi
         move_candidates.include_objective,
         move_candidates.weights,
         excess_limit,
-        candidate);
+        &trial);
     } else {
       find_brother_insertion<i_t, f_t, REQUEST, pick_mode_t::PROBABILITY, pickup_first>(
         solution,
@@ -423,61 +431,16 @@ __device__ i_t find_request_insertion(typename solution_t<i_t, f_t, REQUEST>::vi
         move_candidates.include_objective,
         move_candidates.weights,
         excess_limit,
-        candidate,
+        &trial,
         rng);
     }
-  }
-  return size_of_compacted_requests;
-}
-
-// Exhaustively evaluate optional replacements when ejecting one PDP request
-// leaves an ordinary empty route. Empty-route candidates have no geometric
-// neighbor ordering; limiting this list would favor low request indices.
-template <typename i_t, typename f_t, request_t REQUEST>
-__device__ void find_empty_prize_exchange_insertions(
-  typename solution_t<i_t, f_t, REQUEST>::view_t& solution,
-  typename move_candidates_t<i_t, f_t>::view_t& move_candidates,
-  i_t ejected_pickup_id,
-  const typename route_t<i_t, f_t, REQUEST>::view_t& route,
-  raft::device_span<uint16_t>& compacted_requests,
-  raft::device_span<uint16_t>& sh_buf_temp,
-  double excess_curr_route)
-{
-  static_assert(REQUEST == request_t::PDP);
-  cuopt_assert(route.get_num_nodes() == 1 && route.get_num_service_nodes() == 0,
-               "Expected an empty route after singleton ejection");
-  const i_t n_candidates =
-    filter_viable_requests<i_t, f_t, REQUEST, search_type_t::IMPROVE, true, true>(
-      solution, move_candidates, route, 0, ejected_pickup_id, compacted_requests, sh_buf_temp);
-
-  // The original route map still marks the ejected pair as served. The filter
-  // therefore supplies only other, globally unserved pickup IDs.
-  const double excess_limit = get_excess_limit<i_t, f_t, REQUEST, search_type_t::IMPROVE>(
-    solution, move_candidates, route.get_id(), excess_curr_route, -1);
-  for (i_t candidate_idx = threadIdx.x; candidate_idx < n_candidates; candidate_idx += blockDim.x) {
-    const i_t node_id = compacted_requests[candidate_idx];
-    cuopt_assert(!solution.route_node_map.is_node_served(node_id),
-                 "Replacement request must be unserved");
-    const auto request_id =
-      request_id_t<REQUEST>(node_id, solution.problem.order_info.pair_indices[node_id]);
-    auto request_node    = create_request_node<i_t, f_t, REQUEST>(solution.problem, request_id);
-    const auto prev_node = route.get_node(0);
-    prev_node.calculate_forward_all(request_node.node(), route.vehicle_info());
-
-    cand_t candidate = cand_t::create<search_type_t::IMPROVE>();
-    find_brother_insertion<i_t, f_t, REQUEST, pick_mode_t::COST_DELTA, true>(
-      solution,
-      request_node,
-      0,
-      route,
-      move_candidates.include_objective,
-      move_candidates.weights,
-      excess_limit,
-      &candidate);
-    if (candidate.is_valid(search_type_t::IMPROVE)) {
-      move_candidates.record_candidate_thread_safe(candidate, node_id, ejected_pickup_id);
+    if (trial.is_valid(search_type) && (search_type == search_type_t::RANDOM ||
+                                        trial.cost_counter.cost < candidate->cost_counter.cost)) {
+      *candidate       = trial;
+      selected_node_id = node_id;
     }
   }
+  return selected_node_id;
 }
 
 template <typename i_t,
@@ -499,56 +462,53 @@ __device__ void record_found_request_insertion(
 {
   if constexpr (REQUEST == request_t::VRP) {
     cand_t candidate = cand_t::create<search_type>();
-    auto size_of_compacted_requests =
-      find_request_insertion<i_t, f_t, REQUEST, search_type, true, insert_unserviced>(
-        solution,
-        move_candidates,
-        ejected_pickup_id,
-        node_insertion,
-        route,
-        &candidate,
-        compacted_requests,
-        sh_buf_temp,
-        excess_curr_route,
-        rng);
-    if (threadIdx.x < size_of_compacted_requests && candidate.is_valid(search_type)) {
-      move_candidates.record_candidate(candidate, compacted_requests[threadIdx.x], sink_node_id);
+    auto node_id = find_request_insertion<i_t, f_t, REQUEST, search_type, true, insert_unserviced>(
+      solution,
+      move_candidates,
+      ejected_pickup_id,
+      node_insertion,
+      route,
+      &candidate,
+      compacted_requests,
+      sh_buf_temp,
+      excess_curr_route,
+      rng);
+    if (node_id >= 0 && candidate.is_valid(search_type)) {
+      move_candidates.record_candidate(candidate, node_id, sink_node_id);
     }
   } else {
     cand_t candidate = cand_t::create<search_type>();
-    auto size_of_compacted_requests =
-      find_request_insertion<i_t, f_t, REQUEST, search_type, true, insert_unserviced>(
-        solution,
-        move_candidates,
-        ejected_pickup_id,
-        node_insertion,
-        route,
-        &candidate,
-        compacted_requests,
-        sh_buf_temp,
-        excess_curr_route,
-        rng);
+    auto node_id = find_request_insertion<i_t, f_t, REQUEST, search_type, true, insert_unserviced>(
+      solution,
+      move_candidates,
+      ejected_pickup_id,
+      node_insertion,
+      route,
+      &candidate,
+      compacted_requests,
+      sh_buf_temp,
+      excess_curr_route,
+      rng);
     // the compacted requests here and the next line are completely different here they are pickups,
     // the other deliveries
-    if (threadIdx.x < size_of_compacted_requests && candidate.is_valid(search_type)) {
-      move_candidates.record_candidate(candidate, compacted_requests[threadIdx.x], sink_node_id);
+    if (node_id >= 0 && candidate.is_valid(search_type)) {
+      move_candidates.record_candidate(candidate, node_id, sink_node_id);
     }
     __syncthreads();
     candidate = cand_t::create<search_type>();
-    size_of_compacted_requests =
-      find_request_insertion<i_t, f_t, REQUEST, search_type, false, insert_unserviced>(
-        solution,
-        move_candidates,
-        ejected_pickup_id,
-        node_insertion,
-        route,
-        &candidate,
-        compacted_requests,
-        sh_buf_temp,
-        excess_curr_route,
-        rng);
-    if (threadIdx.x < size_of_compacted_requests && candidate.is_valid(search_type)) {
-      move_candidates.record_candidate(candidate, compacted_requests[threadIdx.x], sink_node_id);
+    node_id   = find_request_insertion<i_t, f_t, REQUEST, search_type, false, insert_unserviced>(
+      solution,
+      move_candidates,
+      ejected_pickup_id,
+      node_insertion,
+      route,
+      &candidate,
+      compacted_requests,
+      sh_buf_temp,
+      excess_curr_route,
+      rng);
+    if (node_id >= 0 && candidate.is_valid(search_type)) {
+      move_candidates.record_candidate(candidate, node_id, sink_node_id);
     }
   }
 }
@@ -615,7 +575,7 @@ __device__ void find_cross_relocate_insertion(
     for (i_t pickup_insertion = relocate_route_start_idx; pickup_insertion < n_nodes_route;
          pickup_insertion += move_candidates.number_of_blocks_per_ls_route) {
       cand_t candidate = cand_t::create<search_type>();
-      auto size_of_compacted_requests =
+      auto node_id =
         find_request_insertion<i_t, f_t, REQUEST, search_type, true, insert_unserviced>(
           solution,
           move_candidates,
@@ -627,13 +587,12 @@ __device__ void find_cross_relocate_insertion(
           sh_buf_temp,
           excess_curr_route,
           thread_rng);
-      if (threadIdx.x < size_of_compacted_requests && candidate.is_valid(search_type)) {
+      if (node_id >= 0 && candidate.is_valid(search_type)) {
         cuopt_assert(ejected_id.id() != solution.get_num_orders() + solution.n_routes,
                      "Special node cannot participate in a move");
         // record the moves found in this block. we need critical section here because requets from
         // multiple blocks will try to save to the same pseudo route
-        move_candidates.record_candidate_thread_safe(
-          candidate, compacted_requests[threadIdx.x], ejected_id.id());
+        move_candidates.record_candidate_thread_safe(candidate, node_id, ejected_id.id());
       }
       __syncthreads();
     }
@@ -777,25 +736,6 @@ __global__ void find_insertions_kernel(typename solution_t<i_t, f_t, REQUEST>::v
   const double excess_curr_route =
     solution.routes[route_idx].get_weighted_excess(move_candidates.weights);
 
-  // One block scans all unserved replacements for an ejected singleton.
-  // Preserve the ordinary bounded search for nonempty routes and routes with
-  // remaining break/special nodes, and for every other search mode.
-  if constexpr (REQUEST == request_t::PDP && search_type == search_type_t::IMPROVE &&
-                insert_unserviced) {
-    if (is_ejected && route.get_num_nodes() == 1 && route.get_num_service_nodes() == 0) {
-      if (blockIdx.x % move_candidates.number_of_blocks_per_ls_route == 0) {
-        find_empty_prize_exchange_insertions<i_t, f_t, REQUEST>(solution,
-                                                                move_candidates,
-                                                                ejected_id.id(),
-                                                                route,
-                                                                compacted_requests,
-                                                                sh_buf_temp,
-                                                                excess_curr_route);
-      }
-      return;
-    }
-  }
-
   // for CROSS moves, we will do only 4 checks in total:
   //  1) insert pickup node in place of pickup ejection and find best delivery insertion
   //  2) insert delivery node in place of pickup ejection and find best pickup insertion
@@ -822,7 +762,7 @@ __global__ void find_insertions_kernel(typename solution_t<i_t, f_t, REQUEST>::v
     for (i_t pickup_insertion = start_idx; pickup_insertion < n_nodes_route;
          pickup_insertion += move_candidates.number_of_blocks_per_ls_route) {
       cand_t candidate = cand_t::create<search_type>();
-      auto size_of_compacted_requests =
+      auto node_id =
         find_request_insertion<i_t, f_t, REQUEST, search_type, true, insert_unserviced>(
           solution,
           move_candidates,
@@ -834,17 +774,15 @@ __global__ void find_insertions_kernel(typename solution_t<i_t, f_t, REQUEST>::v
           sh_buf_temp,
           excess_curr_route,
           &thread_rng);
-      if (threadIdx.x < size_of_compacted_requests && candidate.is_valid(search_type)) {
+      if (node_id >= 0 && candidate.is_valid(search_type)) {
         cuopt_assert(ejected_id.id() != solution.get_num_orders() + solution.n_routes,
                      "Special node cannot participate in a move");
         // for non cross moves we only save pickup id moves as they represent what is inserted and
         // what is ejected(in terms of route)
         if (move_candidates.number_of_blocks_per_ls_route == 1) {
-          move_candidates.record_if_better(
-            candidate, compacted_requests[threadIdx.x], ejected_id.id());
+          move_candidates.record_if_better(candidate, node_id, ejected_id.id());
         } else {
-          move_candidates.record_candidate_thread_safe(
-            candidate, compacted_requests[threadIdx.x], ejected_id.id());
+          move_candidates.record_candidate_thread_safe(candidate, node_id, ejected_id.id());
         }
       }
       __syncthreads();
