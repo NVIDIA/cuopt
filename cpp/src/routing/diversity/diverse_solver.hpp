@@ -17,6 +17,7 @@
 #include "../crossovers/eax_recombiner.hpp"
 #include "../crossovers/inversion_recombiner.hpp"
 #include "../crossovers/ox_recombiner.cuh"
+#include "../crossovers/route_open.hpp"
 #include "../crossovers/srex_recombiner.hpp"
 #include "../solution/pool_allocator.cuh"
 #include "../utilities/env_utils.hpp"
@@ -31,7 +32,7 @@
 
 namespace cuopt::routing {
 
-enum class recombiner_t : int { SREX, OX, EAX, AEAX, IX, DISPOSE, SIZE };
+enum class recombiner_t : int { SREX, OX, EAX, AEAX, IX, DISPOSE, ROUTE_OPEN, SIZE };
 
 constexpr int max_sol_per_population          = 32;
 constexpr int default_reserve_population_size = 32;
@@ -95,7 +96,8 @@ struct recombine_stats {
 
 struct all_recombine_stats {
   static constexpr size_t recombiner_count      = static_cast<int>(recombiner_t::SIZE);
-  static constexpr std::array recombiner_labels = {"SREX", "OX", "EAX", "AEAX", "IX", "DISPOSE"};
+  static constexpr std::array recombiner_labels = {
+    "SREX", "OX", "EAX", "AEAX", "IX", "DISPOSE", "ROUTE_OPEN"};
 
   std::array<recombine_stats, recombiner_count> stats;
 
@@ -176,6 +178,7 @@ struct solve {
   // Optimization tools:
   srex<solution> sr;
   dispose<solution> d;
+  route_open<solution> ro;
   a_eax<solution> eax;
   detail::OX<solution> ox;
   inversion<solution> inversion;
@@ -1129,6 +1132,7 @@ struct solve {
       }
       if (recombine_options.size() == 0) { return false; }
     }
+    if (p->has_prize_collection()) { recombine_options.insert(recombiner_t::ROUTE_OPEN); }
     std::uniform_int_distribution<int> dist(0, recombine_options.size() - 1);
 
     const auto& dimensions_info = a.problem->dimensions_info;
@@ -1140,13 +1144,23 @@ struct solve {
     recombine_stats.add_attempt(recombiner);
 
     switch (recombiner) {
+      case recombiner_t::ROUTE_OPEN: {
+        guiding         = next_random() % 2;
+        auto& offspring = guiding ? b : a;
+        success         = ro.recombine(offspring, rng);
+        if (success) { recombine_stats.add_success(); }
+        break;
+      }
+
       case recombiner_t::DISPOSE: {
         guiding         = next_random() % 2;
         auto& offspring = guiding ? b : a;
         success         = d.recombine(offspring);
         if (success) {
           recombine_stats.add_success();
-          lm.add_selected_unserviced_requests(offspring, d.removed_nodes, weights);
+          if (!p->has_prize_collection()) {
+            lm.add_selected_unserviced_requests(offspring, d.removed_nodes, weights);
+          }
         }
         break;
       }
