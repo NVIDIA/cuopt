@@ -13,7 +13,6 @@
 #include <pdlp/cusparse_view.hpp>
 #include <pdlp/distributed_pdlp/distributed_utils.hpp>
 #include <pdlp/distributed_pdlp/partitioner.hpp>
-#include <pdlp/ordinary_iteration_graph_observer.hpp>
 #include <pdlp/pdlp.cuh>
 #include <pdlp/problem_memory.cuh>
 #include <pdlp/swap_and_resize_helper.cuh>
@@ -2830,7 +2829,6 @@ struct ordinary_iteration_graph_t {
         static_cast<unsigned long long>(iterations),
         static_cast<unsigned long long>(recoveries));
     }
-    detail::record_ordinary_iteration_graph_stats(launches, iterations, recoveries);
   }
   cuda::stream_ref stream;
   int iterations_per_graph;
@@ -3318,15 +3316,14 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       cuopt_assert(total_pdlp_iterations_ == pdhg_solver_.get_total_pdhg_iterations(),
                    "PDLP and PDHG iteration counters must agree before graph execution");
       auto& average = restart_strategy_.weighted_average_solution_;
-      pdhg_solver_.take_ordinary_iteration_graph_step(
-        iteration_graph.graph,
-        static_cast<i_t>(iteration_graph.iterations_per_graph),
-        primal_step_size_,
-        dual_step_size_,
-        restart_strategy_.last_restart_duality_gap_.primal_solution_,
-        restart_strategy_.last_restart_duality_gap_.dual_solution_,
-        average.mutable_device_iterations_since_last_restart(),
-        iteration_graph.halpern_weights);
+      pdhg_solver_.run_iteration_graph(iteration_graph.graph,
+                                       static_cast<i_t>(iteration_graph.iterations_per_graph),
+                                       primal_step_size_,
+                                       dual_step_size_,
+                                       restart_strategy_.last_restart_duality_gap_.primal_solution_,
+                                       restart_strategy_.last_restart_duality_gap_.dual_solution_,
+                                       average.mutable_device_iterations_since_last_restart(),
+                                       iteration_graph.halpern_weights);
       // The captured body already advanced the device age by the full graph iteration count.
       // Keep all host effects outside capture, including eager-recovery paths.
       average.advance_host_iterations_since_last_restart(iteration_graph.iterations_per_graph);

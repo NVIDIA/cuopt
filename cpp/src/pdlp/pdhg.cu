@@ -1691,15 +1691,14 @@ void pdhg_solver_t<i_t, f_t>::take_step(rmm::device_uvector<f_t>& primal_step_si
 }
 
 template <typename i_t, typename f_t>
-void pdhg_solver_t<i_t, f_t>::take_ordinary_iteration_graph_step(
-  manual_cuda_graph_t& graph,
-  i_t iterations_per_graph,
-  rmm::device_uvector<f_t>& primal_step_size,
-  rmm::device_uvector<f_t>& dual_step_size,
-  rmm::device_uvector<f_t>& initial_primal,
-  rmm::device_uvector<f_t>& initial_dual,
-  i_t* d_iterations_since_last_restart,
-  rmm::device_uvector<f_t>& graph_halpern_weights)
+void pdhg_solver_t<i_t, f_t>::run_iteration_graph(manual_cuda_graph_t& graph,
+                                                  i_t iterations_per_graph,
+                                                  rmm::device_uvector<f_t>& primal_step_size,
+                                                  rmm::device_uvector<f_t>& dual_step_size,
+                                                  rmm::device_uvector<f_t>& initial_primal,
+                                                  rmm::device_uvector<f_t>& initial_dual,
+                                                  i_t* d_iterations_since_last_restart,
+                                                  rmm::device_uvector<f_t>& graph_halpern_weights)
 {
   cuopt_assert(!batch_mode_ && !is_distributed_master() && !reduced_matrix_.active() &&
                  new_bounds_idx_.is_empty(),
