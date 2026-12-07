@@ -1092,8 +1092,6 @@ void mps_parser_t<i_t, f_t>::parse_rows(std::string_view line)
   row_names.push_back(name);
   row_names_map.insert(std::make_pair(name, n_rows));
   row_types.push_back(type);
-  // Rows may be added after COLUMNS/RANGES headers (LAZYCONS, repeated ROWS): keep per-row arrays
-  // in sync so later RHS/COLUMNS/RANGES lines never index out of bounds.
   if (encountered_sections.count("COLUMNS")) {
     A_indices.resize(row_names.size());
     A_values.resize(row_names.size());
