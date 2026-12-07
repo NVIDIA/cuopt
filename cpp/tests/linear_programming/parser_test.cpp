@@ -376,6 +376,22 @@ TEST(mps_parser, bad_mps_files)
   }
 }
 
+TEST(mps_parser, rhs_before_columns_is_rejected)
+{
+  const char* mps = R"(NAME rhs_first
+ROWS
+ N obj
+ L c1
+RHS
+    RHS1      c1        1
+COLUMNS
+    x         obj       1
+    x         c1        1
+ENDATA
+)";
+  ASSERT_THROW(cuopt::test::inline_mps::parse_inline_mps(mps), std::logic_error);
+}
+
 TEST_P(good_mps_1_test, mps)
 {
   check_model(read_mps_file("linear_programming/good-mps-1.mps", false));

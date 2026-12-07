@@ -825,6 +825,10 @@ void mps_parser_t<i_t, f_t>::parse_string(char* buf)
         // Needed if not all rows are mentioned in RHS
         std::fill(b_values.begin(), b_values.end(), f_t(0));
       } else if (line.find("RHS", 0, 3) == 0) {
+        // RHS must come after COLUMNS
+        mps_parser_expects(encountered_sections.count("COLUMNS"),
+                           error_type_t::ValidationError,
+                           "RHS section found before COLUMNS section");
         encountered_sections.insert("RHS");
         inside_rows_     = false;
         inside_columns_  = false;
