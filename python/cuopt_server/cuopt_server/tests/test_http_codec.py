@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import pathlib
 import pickle
 import zlib
 
@@ -13,6 +14,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse, Response
 
 from cuopt_server.utils.http_codec import (
+    MsgpackForbidden,
     PickleForbidden,
     decode,
     deserialize,
@@ -184,3 +186,51 @@ def test_pickle_forbidden_class():
     with pytest.raises(HTTPException) as e:
         deserialize(mime_pickle, encoded)
     assert e.value.status_code == 422
+
+
+class _Touch:
+    def __init__(self, path):
+        self.path = path
+
+    def __reduce__(self):
+        return (pathlib.Path.touch, (pathlib.Path(self.path),))
+
+
+def test_msgpack_rejects_pickled_objects(tmp_path):
+    marker = tmp_path / "marker"
+    body = msgpack.packb(
+        {
+            b"nd": True,
+            b"kind": b"O",
+            b"data": pickle.dumps(_Touch(marker), protocol=4),
+        }
+    )
+    with pytest.raises(HTTPException) as e:
+        deserialize(mime_msgpack, body)
+    assert e.value.status_code == 422
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "arr",
+    [
+        {b"nd": True, b"kind": b"", b"type": "|O", b"shape": (1,)},
+        {b"nd": True, b"kind": b"V", b"type": [("a", "|O")], b"shape": (1,)},
+    ],
+)
+def test_msgpack_rejects_object_dtypes(arr):
+    body = msgpack.packb({**arr, b"data": b"\x00" * 8}, use_bin_type=True)
+    with pytest.raises(MsgpackForbidden):
+        decode(mime_msgpack, body)
+
+
+def test_msgpack_numpy_arrays_still_decode():
+    data = {
+        "a": np.arange(3, dtype="i4"),
+        "s": np.float64(2.5),
+        "v": np.zeros(2, dtype=[("x", "f8"), ("y", "i4")]),
+    }
+    out = decode(mime_msgpack, msgpack.dumps(data))
+    assert np.array_equal(out["a"], data["a"])
+    assert out["s"] == 2.5
+    assert out["v"].dtype == data["v"].dtype
