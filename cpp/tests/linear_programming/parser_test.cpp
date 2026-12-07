@@ -3272,6 +3272,33 @@ TEST(mps_roundtrip, qcqp_p0033_qc1)
   compare_data_models(reloaded, reloaded_2);
 }
 
+TEST(mps_parser, late_rows_without_rhs_get_zero_bounds)
+{
+  // Late rows never named in RHS/RANGES must read as 0, not past the end of b_values.
+  const char* mps = R"(NAME late_read
+ROWS
+ N OBJ
+ L C1
+COLUMNS
+ X OBJ 1
+ X C1 1
+RANGES
+ RNG C1 2
+LAZYCONS
+ L L0
+ L L1
+RHS
+ RHS C1 1
+ENDATA
+)";
+  auto m          = cuopt::test::inline_mps::parse_inline_mps(mps);
+  const auto& ub  = m.get_constraint_upper_bounds();
+  ASSERT_EQ(3u, ub.size());
+  EXPECT_DOUBLE_EQ(1.0, ub[0]);
+  EXPECT_DOUBLE_EQ(0.0, ub[1]);
+  EXPECT_DOUBLE_EQ(0.0, ub[2]);
+}
+
 TEST(mps_parser, rows_added_after_columns_keep_per_row_arrays_in_sync)
 {
   // Rows added after COLUMNS (LAZYCONS or a second ROWS) must not break RHS/COLUMNS/RANGES.
