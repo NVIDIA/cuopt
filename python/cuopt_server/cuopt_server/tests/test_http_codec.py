@@ -25,6 +25,7 @@ from cuopt_server.utils.http_codec import (
     mime_pickle,
     mime_wild,
     mime_zlib,
+    safe_decompress,
 )
 
 body_mime_types = [mime_json, mime_msgpack, mime_zlib]
@@ -183,4 +184,59 @@ def test_pickle_forbidden_class():
         decode(mime_pickle, encoded)
     with pytest.raises(HTTPException) as e:
         deserialize(mime_pickle, encoded)
+    assert e.value.status_code == 422
+
+
+def test_safe_decompress_round_trip():
+    raw = json.dumps(sample_data).encode()
+    assert safe_decompress(zlib.compress(raw)) == raw
+
+
+def test_safe_decompress_allows_output_equal_to_limit():
+    raw = b"a" * 1000
+    assert safe_decompress(zlib.compress(raw), max_size=1000) == raw
+
+
+def test_safe_decompress_rejects_output_over_limit():
+    # a few hundred bytes of input that expand to 10 MB
+    bomb = zlib.compress(b"0" * (10 * 1024 * 1024))
+    assert len(bomb) < 50 * 1024
+    with pytest.raises(ValueError, match="exceeds the limit"):
+        safe_decompress(bomb, max_size=1024 * 1024)
+
+
+def test_safe_decompress_rejects_truncated_stream():
+    raw = zlib.compress(json.dumps(sample_data).encode())
+    with pytest.raises(ValueError, match="truncated"):
+        safe_decompress(raw[:-4])
+
+
+def test_safe_decompress_limit_from_environment(monkeypatch):
+    raw = zlib.compress(b"0" * 5000)
+    monkeypatch.setenv("CUOPT_MAX_DECOMPRESSED_SIZE", "1000")
+    with pytest.raises(ValueError, match="exceeds the limit"):
+        safe_decompress(raw)
+    monkeypatch.setenv("CUOPT_MAX_DECOMPRESSED_SIZE", "5000")
+    assert safe_decompress(raw) == b"0" * 5000
+
+
+@pytest.mark.parametrize("bad", ["abc", "0", "-5"])
+def test_safe_decompress_rejects_bad_environment_value(monkeypatch, bad):
+    monkeypatch.setenv("CUOPT_MAX_DECOMPRESSED_SIZE", bad)
+    with pytest.raises(ValueError, match="CUOPT_MAX_DECOMPRESSED_SIZE"):
+        safe_decompress(zlib.compress(b"{}"))
+
+
+def test_deserialize_zlib_over_limit_is_client_error(monkeypatch):
+    monkeypatch.setenv("CUOPT_MAX_DECOMPRESSED_SIZE", "100")
+    body = zlib.compress(json.dumps({"k": "x" * 1000}).encode())
+    with pytest.raises(HTTPException) as e:
+        deserialize(mime_zlib, body)
+    assert e.value.status_code == 422
+
+
+def test_deserialize_zlib_truncated_is_client_error():
+    body = zlib.compress(json.dumps(sample_data).encode())[:-4]
+    with pytest.raises(HTTPException) as e:
+        deserialize(mime_zlib, body)
     assert e.value.status_code == 422

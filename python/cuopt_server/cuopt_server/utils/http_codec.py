@@ -10,6 +10,7 @@
 import io
 import json
 import logging
+import os
 import pickle
 import time
 import zlib
@@ -29,6 +30,10 @@ mime_msgpack = "application/vnd.msgpack"
 mime_zlib = "application/zlib"
 mime_pickle = "application/octet-stream"
 mime_wild = ["application/*", "*/*"]
+
+# Default cap on the decompressed size of a zlib body or file. cuOpt problems
+# can be large, so this is generous; override with CUOPT_MAX_DECOMPRESSED_SIZE.
+DEFAULT_MAX_DECOMPRESSED_SIZE = 1 << 30
 
 
 class PickleForbidden(Exception):
@@ -83,6 +88,50 @@ def get_format(mime_type):
     return f[mime_type]
 
 
+def get_max_decompressed_size():
+    """Largest decompressed payload, in bytes, accepted from a zlib body.
+
+    Read from CUOPT_MAX_DECOMPRESSED_SIZE on each call so it can be changed
+    without restarting code that imports this module.
+    """
+    value = os.environ.get("CUOPT_MAX_DECOMPRESSED_SIZE")
+    if not value:
+        return DEFAULT_MAX_DECOMPRESSED_SIZE
+    try:
+        size = int(value)
+    except ValueError:
+        size = 0
+    if size <= 0:
+        raise ValueError(
+            "CUOPT_MAX_DECOMPRESSED_SIZE must be a positive integer "
+            f"number of bytes, got {value!r}"
+        )
+    return size
+
+
+def safe_decompress(buf, max_size=None):
+    """zlib-decompress ``buf`` without letting the output exceed ``max_size``.
+
+    A small compressed payload can expand by orders of magnitude, so the
+    output is capped instead of being allocated in one unbounded step.
+    Raises ValueError if the output would exceed ``max_size`` bytes or if
+    the stream is truncated. Malformed data raises zlib.error as before.
+    """
+    if max_size is None:
+        max_size = get_max_decompressed_size()
+    d = zlib.decompressobj()
+    # Ask for one byte more than the limit so that hitting the limit exactly
+    # is allowed but anything larger is detected without producing it all.
+    out = d.decompress(buf, max_size + 1)
+    if len(out) > max_size:
+        raise ValueError(
+            f"decompressed data exceeds the limit of {max_size} bytes"
+        )
+    if not d.eof:
+        raise ValueError("compressed data is truncated or incomplete")
+    return out
+
+
 def decode(ctype, buf):
     # Any content type other than json, zlib, or pickle is treated as
     # msgpack, matching the behavior of the original request handling
@@ -91,7 +140,7 @@ def decode(ctype, buf):
         data = json.loads(buf)
     elif ctype == mime_zlib:
         logging.debug("decode as zlib compressed json")
-        data = json.loads(zlib.decompress(buf))
+        data = json.loads(safe_decompress(buf))
     elif ctype == mime_pickle:
         logging.debug("decode as pickle")
         data = cuopt_pickle_load(buf, kind="")
