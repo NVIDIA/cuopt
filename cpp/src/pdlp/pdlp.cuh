@@ -249,6 +249,7 @@ class pdlp_solver_t {
   bool is_distributed_master() const;
 
  private:
+  fixed_error_inputs_t& prepare_fixed_error_input();
   void compute_fixed_error(std::vector<int>& has_restarted);
 
   pdlp_warm_start_data_t<i_t, f_t> get_filled_warmed_start_data();

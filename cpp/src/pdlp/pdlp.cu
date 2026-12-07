@@ -2255,6 +2255,27 @@ static void compute_primal_dual_deltas(pdhg_solver_t<i_t, f_t>& pdhg, cuda::stre
 }
 
 template <typename i_t, typename f_t>
+auto pdlp_solver_t<i_t, f_t>::prepare_fixed_error_input() -> fixed_error_inputs_t&
+{
+  // Copy the scalars before fixed_error_computation(): each device_uvector::element()
+  // call synchronizes the stream, adding overhead on small problems such as shs1023.
+  auto& inputs = h_fixed_error_inputs_.front();
+  raft::copy(&inputs.norm_squared_delta_primal,
+             step_size_strategy_.get_norm_squared_delta_primal().data(),
+             1,
+             stream_view_);
+  raft::copy(&inputs.norm_squared_delta_dual,
+             step_size_strategy_.get_norm_squared_delta_dual().data(),
+             1,
+             stream_view_);
+  raft::copy(&inputs.primal_weight, primal_weight_.data(), 1, stream_view_);
+  raft::copy(&inputs.step_size, step_size_.data(), 1, stream_view_);
+  raft::copy(&inputs.interaction, step_size_strategy_.get_interaction().data(), 1, stream_view_);
+  stream_view_.sync();
+  return inputs;
+}
+
+template <typename i_t, typename f_t>
 void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarted)
 {
   raft::common::nvtx::range fun_scope("compute_fixed_error");
@@ -2375,20 +2396,7 @@ void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarte
 
     PDLP_DEBUG_SYNC();
   } else {
-    // Use one synchronization for all scalar inputs.
-    auto& inputs = h_fixed_error_inputs_.front();
-    raft::copy(&inputs.norm_squared_delta_primal,
-               step_size_strategy_.get_norm_squared_delta_primal().data(),
-               1,
-               stream_view_);
-    raft::copy(&inputs.norm_squared_delta_dual,
-               step_size_strategy_.get_norm_squared_delta_dual().data(),
-               1,
-               stream_view_);
-    raft::copy(&inputs.primal_weight, primal_weight_.data(), 1, stream_view_);
-    raft::copy(&inputs.step_size, step_size_.data(), 1, stream_view_);
-    raft::copy(&inputs.interaction, step_size_strategy_.get_interaction().data(), 1, stream_view_);
-    stream_view_.sync();
+    const auto& inputs = prepare_fixed_error_input();
     fixed_error_computation<f_t>(inputs.norm_squared_delta_primal,
                                  inputs.norm_squared_delta_dual,
                                  inputs.primal_weight,
@@ -2652,36 +2660,6 @@ void pdlp_solver_t<i_t, f_t>::project_initial_primal_transform()
       stream_view_.get());
   }
 }
-namespace detail {
-namespace {
-thread_local ordinary_iteration_graph_stats_t* iteration_graph_stats_sink = nullptr;
-}  // namespace
-
-scoped_ordinary_iteration_graph_observer_t::scoped_ordinary_iteration_graph_observer_t(
-  ordinary_iteration_graph_stats_t& stats) noexcept
-  : previous_{iteration_graph_stats_sink}
-{
-  stats                      = {};
-  iteration_graph_stats_sink = &stats;
-}
-
-scoped_ordinary_iteration_graph_observer_t::~scoped_ordinary_iteration_graph_observer_t() noexcept
-{
-  iteration_graph_stats_sink = previous_;
-}
-
-static void record_ordinary_iteration_graph_stats(uint64_t launches,
-                                                  uint64_t iterations,
-                                                  uint64_t recoveries) noexcept
-{
-  if (auto* stats = iteration_graph_stats_sink) {
-    ++stats->reports;
-    stats->launches += launches;
-    stats->iterations += iterations;
-    stats->recoveries += recoveries;
-  }
-}
-}  // namespace detail
 
 template <typename f_t>
 struct ordinary_iteration_graph_t {
@@ -3316,7 +3294,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       cuopt_assert(total_pdlp_iterations_ == pdhg_solver_.get_total_pdhg_iterations(),
                    "PDLP and PDHG iteration counters must agree before graph execution");
       auto& average = restart_strategy_.weighted_average_solution_;
-      pdhg_solver_.take_ordinary_iteration_graph(
+      pdhg_solver_.take_ordinary_iteration_graph_step(
         iteration_graph.graph,
         static_cast<i_t>(iteration_graph.iterations_per_graph),
         primal_step_size_,

@@ -11,6 +11,8 @@
 
 namespace cuopt::mathematical_optimization::pdlp::detail {
 
+// Tests use these counts to detect whether the production iteration graph path ran,
+// even when single-iteration execution would return the same solution.
 struct ordinary_iteration_graph_stats_t {
   uint64_t reports{0};
   uint64_t launches{0};
@@ -18,7 +20,8 @@ struct ordinary_iteration_graph_stats_t {
   uint64_t recoveries{0};
 };
 
-// Internal observation of synchronous PDLP solves on the calling thread.
+// Resets and collects dispatch counts for tests running synchronous solves on this thread.
+// Destruction restores the previous observer, allowing nested scopes.
 class scoped_ordinary_iteration_graph_observer_t {
  public:
   explicit scoped_ordinary_iteration_graph_observer_t(
@@ -36,5 +39,9 @@ class scoped_ordinary_iteration_graph_observer_t {
  private:
   ordinary_iteration_graph_stats_t* previous_;
 };
+
+void record_ordinary_iteration_graph_stats(uint64_t launches,
+                                           uint64_t iterations,
+                                           uint64_t recoveries) noexcept;
 
 }  // namespace cuopt::mathematical_optimization::pdlp::detail

@@ -8,7 +8,10 @@
 #pragma once
 
 #include <thrust/iterator/counting_iterator.h>
+#include <thrust/iterator/zip_iterator.h>
+#include <thrust/tuple.h>
 #include <cub/device/device_transform.cuh>
+#include <cuda/std/tuple>
 #include <cuda/stream>
 #include <raft/util/cudart_utils.hpp>
 
@@ -22,16 +25,14 @@ struct halpern_weight_from_iteration {
 namespace detail {
 
 template <typename i_t, typename f_t>
-__global__ void finish_graph_halpern_kernel(i_t* restart_age,
-                                            f_t* final_weight,
-                                            const f_t* weights,
-                                            i_t iterations_per_graph)
-{
-  // The iteration graph cannot cross a restart or a host checkpoint. Commit exactly
-  // the scalar state left by the final ordinary iteration, once all steps finish.
-  *restart_age += iterations_per_graph;
-  *final_weight = weights[iterations_per_graph - 1];
-}
+struct finish_graph_halpern_t {
+  i_t iterations_per_graph;
+
+  __device__ __forceinline__ thrust::tuple<i_t, f_t> operator()(i_t restart_age, f_t weight) const
+  {
+    return {restart_age + iterations_per_graph, weight};
+  }
+};
 
 template <typename i_t, typename f_t>
 void prepare_graph_halpern_weights(const i_t* restart_age,
@@ -56,9 +57,13 @@ void finish_graph_halpern(i_t* restart_age,
                           i_t iterations_per_graph,
                           cuda::stream_ref stream)
 {
-  finish_graph_halpern_kernel<<<1, 1, 0, stream.get()>>>(
-    restart_age, final_weight, weights, iterations_per_graph);
-  RAFT_CUDA_TRY(cudaPeekAtLastError());
+  // Commit the final ordinary iteration's scalar state after all graph steps finish.
+  RAFT_CUDA_TRY(cub::DeviceTransform::Transform(
+    cuda::std::make_tuple(restart_age, weights + iterations_per_graph - 1),
+    thrust::make_zip_iterator(restart_age, final_weight),
+    1,
+    finish_graph_halpern_t<i_t, f_t>{iterations_per_graph},
+    stream.get()));
 }
 
 }  // namespace detail

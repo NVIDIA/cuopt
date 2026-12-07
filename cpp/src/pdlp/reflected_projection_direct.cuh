@@ -48,6 +48,8 @@ struct dual_reflected_projection {
 
 namespace detail {
 
+// These per-iteration FP64 updates run faster with a direct indexed launch than
+// DeviceTransform's tuple-input/zip-output path, while using the same projection functor.
 template <typename f_t, typename bounds_t, typename projection_t>
 __global__ void reflected_projection_direct_kernel(f_t* current_solution,
                                                    const f_t* initial_solution,

@@ -1691,7 +1691,7 @@ void pdhg_solver_t<i_t, f_t>::take_step(rmm::device_uvector<f_t>& primal_step_si
 }
 
 template <typename i_t, typename f_t>
-void pdhg_solver_t<i_t, f_t>::take_ordinary_iteration_graph(
+void pdhg_solver_t<i_t, f_t>::take_ordinary_iteration_graph_step(
   manual_cuda_graph_t& graph,
   i_t iterations_per_graph,
   rmm::device_uvector<f_t>& primal_step_size,
