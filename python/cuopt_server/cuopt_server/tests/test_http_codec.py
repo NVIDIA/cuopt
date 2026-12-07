@@ -3,7 +3,6 @@
 
 import asyncio
 import json
-import pathlib
 import pickle
 import zlib
 
@@ -188,37 +187,15 @@ def test_pickle_forbidden_class():
     assert e.value.status_code == 422
 
 
-class _Touch:
-    def __init__(self, path):
-        self.path = path
-
-    def __reduce__(self):
-        return (pathlib.Path.touch, (pathlib.Path(self.path),))
-
-
-def test_msgpack_rejects_pickled_objects(tmp_path):
-    marker = tmp_path / "marker"
-    body = msgpack.packb(
-        {
-            b"nd": True,
-            b"kind": b"O",
-            b"data": pickle.dumps(_Touch(marker), protocol=4),
-        }
-    )
-    with pytest.raises(HTTPException) as e:
-        deserialize(mime_msgpack, body)
-    assert e.value.status_code == 422
-    assert not marker.exists()
-
-
 @pytest.mark.parametrize(
     "arr",
     [
+        {b"nd": True, b"kind": b"O"},
         {b"nd": True, b"kind": b"", b"type": "|O", b"shape": (1,)},
         {b"nd": True, b"kind": b"V", b"type": [("a", "|O")], b"shape": (1,)},
     ],
 )
-def test_msgpack_rejects_object_dtypes(arr):
+def test_msgpack_rejects_object_arrays(arr):
     body = msgpack.packb({**arr, b"data": b"\x00" * 8}, use_bin_type=True)
     with pytest.raises(MsgpackForbidden):
         decode(mime_msgpack, body)
