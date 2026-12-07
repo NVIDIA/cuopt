@@ -3272,6 +3272,55 @@ TEST(mps_roundtrip, qcqp_p0033_qc1)
   compare_data_models(reloaded, reloaded_2);
 }
 
+TEST(mps_parser, rows_added_after_columns_keep_per_row_arrays_in_sync)
+{
+  // Rows added after COLUMNS (LAZYCONS or a second ROWS) must not break RHS/COLUMNS/RANGES.
+  const char* lazy = R"(NAME lazy
+ROWS
+ N OBJ
+ L C1
+COLUMNS
+ X OBJ 1
+ X C1 1
+LAZYCONS
+ L L0
+ L L1
+ L L2
+RANGES
+ RNG L2 4
+RHS
+ RHS L2 7
+ RHS L0 5
+ENDATA
+)";
+  auto mps         = cuopt::test::inline_mps::parse_inline_mps(lazy);
+  const auto& ub   = mps.get_constraint_upper_bounds();
+  const auto& lb   = mps.get_constraint_lower_bounds();
+  ASSERT_EQ(4u, ub.size());
+  EXPECT_DOUBLE_EQ(0.0, ub[0]);
+  EXPECT_DOUBLE_EQ(5.0, ub[1]);
+  EXPECT_DOUBLE_EQ(0.0, ub[2]);
+  EXPECT_DOUBLE_EQ(7.0, ub[3]);
+  EXPECT_DOUBLE_EQ(3.0, lb[3]);
+
+  const char* rows_twice = R"(NAME twice
+ROWS
+ N OBJ
+ L C1
+COLUMNS
+ X OBJ 1
+ X C1 1
+ROWS
+ L C2
+RHS
+ RHS C2 9
+ENDATA
+)";
+  auto mps2              = cuopt::test::inline_mps::parse_inline_mps(rows_twice);
+  ASSERT_EQ(2u, mps2.get_constraint_upper_bounds().size());
+  EXPECT_DOUBLE_EQ(9.0, mps2.get_constraint_upper_bounds()[1]);
+}
+
 INSTANTIATE_MPS_READER_TEST(qps_file_reader_test);
 
 #undef INSTANTIATE_MPS_READER_TEST
