@@ -10,7 +10,6 @@ import logging
 import os
 import time
 import uuid
-import zlib
 
 import msgpack
 from fastapi import HTTPException
@@ -19,6 +18,7 @@ import cuopt_server.utils.settings as settings
 from cuopt_server.utils.http_codec import (
     PickleForbidden,
     cuopt_pickle_load,
+    safe_decompress,
 )
 
 
@@ -112,7 +112,7 @@ def file_result_message(resultfile, warnings=None, notes=None):
 
 def decode_file_bytes(ext, raw_data, warnings=None):
     if ext == "zlib":
-        data = json.loads(zlib.decompress(raw_data))
+        data = json.loads(safe_decompress(raw_data))
         logging.debug("zlib data")
     elif ext == "msgpack":
         data = msgpack.loads(raw_data, strict_map_key=False)

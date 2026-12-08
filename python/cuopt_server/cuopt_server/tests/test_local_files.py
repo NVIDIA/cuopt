@@ -5,6 +5,7 @@ import json
 import os
 import pickle
 import stat
+import zlib
 
 import pytest
 from fastapi import HTTPException
@@ -214,3 +215,25 @@ def test_pickle_forbidden_without_extension_does_not_fall_through(tmp_path):
 
     assert exc_info.value.status_code == 422
     assert "forbidden" in exc_info.value.detail
+
+
+def test_decode_zlib_file_bytes():
+    problem = {"task_data": {"task_locations": [1]}}
+    raw = zlib.compress(json.dumps(problem).encode())
+    assert decode_file_bytes("zlib", raw) == problem
+
+
+def test_decode_zlib_file_bytes_over_limit(monkeypatch):
+    monkeypatch.setenv("CUOPT_MAX_DECOMPRESSED_SIZE", "1000")
+    raw = zlib.compress(json.dumps({"k": "x" * 5000}).encode())
+    with pytest.raises(ValueError, match="exceeds the limit"):
+        decode_file_bytes("zlib", raw)
+
+
+def test_load_zlib_file_over_limit_is_client_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUOPT_MAX_DECOMPRESSED_SIZE", "1000")
+    path = tmp_path / "problem.zlib"
+    path.write_bytes(zlib.compress(json.dumps({"k": "x" * 5000}).encode()))
+    with pytest.raises(HTTPException) as exc_info:
+        load_optimization_file(str(path))
+    assert exc_info.value.status_code == 422
