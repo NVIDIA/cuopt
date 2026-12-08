@@ -472,6 +472,7 @@ struct parse_state_t {
   // Column name lookup for labels like V0, V1, ...
   index_mode_t col_index_mode = index_mode_t::hash;
   dense_name_index_t col_dense;
+  smallstr_hash_table_t col_hash_;
 
   smallstr_hash_table_t row_hash_;
 
@@ -2215,21 +2216,21 @@ static void parse_rhs_section(parse_state_t<i_t, f_t>& state, cursor_t& cursor)
 // does the job on 99% of instances, in the vast majority of cases bound names are sequential with
 // occasional sparsity
 static size_t find_var_after_hint(const std::vector<std::string_view>& var_names,
+                                  const smallstr_hash_table_t& col_hash,
                                   std::string_view var_name,
                                   size_t hint_idx)
 {
+  assert(!var_name.empty());
   const size_t n_vars = var_names.size();
   if (hint_idx + 1 < n_vars && var_names[hint_idx + 1] == var_name) { return hint_idx + 1; }
   if (hint_idx < n_vars && var_names[hint_idx] == var_name) { return hint_idx; }
 
-  const size_t first_begin = std::min(hint_idx + 2, n_vars);
-  for (size_t i = first_begin; i < n_vars; ++i) {
-    if (var_names[i] == var_name) { return i; }
-  }
-  for (size_t i = 0; i < hint_idx && i < n_vars; ++i) {
-    if (var_names[i] == var_name) { return i; }
-  }
-  return SIZE_MAX;
+  // woops, seems like this section is slightly out of order. pay a hash lookup
+  // hash table was already incidentally built when checking for duplicates
+  assert(col_hash.buckets() != 0 || n_vars == 0);
+  const size_t idx = col_hash.lookup(var_name);
+  assert(idx == SIZE_MAX || (idx < n_vars && var_names[idx] == var_name));
+  return idx;
 }
 
 template <typename i_t, typename f_t>
@@ -2239,7 +2240,7 @@ static size_t lookup_column(parse_state_t<i_t, f_t>& state, std::string_view nam
     return state.col_dense.lookup(name);
   }
   // optimized lookup using hint (bounds often in same order as columns)
-  return find_var_after_hint(state.var_names_sv, name, hint_idx);
+  return find_var_after_hint(state.var_names_sv, state.col_hash_, name, hint_idx);
 }
 
 template <typename f_t,
@@ -2420,7 +2421,7 @@ static bool parse_bounds_section_parallel_dense(parse_state_t<i_t, f_t>& state,
         if (use_dense_lookup) { return state.col_dense.lookup(var_name); }
         // quite often variables are in order, so a cheap lookup trick is to look for the variable
         // right after this one
-        return find_var_after_hint(state.var_names_sv, var_name, hint_idx);
+        return find_var_after_hint(state.var_names_sv, state.col_hash_, var_name, hint_idx);
       };
       try {
         while (cursor.ptr < cursor.end) {
@@ -2646,7 +2647,8 @@ static void parse_bounds_section(parse_state_t<i_t, f_t>& state,
       auto bound_name       = cursor.read_field();
       const char* var_field = cursor.ptr;
       auto var_name         = cursor.read_field();
-      size_t var_idx        = lookup_column(state, var_name, hint_idx);
+      if (UNLIKELY(bound_name.empty())) { cursor.error("missing variable name in BOUNDS"); }
+      size_t var_idx = var_name.empty() ? SIZE_MAX : lookup_column(state, var_name, hint_idx);
       // bounds-only var lookup is only on the slow path due to && shortcircuiting
       // should never occur on well-behaved MPS files either way, hot path isn't affected
       if (UNLIKELY(var_idx == SIZE_MAX && !state.bounds_only_index.count(var_name))) {
@@ -3034,12 +3036,13 @@ static cursor_t parse_rows_range(parse_state_t<i_t, f_t>& state,
 // Each entry of var_names_sv is one run of consecutive COLUMNS records. A name seen twice thus
 // means COLUMNS is not contiguous. dense_ordered already proves the names are distinct.
 template <typename i_t, typename f_t>
-static void check_column_runs_unique(const parse_state_t<i_t, f_t>& state, int num_threads)
+static smallstr_hash_table_t build_column_table_check_unique(const parse_state_t<i_t, f_t>& state,
+                                                             int num_threads)
 {
-  if (state.col_index_mode == index_mode_t::dense_ordered) { return; }
+  assert(state.col_index_mode != index_mode_t::dense_ordered);
   const auto& names   = state.var_names_sv;
   const size_t n_cols = names.size();
-  if (n_cols == 0) { return; }
+  if (n_cols == 0) { return {}; }
   scoped_timer_t timer("columns_check_runs_unique");
   assert(n_cols < (size_t)std::numeric_limits<uint32_t>::max());
   if (num_threads <= 0) { num_threads = phase_thread_count(MPS_COLUMNS_THREAD_CAP); }
@@ -3093,6 +3096,7 @@ static void check_column_runs_unique(const parse_state_t<i_t, f_t>& state, int n
   for (size_t col : duplicate_col) {
     if (col != SIZE_MAX) { fail_noncontiguous_column(names[col]); }
   }
+  return table;
 }
 
 template <typename i_t, typename f_t>
@@ -3102,7 +3106,9 @@ static cursor_t parse_columns_range(parse_state_t<i_t, f_t>& state,
 {
   set_cursor_range(state, range);
   parse_columns_section_parallel(state, num_threads, range.end);
-  check_column_runs_unique(state, num_threads);
+  if (state.col_index_mode != index_mode_t::dense_ordered) {
+    state.col_hash_ = build_column_table_check_unique(state, num_threads);
+  }
   return state.cursor;
 }
 
