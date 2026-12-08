@@ -4,18 +4,17 @@
 #include "mps_section_scanner.hpp"
 
 #include <utilities/error.hpp>
+#include <utilities/macros.cuh>
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <stdexcept>
 
-#include <simde/x86/avx2.h>
-#include <simde/x86/sse4.2.h>
+#include <hwy/highway.h>
 
 namespace cuopt::mathematical_optimization::io::detail {
 
@@ -52,8 +51,6 @@ constexpr section_record_t section_records[] = {
 // longest section keyword plus its separator byte must fit
 constexpr std::size_t record_probe_length = 16;
 
-constexpr std::size_t kSimdWidth = sizeof(simde__m256i);
-static_assert(kSimdWidth == 32);
 static_assert((std::size_t)mps_section_kind::COUNT == std::size(section_records));
 static_assert(std::is_sorted(std::begin(section_records),
                              std::end(section_records),
@@ -65,9 +62,12 @@ static_assert((std::size_t)mps_phase_kind::quadratic + 1 == 7);
 
 bool is_nonblank_column1(unsigned char c) noexcept { return c > ' '; }
 
-simde__m256i nonblank_column1_mask(simde__m256i bytes)
+namespace hn     = hwy::HWY_NAMESPACE;
+using byte_tag_t = hn::ScalableTag<int8_t>;
+
+hn::Mask<byte_tag_t> nonblank_column1_mask(hn::Vec<byte_tag_t> bytes)
 {
-  return simde_mm256_cmpgt_epi8(bytes, simde_mm256_set1_epi8(' '));
+  return hn::Gt(bytes, hn::Set(byte_tag_t(), ' '));
 }
 
 enum class section_record_match_t { invalid, section, undecided };
@@ -299,25 +299,26 @@ std::size_t mps_section_block_scanner_t::scan_section_range(const char* begin, c
 
   // In compliant MPS, indicator records begin in column 1 while data records
   // begin in column 2+. use "\n[nonblank]" as a needle for the SIMD scan
-  const simde__m256i newline = simde_mm256_set1_epi8('\n');
-  while ((std::size_t)(end - p) >= kSimdWidth) {
+  const byte_tag_t d;
+  const size_t N     = hn::Lanes(d);
+  const auto newline = hn::Set(d, '\n');
+  cuopt_assert(p > data_, "the previous-byte load reads p - 1");
+  while (p + N <= end) {
     // The first-line path above increments p when p == data_, so p - 1 is
     // in-bounds here. Loading the previous vector lets us test "\nX" for all
     // 32 candidate column-1 bytes with one AVX2 mask.
     // loadu is comparable to aligned reads on modern SSE/AVX.
     // might warrant some checks on ARM though
-    simde__m256i current  = simde_mm256_loadu_si256(reinterpret_cast<const simde__m256i*>(p));
-    simde__m256i previous = simde_mm256_loadu_si256(reinterpret_cast<const simde__m256i*>(p - 1));
-    std::uint32_t mask    = (std::uint32_t)simde_mm256_movemask_epi8(simde_mm256_and_si256(
-      simde_mm256_cmpeq_epi8(previous, newline), nonblank_column1_mask(current)));
-    while (mask != 0) {
-      int bit = __builtin_ctz(mask);
-      try_section_candidate(p + bit, end, at_final_frontier);
-      mask &= mask - 1;
+    const auto current  = hn::LoadU(d, (const int8_t*)p);
+    const auto previous = hn::LoadU(d, (const int8_t*)p - 1);
+    auto candidates     = hn::And(hn::Eq(previous, newline), nonblank_column1_mask(current));
+    while (!hn::AllFalse(d, candidates)) {
+      const size_t lane = hn::FindKnownFirstTrue(d, candidates);
+      try_section_candidate(p + lane, end, at_final_frontier);
+      candidates = hn::AndNot(hn::FirstN(d, lane + 1), candidates);
     }
-    newlines +=
-      std::popcount((uint32_t)simde_mm256_movemask_epi8(simde_mm256_cmpeq_epi8(current, newline)));
-    p += kSimdWidth;
+    newlines += hn::CountTrue(d, hn::Eq(current, newline));
+    p += N;
   }
 
   // scalar tail

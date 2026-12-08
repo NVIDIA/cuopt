@@ -13,20 +13,9 @@
 #include <utility>
 #include <vector>
 
-#include <simde/x86/avx2.h>
-
 namespace cuopt::mathematical_optimization::io::detail {
 
-static size_t count_newlines(const char* p, const char* end)
-{
-  const simde__m256i newline = simde_mm256_set1_epi8('\n');
-  size_t count               = 0;
-  for (; end - p >= 32; p += 32) {
-    const simde__m256i v = simde_mm256_loadu_si256((const simde__m256i*)p);
-    count += std::popcount((uint32_t)simde_mm256_movemask_epi8(simde_mm256_cmpeq_epi8(v, newline)));
-  }
-  return count + std::count(p, end, '\n');
-}
+static size_t count_newlines(const char* p, const char* end) { return std::count(p, end, '\n'); }
 
 // Blocks are retired in file order at the contiguous decode frontier. locate() only reads
 // slots of already-retired blocks.

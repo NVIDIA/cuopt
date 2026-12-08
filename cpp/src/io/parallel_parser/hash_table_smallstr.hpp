@@ -3,14 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#pragma once
-
 #include "mmap_region.hpp"
 #include "parser_parameters.hpp"
 
+#include <utilities/macros.cuh>
+
 #include <bit>
 
-#include <simde/x86/avx2.h>
+#include <hwy/highway.h>
 
 #include <sys/mman.h>
 
@@ -26,7 +26,17 @@
 #include <string_view>
 #include <unordered_map>
 
+#if defined(CUOPT_HASH_TABLE_SMALLSTR_TOGGLE) == defined(HWY_TARGET_TOGGLE)
+#ifdef CUOPT_HASH_TABLE_SMALLSTR_TOGGLE
+#undef CUOPT_HASH_TABLE_SMALLSTR_TOGGLE
+#else
+#define CUOPT_HASH_TABLE_SMALLSTR_TOGGLE
+#endif
+
+HWY_BEFORE_NAMESPACE();
 namespace cuopt::mathematical_optimization::io::detail {
+namespace HWY_NAMESPACE {
+namespace hn = hwy::HWY_NAMESPACE;
 
 // below this threshold, the serial row-hash build is usually cheaper than partition setup
 #define MPS_ROW_HASH_PARTITIONED_MIN_ROWS (g_parser_parameters.row_hash_partitioned_min_rows)
@@ -56,31 +66,61 @@ struct alignas(32) hash_slot_28_t {
   uint32_t count;
 };
 
-using hash_key_t                     = simde__m256i;
+struct alignas(32) hash_key_t {
+  uint8_t bytes[32];
+};
+
 using hash_slot_var_t                = hash_slot_28_t;
 constexpr std::size_t HASH_KEY_BYTES = 28;
 
 static_assert(sizeof(hash_slot_28_t) == 32);
 static_assert(alignof(hash_slot_28_t) == 32);
 static_assert(offsetof(hash_slot_28_t, count) == HASH_KEY_BYTES);
+static_assert(sizeof(hash_key_t) == sizeof(hash_slot_28_t));
 
 static inline hash_key_t make_key(const char* ptr, std::size_t len)
 {
-  alignas(32) char buf[32] = {};
-  std::memcpy(buf, ptr, len < HASH_KEY_BYTES ? len : HASH_KEY_BYTES);
-  return simde_mm256_load_si256(reinterpret_cast<const simde__m256i*>(buf));
+  hash_key_t key = {};
+  std::memcpy(key.bytes, ptr, len < HASH_KEY_BYTES ? len : HASH_KEY_BYTES);
+  return key;
 }
 
+#if HWY_HAVE_SCALABLE
 static inline bool key_cmpeq(const char* slot_key, hash_key_t key)
 {
-  simde__m256i slot_vec = simde_mm256_loadu_si256(reinterpret_cast<const simde__m256i*>(slot_key));
-  int mask              = simde_mm256_movemask_epi8(simde_mm256_cmpeq_epi8(slot_vec, key));
-  return (mask & 0x0fffffff) == 0x0fffffff;
+  constexpr size_t word_bytes = HASH_KEY_BYTES - sizeof(uint32_t);
+  static_assert(word_bytes % sizeof(uint64_t) == 0);
+  uint64_t diff = 0;
+  for (size_t i = 0; i < word_bytes; i += sizeof(uint64_t)) {
+    uint64_t slot_word, key_word;
+    std::memcpy(&slot_word, slot_key + i, sizeof(slot_word));
+    std::memcpy(&key_word, key.bytes + i, sizeof(key_word));
+    diff |= slot_word ^ key_word;
+  }
+  uint32_t slot_tail, key_tail;
+  std::memcpy(&slot_tail, slot_key + word_bytes, sizeof(slot_tail));
+  std::memcpy(&key_tail, key.bytes + word_bytes, sizeof(key_tail));
+  return (diff | (slot_tail ^ key_tail)) == 0;
 }
-
-static inline void key_store(char* slot_key, hash_key_t key)
+#else
+static inline bool key_cmpeq(const char* slot_key, hash_key_t key)
 {
-  simde_mm256_store_si256(reinterpret_cast<simde__m256i*>(slot_key), key);
+  cuopt_assert((uintptr_t)slot_key % alignof(hash_slot_28_t) == 0, "slots are 32-byte aligned");
+  const hn::CappedTag<uint8_t, 32> d;
+  const size_t N = hn::Lanes(d);
+  auto mismatch  = hn::MaskFalse(d);
+  for (size_t i = 0; i < HASH_KEY_BYTES; i += N) {
+    const auto eq = hn::Eq(hn::Load(d, (const uint8_t*)slot_key + i), hn::Load(d, key.bytes + i));
+    mismatch      = hn::Or(mismatch, hn::AndNot(eq, hn::FirstN(d, HASH_KEY_BYTES - i)));
+  }
+  return hn::AllFalse(d, mismatch);
+}
+#endif
+
+// Overwrites the whole slot; the caller assigns count afterwards.
+static inline void key_store(hash_slot_var_t* slot, hash_key_t key)
+{
+  std::memcpy(slot, key.bytes, sizeof(*slot));
 }
 
 struct hash_partition_t {
@@ -125,7 +165,7 @@ static inline size_t hash_insert_into(hash_slot_var_t* slots,
   for (size_t i = 0; i < buckets; ++i, ++slot) {
     if (slot >= &slots[buckets]) { slot = &slots[0]; }
     if (slot->count == 0) {
-      key_store(slot->key, key);
+      key_store(slot, key);
       slot->count = (uint32_t)(index + 1);
       return i + 1;
     }
@@ -309,4 +349,8 @@ class smallstr_hash_table_t {
 #endif
 };
 
+}  // namespace HWY_NAMESPACE
 }  // namespace cuopt::mathematical_optimization::io::detail
+HWY_AFTER_NAMESPACE();
+
+#endif

@@ -1,21 +1,22 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-#pragma once
-
 #include "fast_fp64_parser.hpp"
 #include "source_location.hpp"
 
+#include <utilities/macros.cuh>
+
+#include <bit>
 #include <cmath>
 #include <concepts>
 #include <cstdarg>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <utility>
 
-#include <simde/x86/avx2.h>
-#include <simde/x86/sse4.2.h>
+#include <hwy/highway.h>
 
 #ifndef LIKELY
 #define LIKELY(x) __builtin_expect(!!(x), 1)
@@ -25,12 +26,149 @@
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 #endif
 
+#if defined(CUOPT_FAST_PARSE_PRIMITIVES_TOGGLE) == defined(HWY_TARGET_TOGGLE)
+#ifdef CUOPT_FAST_PARSE_PRIMITIVES_TOGGLE
+#undef CUOPT_FAST_PARSE_PRIMITIVES_TOGGLE
+#else
+#define CUOPT_FAST_PARSE_PRIMITIVES_TOGGLE
+#endif
+
+HWY_BEFORE_NAMESPACE();
 namespace cuopt::mathematical_optimization::io::detail {
+namespace HWY_NAMESPACE {
+namespace hn = hwy::HWY_NAMESPACE;
 
 enum scan_mode {
   skip_whitespace,
   until_whitespace,
 };
+
+constexpr size_t k_window_bytes = 32;
+#if HWY_TARGET_IS_SVE
+using window_tag_t = hn::CappedTag<int8_t, 16>;
+#else
+using window_tag_t = hn::ScalableTag<int8_t>;
+#endif
+constexpr size_t k_window_vectors = k_window_bytes / hn::MaxLanes(window_tag_t());
+static_assert(k_window_vectors * hn::MaxLanes(window_tag_t()) == k_window_bytes);
+
+using scan_tag_t = hn::ScalableTag<int8_t>;
+
+template <class V>
+static HWY_INLINE auto printable_mask(V v)
+{
+  return hn::Gt(v, hn::Set(hn::DFromV<V>(), ' '));  // space/control characters
+}
+
+template <class V>
+static HWY_INLINE auto stop_mask(V v)
+{
+  return hn::Or(printable_mask(v), hn::Eq(v, hn::Set(hn::DFromV<V>(), '\n')));
+}
+
+// A lane set is passed as two halves (lo, hi): svbool_t is sizeless and cannot be a struct member.
+#if HWY_TARGET_IS_SVE
+using lane_set_t = svbool_t;
+static_assert(hn::MaxLanes(window_tag_t()) == 16, "window_pg() is the SV_VL16 pattern");
+
+// Governs every predicate op: lanes past a 16-byte half are zero-filled and classify as whitespace.
+static HWY_INLINE svbool_t window_pg() { return svptrue_pat_b8(SV_VL16); }
+
+// The constant-pattern load lets whitespace_lanes and stop_lanes share one load per half.
+template <class Cmp>
+static HWY_INLINE void window_lanes(const char* p, Cmp cmp, lane_set_t& lo, lane_set_t& hi)
+{
+  lo = cmp(svld1_s8(window_pg(), (const int8_t*)p));
+  hi = cmp(svld1_s8(window_pg(), (const int8_t*)p + hn::MaxLanes(window_tag_t())));
+}
+
+static HWY_INLINE bool none(lane_set_t lo, lane_set_t hi)
+{
+  return !svptest_any(window_pg(), svorr_b_z(window_pg(), lo, hi));
+}
+
+static HWY_INLINE size_t first_lane(lane_set_t lo, lane_set_t hi)
+{
+  cuopt_assert(!none(lo, hi), "first_lane of an empty lane set");
+  const svbool_t before_lo = svbrkb_b_z(window_pg(), lo);
+  return svcntp_b8(svptrue_b8(), before_lo) +
+         svcntp_b8(svptrue_b8(), svbrkpb_b_z(window_pg(), before_lo, hi));
+}
+
+static HWY_INLINE void intersect_at_or_after_first(lane_set_t x_lo,
+                                                   lane_set_t x_hi,
+                                                   lane_set_t s_lo,
+                                                   lane_set_t s_hi,
+                                                   lane_set_t& out_lo,
+                                                   lane_set_t& out_hi)
+{
+  const svbool_t before_lo = svbrkb_b_z(window_pg(), s_lo);
+  out_lo                   = svbic_b_z(window_pg(), x_lo, before_lo);
+  out_hi = svbic_b_z(window_pg(), x_hi, svbrkpb_b_z(window_pg(), before_lo, s_hi));
+}
+
+static HWY_INLINE void complement(lane_set_t& lo, lane_set_t& hi)
+{
+  lo = svnot_b_z(window_pg(), lo);
+  hi = svnot_b_z(window_pg(), hi);
+}
+#else
+// The whole window is in lo; hi is always 0.
+using lane_set_t = uint32_t;
+
+template <class Cmp>
+static HWY_INLINE void window_lanes(const char* p, Cmp cmp, lane_set_t& lo, lane_set_t& hi)
+{
+  const window_tag_t d;
+  lo = 0;
+  for (size_t v = 0; v < k_window_vectors; ++v) {
+    const auto lanes = cmp(hn::LoadU(d, (const int8_t*)p + v * hn::MaxLanes(d)));
+    lo |= (lane_set_t)hn::BitsFromMask(d, lanes) << (v * hn::MaxLanes(d));
+  }
+  hi = 0;
+}
+
+static HWY_INLINE bool none(lane_set_t lo, lane_set_t hi)
+{
+  cuopt_assert(hi == 0, "word lane sets hold the whole window in lo");
+  return lo == 0;
+}
+
+static HWY_INLINE size_t first_lane(lane_set_t lo, lane_set_t hi)
+{
+  cuopt_assert(!none(lo, hi), "first_lane of an empty lane set");
+  return std::countr_zero(lo);
+}
+
+static HWY_INLINE void intersect_at_or_after_first(lane_set_t x_lo,
+                                                   lane_set_t x_hi,
+                                                   lane_set_t s_lo,
+                                                   lane_set_t s_hi,
+                                                   lane_set_t& out_lo,
+                                                   lane_set_t& out_hi)
+{
+  cuopt_assert(x_hi == 0, "word lane sets hold the whole window in lo");
+  out_lo = x_lo & (~0u << first_lane(s_lo, s_hi));
+  out_hi = 0;
+}
+
+static HWY_INLINE void complement(lane_set_t& lo, lane_set_t& hi)
+{
+  cuopt_assert(hi == 0, "word lane sets hold the whole window in lo");
+  lo = ~lo;
+}
+#endif
+
+static HWY_INLINE void whitespace_lanes(const char* p, lane_set_t& lo, lane_set_t& hi)
+{
+  window_lanes(p, [](auto v) { return printable_mask(v); }, lo, hi);
+  complement(lo, hi);
+}
+
+static HWY_INLINE void stop_lanes(const char* p, lane_set_t& lo, lane_set_t& hi)
+{
+  window_lanes(p, [](auto v) { return stop_mask(v); }, lo, hi);
+}
 
 // util to serially scan along an in-memory input buffer
 // contains optimized primitives for most parsing operations
@@ -119,23 +257,26 @@ struct cursor_t {
   template <scan_mode mode>
   static const char* simd_scan(const char* p, const char* end)
   {
-    const simde__m256i v32 = simde_mm256_set1_epi8(32);  // space/control characters
-    const simde__m256i vnl = simde_mm256_set1_epi8('\n');
+    const scan_tag_t d;
+    const size_t N = hn::Lanes(d);
 
-    while (p + 32 <= end) {
-      simde__m256i data = simde_mm256_loadu_si256((const simde__m256i*)p);
-      simde__m256i gt32 = simde_mm256_cmpgt_epi8(data, v32);
-
-      unsigned int mask;
+    while (p + N <= end) {
+      const auto v = hn::LoadU(d, (const int8_t*)p);
       if constexpr (mode == skip_whitespace) {
-        simde__m256i is_nl = simde_mm256_cmpeq_epi8(data, vnl);
-        mask = (unsigned int)simde_mm256_movemask_epi8(simde_mm256_or_si256(gt32, is_nl));
+        const auto stop = stop_mask(v);
+        if (!hn::AllFalse(d, stop)) { return p + hn::FindKnownFirstTrue(d, stop); }
       } else {
-        mask = ~(unsigned int)simde_mm256_movemask_epi8(gt32);
+#if HWY_ARCH_X86
+        const auto printable = printable_mask(v);
+        if (!hn::AllTrue(d, printable)) {
+          return p + hn::FindKnownFirstTrue(d, hn::Not(printable));
+        }
+#else
+        const auto ws = hn::Le(v, hn::Set(d, ' '));
+        if (!hn::AllFalse(d, ws)) { return p + hn::FindKnownFirstTrue(d, ws); }
+#endif
       }
-
-      if (mask != 0) { return p + __builtin_ctz(mask); }
-      p += 32;
+      p += N;
     }
     return scalar_scan<mode>(p, end);
   }
@@ -190,44 +331,41 @@ struct cursor_t {
     if (UNLIKELY(done())) { return {}; }
 
     const char* field_start = ptr;
-    if (UNLIKELY(end - ptr < 32)) {
+    if (UNLIKELY(end - ptr < (ptrdiff_t)k_window_bytes)) {
       ptr                   = scalar_scan<until_whitespace>(ptr, end);
       const char* field_end = ptr;
       if (ptr < end) { skip_ws(); }
+      cuopt_assert(field_end <= ptr && ptr <= end, "cursor left the field");
       return std::string_view(field_start, field_end - field_start);
     }
-
-    const simde__m256i v32 = simde_mm256_set1_epi8(32);
-    const simde__m256i vnl = simde_mm256_set1_epi8('\n');
 
     // all input streams provide trailing padding, so this 32B load is valid
     // whenever end - ptr >= 32
-    simde__m256i data    = simde_mm256_loadu_si256((const simde__m256i*)ptr);
-    simde__m256i gt32    = simde_mm256_cmpgt_epi8(data, v32);
-    unsigned int ws_mask = ~(unsigned int)simde_mm256_movemask_epi8(gt32);
+    lane_set_t ws_lo, ws_hi;
+    whitespace_lanes(ptr, ws_lo, ws_hi);
 
-    if (UNLIKELY(ws_mask == 0)) {
-      ptr                   = simd_scan<until_whitespace>(ptr + 32, end);
+    if (UNLIKELY(none(ws_lo, ws_hi))) {
+      ptr                   = simd_scan<until_whitespace>(ptr + k_window_bytes, end);
       const char* field_end = ptr;
       if (ptr < end) { skip_ws(); }
+      cuopt_assert(field_end <= ptr && ptr <= end, "cursor left the field");
       return std::string_view(field_start, field_end - field_start);
     }
 
-    int field_end_off     = __builtin_ctz(ws_mask);
-    const char* field_end = ptr + field_end_off;
+    const char* field_end = ptr + first_lane(ws_lo, ws_hi);
 
-    simde__m256i is_nl = simde_mm256_cmpeq_epi8(data, vnl);
-    unsigned int stop_mask =
-      (unsigned int)simde_mm256_movemask_epi8(simde_mm256_or_si256(gt32, is_nl));
-    unsigned int after_field = stop_mask & ~((1u << field_end_off) - 1);
+    lane_set_t stop_lo, stop_hi, after_lo, after_hi;
+    stop_lanes(ptr, stop_lo, stop_hi);
+    intersect_at_or_after_first(stop_lo, stop_hi, ws_lo, ws_hi, after_lo, after_hi);
 
-    if (LIKELY(after_field != 0)) {
-      ptr = ptr + __builtin_ctz(after_field);
+    if (LIKELY(!none(after_lo, after_hi))) {
+      ptr = ptr + first_lane(after_lo, after_hi);
     } else {
       ptr = field_end;
       if (ptr < end) { skip_ws(); }
     }
 
+    cuopt_assert(field_end <= ptr && ptr <= end, "cursor left the field");
     return std::string_view(field_start, field_end - field_start);
   }
 
@@ -256,38 +394,35 @@ struct cursor_t {
       return std::pair<std::string_view, std::string_view>{f1, f2};
     };
 
-    if (UNLIKELY(end - ptr < 32)) { return slow(); }
+    if (UNLIKELY(end - ptr < (ptrdiff_t)k_window_bytes)) { return slow(); }
 
     const char* field1_start = ptr;
-    const simde__m256i v32   = simde_mm256_set1_epi8(32);
-    const simde__m256i vnl   = simde_mm256_set1_epi8('\n');
 
     // Same padded-buffer contract as read_field().
-    simde__m256i data = simde_mm256_loadu_si256((const simde__m256i*)ptr);
-    simde__m256i gt32 = simde_mm256_cmpgt_epi8(data, v32);
+    lane_set_t ws_lo, ws_hi;
+    whitespace_lanes(ptr, ws_lo, ws_hi);
+    if (UNLIKELY(none(ws_lo, ws_hi))) { return slow(); }
+    const size_t field1_end_off = first_lane(ws_lo, ws_hi);
 
-    unsigned int printable_mask = (unsigned int)simde_mm256_movemask_epi8(gt32);
-    unsigned int ws_mask        = ~printable_mask;
+    lane_set_t stop_lo, stop_hi, field2_lo, field2_hi;
+    stop_lanes(ptr, stop_lo, stop_hi);
+    intersect_at_or_after_first(stop_lo, stop_hi, ws_lo, ws_hi, field2_lo, field2_hi);
+    if (UNLIKELY(none(field2_lo, field2_hi))) { return slow(); }
+    const size_t field2_start_off = first_lane(field2_lo, field2_hi);
+    if (UNLIKELY(ptr[field2_start_off] == '\n')) { return slow(); }
 
-    if (UNLIKELY(ws_mask == 0)) { return slow(); }
-    int field1_end_off = __builtin_ctz(ws_mask);
+    lane_set_t ws2_lo, ws2_hi;
+    intersect_at_or_after_first(ws_lo, ws_hi, field2_lo, field2_hi, ws2_lo, ws2_hi);
+    if (UNLIKELY(none(ws2_lo, ws2_hi))) { return slow(); }
+    const size_t field2_end_off = first_lane(ws2_lo, ws2_hi);
+    cuopt_assert(field1_end_off < field2_start_off && field2_start_off < field2_end_off &&
+                   field2_end_off < k_window_bytes,
+                 "fields out of order within the window");
 
-    simde__m256i is_nl                = simde_mm256_cmpeq_epi8(data, vnl);
-    unsigned int nl_mask              = (unsigned int)simde_mm256_movemask_epi8(is_nl);
-    unsigned int barrier_after_field1 = (printable_mask | nl_mask) >> field1_end_off;
-    if (UNLIKELY(barrier_after_field1 == 0)) { return slow(); }
-    int field2_rel_off = __builtin_ctz(barrier_after_field1);
-    if (UNLIKELY(ptr[field1_end_off + field2_rel_off] == '\n')) { return slow(); }
-    int field2_start_off = field1_end_off + field2_rel_off;
-
-    unsigned int ws_after_field2_start = ws_mask >> field2_start_off;
-    if (UNLIKELY(ws_after_field2_start == 0)) { return slow(); }
-    int field2_end_off = field2_start_off + __builtin_ctz(ws_after_field2_start);
-
-    unsigned int stop_mask         = printable_mask | nl_mask;
-    unsigned int stop_after_field2 = stop_mask >> field2_end_off;
-    if (LIKELY(stop_after_field2 != 0)) {
-      ptr = ptr + field2_end_off + __builtin_ctz(stop_after_field2);
+    lane_set_t after_lo, after_hi;
+    intersect_at_or_after_first(stop_lo, stop_hi, ws2_lo, ws2_hi, after_lo, after_hi);
+    if (LIKELY(!none(after_lo, after_hi))) {
+      ptr = ptr + first_lane(after_lo, after_hi);
     } else {
       ptr = ptr + field2_end_off;
       skip_ws();
@@ -473,4 +608,8 @@ static inline bool accept_comment(cursor_t& cursor)
   return false;
 }
 
+}  // namespace HWY_NAMESPACE
 }  // namespace cuopt::mathematical_optimization::io::detail
+HWY_AFTER_NAMESPACE();
+
+#endif
