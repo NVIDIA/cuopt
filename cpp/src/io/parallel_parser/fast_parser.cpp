@@ -1725,17 +1725,27 @@ static void detect_dense_column_metadata(parse_state_t<i_t, f_t>& state,
 template <typename i_t, typename f_t>
 static std::vector<i_t> build_csr_row_offsets(parse_state_t<i_t, f_t>& state,
                                               const std::vector<chunk_result_t>& chunks,
-                                              const column_merge_shape_t<i_t>& shape)
+                                              const column_merge_shape_t<i_t>& shape,
+                                              int num_threads)
 {
   std::vector<i_t> global_row_counts((size_t)shape.n_rows, 0);
   {
     scoped_timer_t timer("columns_sum_row_counts");
-    for (int t = 0; t < shape.num_chunks; t++) {
-      for (const auto& block : chunks[(size_t)t].row_count_blocks) {
-        const int64_t* block_counts =
-          chunks[(size_t)t].row_count_storage.data() + block.storage_offset;
-        size_t row_base    = block.block_id * COLUMN_ROW_COUNT_BLOCK_ROWS;
-        size_t block_limit = std::min(COLUMN_ROW_COUNT_BLOCK_ROWS, (size_t)shape.n_rows - row_base);
+    const size_t n_row_blocks =
+      ((size_t)shape.n_rows + COLUMN_ROW_COUNT_BLOCK_ROWS - 1) / COLUMN_ROW_COUNT_BLOCK_ROWS;
+#pragma omp parallel for schedule(static) num_threads(num_threads)
+    for (size_t block_id = 0; block_id < n_row_blocks; ++block_id) {
+      const size_t row_base = block_id * COLUMN_ROW_COUNT_BLOCK_ROWS;
+      const size_t block_limit =
+        std::min(COLUMN_ROW_COUNT_BLOCK_ROWS, (size_t)shape.n_rows - row_base);
+      for (const auto& chunk : chunks) {
+        cuopt_assert(chunk.row_count_block_dir.size() == n_row_blocks,
+                     "row-count directory sized per row block");
+        const int32_t block_pos = chunk.row_count_block_dir[block_id];
+        if (block_pos < 0) { continue; }
+        const row_count_block_t& block = chunk.row_count_blocks[(size_t)block_pos];
+        cuopt_assert(block.block_id == block_id, "row-count directory out of sync");
+        const int64_t* block_counts = chunk.row_count_storage.data() + block.storage_offset;
         for (size_t local = 0; local < block_limit; ++local) {
           global_row_counts[row_base + local] += (i_t)block_counts[local];
         }
@@ -1746,9 +1756,12 @@ static std::vector<i_t> build_csr_row_offsets(parse_state_t<i_t, f_t>& state,
     scoped_timer_t timer("columns_build_row_offsets");
     state.problem.A_offsets_.resize((size_t)shape.n_rows + 1);
     state.problem.A_offsets_[0] = 0;
+    i_t running_offset          = 0;
+#pragma omp parallel for reduction(inscan, + : running_offset) num_threads(num_threads)
     for (i_t r = 0; r < shape.n_rows; r++) {
-      state.problem.A_offsets_[(size_t)r + 1] =
-        state.problem.A_offsets_[(size_t)r] + global_row_counts[(size_t)r];
+      running_offset += global_row_counts[(size_t)r];
+#pragma omp scan inclusive(running_offset)
+      state.problem.A_offsets_[(size_t)r + 1] = running_offset;
     }
   }
   return global_row_counts;
@@ -1758,15 +1771,27 @@ template <typename i_t>
 static void convert_counts_to_write_positions(std::vector<chunk_result_t>& chunks,
                                               const column_merge_shape_t<i_t>& shape,
                                               const std::vector<i_t>& row_offsets,
-                                              std::vector<i_t>& global_row_counts)
+                                              std::vector<i_t>& global_row_counts,
+                                              int num_threads)
 {
   scoped_timer_t timer("columns_counts_to_write_positions");
-  std::fill(global_row_counts.begin(), global_row_counts.end(), i_t{0});
-  for (int t = 0; t < shape.num_chunks; t++) {
-    for (auto& block : chunks[(size_t)t].row_count_blocks) {
-      int64_t* block_counts = chunks[(size_t)t].row_count_storage.data() + block.storage_offset;
-      size_t row_base       = block.block_id * COLUMN_ROW_COUNT_BLOCK_ROWS;
-      size_t block_limit = std::min(COLUMN_ROW_COUNT_BLOCK_ROWS, (size_t)shape.n_rows - row_base);
+  const size_t n_row_blocks =
+    ((size_t)shape.n_rows + COLUMN_ROW_COUNT_BLOCK_ROWS - 1) / COLUMN_ROW_COUNT_BLOCK_ROWS;
+#pragma omp parallel for schedule(static) num_threads(num_threads)
+  for (size_t block_id = 0; block_id < n_row_blocks; ++block_id) {
+    const size_t row_base = block_id * COLUMN_ROW_COUNT_BLOCK_ROWS;
+    const size_t block_limit =
+      std::min(COLUMN_ROW_COUNT_BLOCK_ROWS, (size_t)shape.n_rows - row_base);
+    std::fill_n(global_row_counts.begin() + row_base, block_limit, i_t{0});
+    // ascending chunk order keeps each row's columns sorted
+    for (auto& chunk : chunks) {
+      cuopt_assert(chunk.row_count_block_dir.size() == n_row_blocks,
+                   "row-count directory sized per row block");
+      const int32_t block_pos = chunk.row_count_block_dir[block_id];
+      if (block_pos < 0) { continue; }
+      const row_count_block_t& block = chunk.row_count_blocks[(size_t)block_pos];
+      cuopt_assert(block.block_id == block_id, "row-count directory out of sync");
+      int64_t* block_counts = chunk.row_count_storage.data() + block.storage_offset;
       for (size_t local = 0; local < block_limit; ++local) {
         int64_t count = block_counts[local];
         if (count == 0) continue;
@@ -1963,10 +1988,12 @@ static void apply_column_integer_markers(parse_state_t<i_t, f_t>& state,
 template <typename i_t, typename f_t>
 static void assign_column_objective_entries(parse_state_t<i_t, f_t>& state,
                                             const std::vector<chunk_result_t>& chunks,
-                                            const column_merge_shape_t<i_t>& shape)
+                                            const column_merge_shape_t<i_t>& shape,
+                                            int num_threads)
 {
   scoped_timer_t timer("columns_objective_entries");
   state.problem.c_.resize(shape.total_cols, f_t{0});
+#pragma omp parallel for num_threads(num_threads)
   for (int t = 0; t < shape.num_chunks; t++) {
     for (const auto& [local_col, coeff] : chunks[(size_t)t].objective_entries) {
       size_t global_col = shape.global_col_offset[(size_t)t] + local_col;
@@ -1985,13 +2012,14 @@ static void merge_chunk_results_to_csr(parse_state_t<i_t, f_t>& state,
 
   auto shape = compute_column_merge_shape<i_t>(chunks, state.problem.n_constraints_);
   detect_dense_column_metadata(state, chunks, shape);
-  auto global_row_counts = build_csr_row_offsets(state, chunks, shape);
-  convert_counts_to_write_positions(chunks, shape, state.problem.A_offsets_, global_row_counts);
+  auto global_row_counts = build_csr_row_offsets(state, chunks, shape, num_threads);
+  convert_counts_to_write_positions(
+    chunks, shape, state.problem.A_offsets_, global_row_counts, num_threads);
   materialize_chunk_row_count_storage(chunks, num_threads);
   allocate_column_outputs(state, shape);
   scatter_column_chunks_to_csr(state, chunks, shape, num_threads);
   apply_column_integer_markers(state, chunks, shape);
-  assign_column_objective_entries(state, chunks, shape);
+  assign_column_objective_entries(state, chunks, shape, num_threads);
 
   state.problem.n_vars_ = (i_t)shape.total_cols;
   state.problem.nnz_    = (i_t)shape.total_nnz;

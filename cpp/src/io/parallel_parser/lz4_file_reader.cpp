@@ -49,7 +49,7 @@ namespace {
 constexpr uint32_t lz4_frame_magic                      = 0x184D2204u;
 constexpr uint32_t lz4_uncompressed_block               = 0x80000000u;
 constexpr uint32_t lz4_block_size_mask                  = 0x7FFFFFFFu;
-constexpr std::size_t lz4_input_max_io_threads          = 8;
+constexpr std::size_t lz4_input_max_io_threads          = 16;
 constexpr std::size_t lz4_no_content_size_reserve_ratio = 128;
 
 using LZ4_decompress_safe_t = int (*)(const char*, char*, int, int);
