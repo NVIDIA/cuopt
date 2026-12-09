@@ -1452,7 +1452,7 @@ void pseudo_costs_t<i_t, f_t>::update_pseudo_cost_down(i_t j, f_t obj_change, f_
 template <typename i_t, typename f_t>
 void pseudo_costs_t<i_t, f_t>::update_pseudo_cost_up(i_t j, f_t obj_change, f_t frac)
 {
-  f_t x = std::max(obj_change / frac, 1e-6);
+  f_t x = std::max<f_t>(obj_change / frac, 0);
   pseudo_cost_sum_up[j] += x;
   ++pseudo_cost_num_up[j];
 
