@@ -326,7 +326,8 @@ class pdlp_solver_settings_t {
   f_t barrier_initial_point_safeguard{10.0};
   bool eliminate_dense_columns{true};
   pdlp_precision_t pdlp_precision{pdlp_precision_t::DefaultPrecision};
-  bool barrier_iterative_refinement{true};
+  // -1 automatic, 0 off, 1 always on, 2 dynamic
+  i_t barrier_iterative_refinement{-1};
   bool barrier_adaptive_iterative_refinement{false};
   i_t barrier_adaptive_regularization{-1};  // -1 automatic, 0 disabled, 1 enabled
   // Initial regularization for the barrier method's augmented KKT system, applied to the first
