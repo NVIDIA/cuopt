@@ -286,6 +286,12 @@ struct cursor_t {
   // '\r' is plain whitespace, so CRLF records end at the '\n' once trailing whitespace is skipped
   bool eol() const { return ptr >= end || *ptr == '\n'; }
 
+  // cheap CRLF case of skip_ws()
+  void skip_cr_before_lf()
+  {
+    if (ptr + 1 < end && ptr[0] == '\r' && ptr[1] == '\n') { ptr++; }
+  }
+
   void consume_eol()
   {
     if (ptr < end && *ptr == '\n') { ptr++; }
@@ -452,6 +458,9 @@ static inline void accept_comment_line(cursor_t& cursor)
   }
 }
 
+// common leading indentation of MPS data lines
+static constexpr std::string_view common_line_indent = "    ";
+
 static inline void expect_eol(cursor_t& cursor)
 {
   if (UNLIKELY(!cursor.eol())) {
@@ -470,6 +479,10 @@ static inline void expect_eol(cursor_t& cursor)
       continue;
     }
 
+    if (cursor.end - cursor.ptr > (ptrdiff_t)common_line_indent.size() &&
+        std::memcmp(cursor.ptr, common_line_indent.data(), common_line_indent.size()) == 0) {
+      cursor.ptr += common_line_indent.size();
+    }
     if (LIKELY(cursor.ptr[0] == ' ') && LIKELY(cursor.ptr + 1 < cursor.end)) { cursor.ptr += 1; }
 
     if (UNLIKELY(cursor.done())) { return; }

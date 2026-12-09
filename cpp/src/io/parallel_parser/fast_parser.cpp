@@ -23,6 +23,7 @@
 
 #include <omp.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cctype>
@@ -295,7 +296,8 @@ enum class index_mode_t {
 
 // Every 19-digit decimal string fits in uint64_t; 20+ digits may not and are wildly unlikely in the
 // context of dense MPS rows/cols
-static constexpr size_t dense_suffix_max_digits = 19;
+// Capped at 16 so a dense lookup parses the suffix from a single 16-byte SWAR load.
+static constexpr size_t dense_suffix_max_digits = 16;
 
 static inline size_t decimal_digits_u64(uint64_t value)
 {
@@ -355,12 +357,31 @@ struct dense_name_index_t {
   uint64_t max_id  = 0;
   size_t pad_width = 0;
 
+  // derived by finalize()
+  uint64_t prefix_word = 0;
+  uint64_t prefix_mask = 0;
+  uint64_t id_span     = 0;
+
   void reset()
   {
     prefix.clear();
-    min_id    = 0;
-    max_id    = 0;
-    pad_width = 0;
+    min_id      = 0;
+    max_id      = 0;
+    pad_width   = 0;
+    prefix_word = 0;
+    prefix_mask = 0;
+    id_span     = 0;
+  }
+
+  void finalize()
+  {
+    cuopt_assert(min_id <= max_id, "inverted dense id range");
+    const size_t word_bytes = std::min(prefix.size(), sizeof(uint64_t));
+    std::array<char, sizeof(uint64_t)> bytes{};
+    std::memcpy(bytes.data(), prefix.data(), word_bytes);
+    prefix_word = fp64::load_u64(bytes.data());
+    prefix_mask = word_bytes == sizeof(uint64_t) ? ~0ULL : (1ULL << (8 * word_bytes)) - 1;
+    id_span     = max_id - min_id;
   }
 
   bool suffix_width_ok(uint64_t value, size_t suffix_width) const
@@ -368,15 +389,39 @@ struct dense_name_index_t {
     return dense_suffix_width_ok(value, suffix_width, pad_width);
   }
 
+  // suffix[0, suffix_width) must be digits, with 16 readable bytes at suffix
+  size_t suffix_index(const char* suffix, size_t suffix_width) const
+  {
+    cuopt_assert(suffix_width >= 1 && suffix_width <= dense_suffix_max_digits,
+                 "dense suffix width out of range");
+    const uint64_t value = fp64::parse_digits_16(suffix, suffix_width);
+    const bool width_ok  = suffix_width == pad_width ||
+                          (suffix_width > pad_width && (suffix_width == 1 || suffix[0] != '0'));
+    cuopt_assert(width_ok == suffix_width_ok(value, suffix_width), "dense suffix width rule");
+    const uint64_t offset = value - min_id;
+    if (!width_ok || offset > id_span) { return SIZE_MAX; }
+    return offset;
+  }
+
+  // name must be a view into a padded input buffer
   size_t lookup(std::string_view name) const
   {
-    std::string_view parsed_prefix;
-    uint64_t value      = 0;
-    size_t suffix_width = 0;
-    if (!parse_trailing_u64(name, parsed_prefix, value, suffix_width)) { return SIZE_MAX; }
-    if (parsed_prefix != prefix || !suffix_width_ok(value, suffix_width)) { return SIZE_MAX; }
-    if (value < min_id || value > max_id) { return SIZE_MAX; }
-    return (size_t)(value - min_id);
+    static_assert(input_buffer_padding_bytes >= 2 * sizeof(uint64_t));
+    cuopt_assert(id_span == max_id - min_id, "dense index used before finalize()");
+    const size_t prefix_len = prefix.size();
+    if (name.size() <= prefix_len || name.size() - prefix_len > dense_suffix_max_digits) {
+      return SIZE_MAX;
+    }
+    if ((fp64::load_u64(name.data()) & prefix_mask) != prefix_word) { return SIZE_MAX; }
+    if (prefix_len > sizeof(uint64_t) && std::memcmp(name.data() + sizeof(uint64_t),
+                                                     prefix.data() + sizeof(uint64_t),
+                                                     prefix_len - sizeof(uint64_t)) != 0) {
+      return SIZE_MAX;
+    }
+    const char* suffix        = name.data() + prefix_len;
+    const size_t suffix_width = name.size() - prefix_len;
+    if (fp64::leading_digit_count_16(suffix) < suffix_width) { return SIZE_MAX; }
+    return suffix_index(suffix, suffix_width);
   }
 
   void format_name(size_t idx, std::string& out) const
@@ -559,6 +604,7 @@ struct parse_state_t {
     uint64_t dense_count = row_dense.max_id - row_dense.min_id + 1;
     if (dense_count != n_rows) { return false; }
 
+    row_dense.finalize();
     row_index_mode = index_mode_t::dense_ordered;
     return true;
   }
@@ -728,13 +774,13 @@ struct parse_state_t {
     }
 
     const char* digits_start = p;
-    uint64_t value           = 0;
-    fp64::parse_u64_digits_advance(p, cursor.end, value);
-
-    size_t suffix_width = (size_t)(p - digits_start);
-    if (suffix_width == 0 || suffix_width > dense_suffix_max_digits || p >= cursor.end ||
-        *p > ' ' || !row_dense.suffix_width_ok(value, suffix_width) || value < row_dense.min_id ||
-        value > row_dense.max_id) {
+    const size_t suffix_width =
+      std::min(fp64::leading_digit_count_16(digits_start), (size_t)(cursor.end - digits_start));
+    p                    = digits_start + suffix_width;
+    const size_t row_idx = suffix_width == 0 || p >= cursor.end || *p > ' '
+                             ? SIZE_MAX
+                             : row_dense.suffix_index(digits_start, suffix_width);
+    if (row_idx == SIZE_MAX) {
       cursor.ptr = start;
       cursor.read_field();
       return SIZE_MAX;
@@ -742,7 +788,7 @@ struct parse_state_t {
 
     cursor.ptr = p;
     cursor.skip_ws();
-    return (size_t)(value - row_dense.min_id);
+    return row_idx;
   }
 
   size_t read_row_lookup(cursor_t& cursor) const
@@ -1559,6 +1605,7 @@ static chunk_result_t parse_columns_chunk(const char* chunk_start,
       value = expect_fp64_advance<f_t>(cursor);
     }
     // usually EOL directly follows
+    cursor.skip_cr_before_lf();
     if (UNLIKELY(!cursor.eol())) { cursor.skip_ws(); }
     accept_comment(cursor);
 
@@ -1601,7 +1648,8 @@ static chunk_result_t parse_columns_chunk(const char* chunk_start,
         continue;
       }
       double value2 = expect_fp64_advance<f_t>(cursor);
-      cursor.skip_ws();
+      cursor.skip_cr_before_lf();
+      if (!cursor.eol()) { cursor.skip_ws(); }
 
       if (row_name2.empty()) { cursor.error("empty row field in COLUMNS"); }
       add_entry(row_name2, value2);
@@ -1719,6 +1767,7 @@ static void detect_dense_column_metadata(parse_state_t<i_t, f_t>& state,
     state.col_dense.min_id    = dense_min_id;
     state.col_dense.max_id    = dense_max_id;
     state.col_dense.pad_width = dense_pad_width;
+    state.col_dense.finalize();
   }
 }
 
