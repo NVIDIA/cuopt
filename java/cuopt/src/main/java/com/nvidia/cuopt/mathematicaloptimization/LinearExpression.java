@@ -12,7 +12,7 @@ import java.util.Map;
 
 public final class LinearExpression {
   private final LinkedHashMap<Variable, Double> terms;
-  private final double constant;
+  private double constant;
 
   public LinearExpression() {
     this(new LinkedHashMap<>(), 0.0);
@@ -33,6 +33,38 @@ public final class LinearExpression {
 
   public static LinearExpression ofConstant(double constant) {
     return new LinearExpression(new LinkedHashMap<>(), constant);
+  }
+
+  /** Adds {@code coefficient * variable} to this expression in place and returns it. */
+  public LinearExpression addTerm(Variable variable, double coefficient) {
+    terms.merge(variable, coefficient, Double::sum);
+    return this;
+  }
+
+  /** Adds {@code coefficients[i] * variables[i]} for all i to this expression in place. */
+  public LinearExpression addTerms(Variable[] variables, double[] coefficients) {
+    if (variables.length != coefficients.length) {
+      throw new IllegalArgumentException("variables and coefficients must have the same length");
+    }
+    for (int i = 0; i < variables.length; i++) {
+      terms.merge(variables[i], coefficients[i], Double::sum);
+    }
+    return this;
+  }
+
+  /** Adds {@code value} to the constant of this expression in place. */
+  public LinearExpression addConstant(double value) {
+    constant += value;
+    return this;
+  }
+
+  /** Builds the sum of the given variables in a single pass. */
+  public static LinearExpression sum(Iterable<Variable> variables) {
+    LinearExpression result = new LinearExpression();
+    for (Variable v : variables) {
+      result.addTerm(v, 1.0);
+    }
+    return result;
   }
 
   public LinearExpression plus(Variable variable) {

@@ -105,12 +105,14 @@ final class ProblemModelingTest {
     Variable x = problem.addVariable();
     Constraint constraint = problem.addConstraint(LinearExpression.of(x).le(1.0));
 
+    problem.solved = true;
     x.setValue(1.0);
     constraint.setSlack(0.0);
     problem.addVariable();
     assertTrue(Double.isNaN(x.getValue()));
     assertTrue(Double.isNaN(constraint.getSlack()));
 
+    problem.solved = true;
     x.setValue(1.0);
     constraint.setSlack(0.0);
     problem.addConstraint(LinearExpression.of(x).ge(0.0));
@@ -189,5 +191,37 @@ final class ProblemModelingTest {
     IllegalArgumentException error =
         assertThrows(IllegalArgumentException.class, () -> problem.write("/tmp/model.lp"));
     assertTrue(error.getMessage().contains(".mps"));
+  }
+
+  @Test
+  void mutableExpressionBuildersAccumulateInPlace() {
+    Problem problem = new Problem("mutable");
+    Variable x = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "x");
+    Variable y = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "y");
+
+    LinearExpression expr = new LinearExpression();
+    expr.addTerm(x, 2).addTerms(new Variable[] {x, y}, new double[] {1, 3}).addConstant(5);
+
+    assertEquals(3.0, expr.getCoefficient(x));
+    assertEquals(3.0, expr.getCoefficient(y));
+    assertEquals(5.0, expr.getConstant());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> expr.addTerms(new Variable[] {x}, new double[] {1, 2}));
+
+    LinearExpression total = LinearExpression.sum(java.util.List.of(x, y, x));
+    assertEquals(2.0, total.getCoefficient(x));
+    assertEquals(1.0, total.getCoefficient(y));
+  }
+
+  @Test
+  void immutableOperationsDoNotModifyOperands() {
+    Problem problem = new Problem("immutable");
+    Variable x = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "x");
+    LinearExpression a = LinearExpression.of(x, 1);
+    LinearExpression b = a.plus(x, 2).constant(1);
+    assertEquals(1.0, a.getCoefficient(x));
+    assertEquals(0.0, a.getConstant());
+    assertEquals(3.0, b.getCoefficient(x));
   }
 }

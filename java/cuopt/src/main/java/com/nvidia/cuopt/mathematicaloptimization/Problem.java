@@ -16,6 +16,8 @@ import java.util.Set;
 import java.util.TreeMap;
 
 public final class Problem implements AutoCloseable {
+  boolean solved;
+
   private final String name;
   private final List<Variable> variables = new ArrayList<>();
   private final List<Constraint> constraints = new ArrayList<>();
@@ -400,6 +402,10 @@ public final class Problem implements AutoCloseable {
   }
 
   void resetSolvedValues() {
+    if (!solved) {
+      return;
+    }
+    solved = false;
     variables.forEach(Variable::resetSolvedValues);
     constraints.forEach(Constraint::resetSolvedValues);
     status = TerminationStatus.NO_TERMINATION;
@@ -473,6 +479,7 @@ public final class Problem implements AutoCloseable {
 
   private void populateSolution(Solution solution) {
     resetSolvedValues();
+    solved = true;
     status = solution.getTerminationStatus();
     solveTime = solution.getSolveTime();
 
