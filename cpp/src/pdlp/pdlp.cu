@@ -2822,19 +2822,10 @@ struct ordinary_iteration_graph_t {
     if (iterations_per_graph > 1) {
       // The local graph must not outlive pending use of the solver's buffers.
       RAFT_CUDA_TRY_NO_THROW(cudaStreamSynchronize(stream.get()));
-      CUOPT_LOG_INFO(
-        "PDLP iteration graph: launches=%llu iterations=%llu "
-        "eager_recoveries=%llu",
-        static_cast<unsigned long long>(launches),
-        static_cast<unsigned long long>(iterations),
-        static_cast<unsigned long long>(recoveries));
     }
   }
   cuda::stream_ref stream;
   int iterations_per_graph;
-  uint64_t launches{0};
-  uint64_t iterations{0};
-  uint64_t recoveries{0};
   rmm::device_uvector<f_t> halpern_weights;
   manual_cuda_graph_t graph;
 };
@@ -3191,12 +3182,6 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     requested_iterations_per_graph <= settings_.iteration_limit;
   const int iterations_per_graph = iteration_graph_eligible ? requested_iterations_per_graph : 1;
   ordinary_iteration_graph_t<f_t> iteration_graph{stream_view_, iterations_per_graph};
-  if (iterations_per_graph > 1) {
-    CUOPT_LOG_INFO(
-      "PDLP iteration graph: requested_iterations_per_graph=%d effective_iterations_per_graph=%d",
-      requested_iterations_per_graph,
-      iterations_per_graph);
-  }
 
   while (true) {
     PDLP_DEBUG_LOG("Step", total_pdlp_iterations_);
@@ -3329,12 +3314,6 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       average.advance_host_iterations_since_last_restart(iteration_graph.iterations_per_graph);
       total_pdlp_iterations_ += iteration_graph.iterations_per_graph;
       internal_solver_iterations_ += iteration_graph.iterations_per_graph;
-      iteration_graph.iterations += iteration_graph.iterations_per_graph;
-      if (iteration_graph.graph.is_initialized()) {
-        ++iteration_graph.launches;
-      } else {
-        ++iteration_graph.recoveries;
-      }
       continue;
     }
     take_step(total_pdlp_iterations_, takes_major_step || restarted_this_iteration);
