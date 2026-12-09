@@ -284,6 +284,17 @@ branch_and_bound_t<i_t, f_t>::branch_and_bound_t(
     original_problem_, settings_, original_lp_, new_slacks_, dualize_info);
   full_variable_types(original_problem_, original_lp_, var_types_);
 
+  // Range of the nonzero |c_j| over the integer variables (objective dynamism for Farkas diving).
+  original_lp_.max_abs_obj_coeff = 0;
+  original_lp_.min_abs_obj_coeff = inf;
+  for (i_t j = 0; j < original_lp_.num_cols; ++j) {
+    const f_t abs_c = std::abs(original_lp_.objective[j]);
+    if (var_types_[j] == variable_type_t::CONTINUOUS || abs_c <= settings_.zero_tol) { continue; }
+    original_lp_.max_abs_obj_coeff = std::max(original_lp_.max_abs_obj_coeff, abs_c);
+    original_lp_.min_abs_obj_coeff = std::min(original_lp_.min_abs_obj_coeff, abs_c);
+  }
+  if (original_lp_.max_abs_obj_coeff == 0) { original_lp_.min_abs_obj_coeff = 0; }
+
   // Check slack
 #ifdef CHECK_SLACKS
   assert(new_slacks_.size() == original_lp_.num_rows);
@@ -4336,6 +4347,9 @@ mip_status_t branch_and_bound_t<i_t, f_t>::solve(mip_solution_t<i_t, f_t>& solut
                              root_relax_elapsed_time,
                              method_to_string(root_relax_solved_by));
   settings_.log.printf("Root relaxation objective %+.8e\n\n", root_relax_soln_.user_objective);
+  settings_.log.print_format("Integer objective coefficient range [{:.6g}, {:.6g}]\n\n",
+                             original_lp_.min_abs_obj_coeff,
+                             original_lp_.max_abs_obj_coeff);
 
   assert(root_vstatus_.size() == original_lp_.num_cols);
   set_uninitialized_steepest_edge_norms<i_t, f_t>(original_lp_, basic_list, edge_norms_);
