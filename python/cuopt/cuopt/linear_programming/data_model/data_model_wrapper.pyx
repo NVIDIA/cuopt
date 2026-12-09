@@ -29,6 +29,13 @@ cdef extern from "cuopt/mathematical_optimization/utilities/barrier_cache.hpp" n
     cdef cppclass barrier_cache_t[i_t, f_t]:
         void update_linear_objective(const f_t* c, i_t n) except +
         void update_rhs(const f_t* b, i_t m) except +
+        void update_quadratic_objective(
+            const f_t* values,
+            i_t nnz,
+            const i_t* indices,
+            const i_t* offsets,
+            i_t n_offsets,
+        ) except +
 
 
 ctypedef fused _buffer_type:
@@ -232,6 +239,54 @@ cdef class DataModel:
             else:
                 cache.update_rhs(&b_view[0], <int>b_view.shape[0])
         self.b = new_b
+
+    def update_quadratic_objective(self, Q_values, Q_indices, Q_offsets):
+        """Update the quadratic objective matrix (user-space CSR ``Q``).
+
+        Always writes the DataModel Q, and additionally crushes it into the
+        barrier cache when this model owns one. Crush runs first so an
+        error leaves the DataModel Q unchanged.
+        """
+        cdef barrier_cache_t[int, double]* cache
+        cdef double[::1] values_view
+        cdef int[::1] indices_view
+        cdef int[::1] offsets_view
+        cdef const double* values_ptr = NULL
+        cdef const int* indices_ptr = NULL
+        cdef const int* offsets_ptr = NULL
+        new_values = type_cast(Q_values, np.float64, "Q_values")
+        new_indices = type_cast(Q_indices, np.int32, "Q_indices")
+        new_offsets = type_cast(Q_offsets, np.int32, "Q_offsets")
+        if len(new_indices) != len(new_values):
+            raise ValueError("Q_indices and Q_values must have the same length.")
+        if self.barrier_cache_capsule is not None:
+            if not PyCapsule_IsValid(
+                self.barrier_cache_capsule, b"cuopt.barrier_cache"
+            ):
+                raise ValueError("Invalid barrier cache stored on DataModel.")
+            cache = <barrier_cache_t[int, double]*>PyCapsule_GetPointer(
+                self.barrier_cache_capsule,
+                b"cuopt.barrier_cache",
+            )
+            values_view = np.ascontiguousarray(new_values, dtype=np.float64)
+            indices_view = np.ascontiguousarray(new_indices, dtype=np.int32)
+            offsets_view = np.ascontiguousarray(new_offsets, dtype=np.int32)
+            if values_view.shape[0] > 0:
+                values_ptr = &values_view[0]
+            if indices_view.shape[0] > 0:
+                indices_ptr = &indices_view[0]
+            if offsets_view.shape[0] > 0:
+                offsets_ptr = &offsets_view[0]
+            cache.update_quadratic_objective(
+                values_ptr,
+                <int>values_view.shape[0],
+                indices_ptr,
+                offsets_ptr,
+                <int>offsets_view.shape[0],
+            )
+        self.Q_values = new_values
+        self.Q_indices = new_indices
+        self.Q_offsets = new_offsets
 
     def set_objective_scaling_factor(self, objective_scaling_factor):
         self.objective_scaling_factor = objective_scaling_factor

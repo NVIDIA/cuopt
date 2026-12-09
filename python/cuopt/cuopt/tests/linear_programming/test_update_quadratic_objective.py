@@ -1,0 +1,256 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Barrier cache reuse (``sequence_solve``) for ``update_quadratic_objective``.
+
+Every re-solve through the cache is compared against a fresh full solve of the
+same model, and asserts the reuse path ran: a gate that rejected the model and
+fell back to a full solve would return the same answer.
+"""
+
+import numpy as np
+import pytest
+
+from cuopt.linear_programming import (
+    data_model,
+    solver,
+    solver_settings,
+)
+
+REUSE_LOG = "reusing cache"
+
+# x0 + x1 + x2 >= 4 ; x0 - x1 <= 1, with nonzero lower bounds on x0 and x1.
+# Presolve translates those, which moves Q l into the linear objective and
+# l^T Q l / 2 into the objective constant, so both have to follow a Q update.
+ROWS = dict(
+    values=[1.0, 1.0, 1.0, 1.0, -1.0],
+    indices=[0, 1, 2, 0, 1],
+    offsets=[0, 3, 5],
+    rhs=[4.0, 1.0],
+    senses="GL",
+    lower=[1.0, 0.5, 0.0],
+    upper=[10.0, 10.0, 10.0],
+    objective=[-1.0, -2.0, 0.5],
+)
+
+# Diagonal Q: the barrier solves the normal equations and keeps Q's diagonal.
+DIAGONAL_Q = dict(
+    first=([1.0, 2.0, 3.0], [0, 1, 2], [0, 1, 2, 3]),
+    updates=[
+        ([3.0, 0.5, 2.0], [0, 1, 2], [0, 1, 2, 3]),
+        ([0.25, 4.0, 1.0], [0, 1, 2], [0, 1, 2, 3]),
+    ],
+)
+
+# Coupled Q: the barrier factors the augmented system, whose off-diagonal Q
+# values are only written when it is first built. The second update lists the
+# same pattern with each row's entries in a different order.
+COUPLED_Q = dict(
+    first=([2.0, 1.0, 3.0, 0.5, 1.0], [0, 1, 1, 2, 2], [0, 2, 4, 5]),
+    updates=[
+        ([1.0, -0.5, 2.0, 1.0, 4.0], [0, 1, 1, 2, 2], [0, 2, 4, 5]),
+        ([0.5, 3.0, 0.75, 1.5, 2.0], [1, 0, 2, 1, 2], [0, 2, 4, 5]),
+    ],
+)
+
+
+def _sequence_settings():
+    settings = solver_settings.SolverSettings()
+    settings.set_parameter("sequence_solve", True)
+    return settings
+
+
+def _build(q, *, rows=ROWS, maximize=False, objective=None, rhs=None):
+    """Build the model; with ``maximize``, negate it so the optimum is the same."""
+    sign = -1.0 if maximize else 1.0
+    q_values, q_indices, q_offsets = q
+    model = data_model.DataModel()
+    model.set_csr_constraint_matrix(
+        np.asarray(rows["values"], dtype=np.float64),
+        np.asarray(rows["indices"], dtype=np.int32),
+        np.asarray(rows["offsets"], dtype=np.int32),
+    )
+    model.set_constraint_bounds(
+        np.asarray(rows["rhs"] if rhs is None else rhs, dtype=np.float64)
+    )
+    model.set_row_types(rows["senses"])
+    c = rows["objective"] if objective is None else objective
+    model.set_objective_coefficients(sign * np.asarray(c, dtype=np.float64))
+    model.set_quadratic_objective_matrix(
+        sign * np.asarray(q_values, dtype=np.float64),
+        np.asarray(q_indices, dtype=np.int32),
+        np.asarray(q_offsets, dtype=np.int32),
+    )
+    model.set_variable_lower_bounds(
+        np.asarray(rows["lower"], dtype=np.float64)
+    )
+    model.set_variable_upper_bounds(
+        np.asarray(rows["upper"], dtype=np.float64)
+    )
+    model.set_maximize(maximize)
+    return model
+
+
+def _update(model, q, *, maximize=False):
+    sign = -1.0 if maximize else 1.0
+    q_values, q_indices, q_offsets = q
+    model.update_quadratic_objective(
+        sign * np.asarray(q_values, dtype=np.float64),
+        np.asarray(q_indices, dtype=np.int32),
+        np.asarray(q_offsets, dtype=np.int32),
+    )
+
+
+def _solve(model, settings, capfd):
+    """Solve and return the log this solve alone produced."""
+    capfd.readouterr()
+    solution = solver.Solve(model, settings)
+    return solution, capfd.readouterr().out
+
+
+def _oracle(q, **kwargs):
+    """A fresh model with default settings, no cache in play."""
+    return solver.Solve(_build(q, **kwargs), solver_settings.SolverSettings())
+
+
+def _assert_matches_oracle(reused, oracle):
+    assert reused.get_termination_reason() == "Optimal"
+    assert oracle.get_termination_reason() == "Optimal"
+    assert reused.get_primal_objective() == pytest.approx(
+        oracle.get_primal_objective(), rel=1e-6, abs=1e-6
+    )
+    np.testing.assert_allclose(
+        np.asarray(reused.get_primal_solution()),
+        np.asarray(oracle.get_primal_solution()),
+        rtol=1e-5,
+        atol=1e-5,
+    )
+
+
+@pytest.mark.parametrize("maximize", [False, True], ids=["min", "max"])
+@pytest.mark.parametrize(
+    "case", [DIAGONAL_Q, COUPLED_Q], ids=["diagonal", "coupled"]
+)
+def test_update_quadratic_objective_matches_full_solve(case, maximize, capfd):
+    settings = _sequence_settings()
+    model = _build(case["first"], maximize=maximize)
+    first, log = _solve(model, settings, capfd)
+    assert first.get_termination_reason() == "Optimal"
+    assert REUSE_LOG not in log
+    assert "Transforming" in log, "presolve did not translate lower bounds"
+
+    for q in case["updates"]:
+        _update(model, q, maximize=maximize)
+        reused, log = _solve(model, settings, capfd)
+        assert REUSE_LOG in log, "update_quadratic_objective fell back"
+        _assert_matches_oracle(reused, _oracle(q, maximize=maximize))
+
+
+@pytest.mark.parametrize(
+    "case", [DIAGONAL_Q, COUPLED_Q], ids=["diagonal", "coupled"]
+)
+def test_update_quadratic_objective_moves_the_optimum(case):
+    """Guard the oracles: a cache that ignored the new Q must not pass."""
+    objectives = {
+        round(_oracle(q).get_primal_objective(), 6)
+        for q in [case["first"]] + case["updates"]
+    }
+    assert len(objectives) == 1 + len(case["updates"])
+
+
+def test_update_quadratic_objective_then_linear_objective_and_rhs(capfd):
+    """Later updates build on the linear objective shift a Q update moved."""
+    settings = _sequence_settings()
+    q = COUPLED_Q["updates"][0]
+    model = _build(COUPLED_Q["first"])
+    assert _solve(model, settings, capfd)[0].get_termination_reason() == (
+        "Optimal"
+    )
+
+    _update(model, q)
+    objective = [0.5, -3.0, 1.0]
+    model.update_linear_objective(np.asarray(objective, dtype=np.float64))
+    reused, log = _solve(model, settings, capfd)
+    assert REUSE_LOG in log
+    _assert_matches_oracle(reused, _oracle(q, objective=objective))
+
+    rhs = [6.0, 0.5]
+    model.update_rhs(np.asarray(rhs, dtype=np.float64))
+    reused, log = _solve(model, settings, capfd)
+    assert REUSE_LOG in log
+    _assert_matches_oracle(reused, _oracle(q, objective=objective, rhs=rhs))
+
+
+# x2 appears in no constraint and only on Q's diagonal, so presolve fixes it
+# from c_2 and q_22 and drops it. The cache cannot redo that.
+EMPTY_COLUMN = dict(ROWS, values=[1.0, 1.0, 1.0, -1.0], indices=[0, 1, 0, 1])
+EMPTY_COLUMN["offsets"] = [0, 2, 4]
+
+
+def test_update_quadratic_objective_around_removed_column(capfd):
+    settings = _sequence_settings()
+    model = _build(DIAGONAL_Q["first"], rows=EMPTY_COLUMN)
+    first, log = _solve(model, settings, capfd)
+    assert first.get_termination_reason() == "Optimal"
+    assert "remove 1 empty cols" in log, "presolve kept the empty column"
+
+    # Same q_22, so the fixed column is still right and the cache is reused.
+    kept = ([3.0, 0.5, 3.0], [0, 1, 2], [0, 1, 2, 3])
+    _update(model, kept)
+    reused, log = _solve(model, settings, capfd)
+    assert REUSE_LOG in log
+    _assert_matches_oracle(reused, _oracle(kept, rows=EMPTY_COLUMN))
+
+    with pytest.raises(Exception, match="presolve fixed"):
+        _update(model, ([3.0, 0.5, 1.0], [0, 1, 2], [0, 1, 2, 3]))
+
+
+def _cached_model(q, capfd):
+    settings = _sequence_settings()
+    model = _build(q)
+    assert _solve(model, settings, capfd)[0].get_termination_reason() == (
+        "Optimal"
+    )
+    return model
+
+
+@pytest.mark.parametrize(
+    "q,message",
+    [
+        # Adds the (0, 2) coupling.
+        (
+            ([2.0, 1.0, 1.0, 3.0, 0.5, 1.0], [0, 1, 2, 1, 2, 2], [0, 3, 5, 6]),
+            "sparsity pattern",
+        ),
+        # Drops the (1, 2) coupling.
+        (
+            ([2.0, 1.0, 3.0, 1.0], [0, 1, 1, 2], [0, 2, 3, 4]),
+            "sparsity pattern",
+        ),
+        (([2.0, 1.0, 3.0], [0, 1, 1], [0, 2, 3]), "column count"),
+    ],
+    ids=["added_entry", "dropped_entry", "wrong_size"],
+)
+def test_update_quadratic_objective_rejects_and_keeps_model(q, message, capfd):
+    """A rejected update raises and leaves the DataModel's Q as it was."""
+    model = _cached_model(COUPLED_Q["first"], capfd)
+    before = [
+        np.array(model.get_quadratic_objective_values()),
+        np.array(model.get_quadratic_objective_indices()),
+        np.array(model.get_quadratic_objective_offsets()),
+    ]
+    with pytest.raises(Exception, match=message):
+        _update(model, q)
+    after = [
+        model.get_quadratic_objective_values(),
+        model.get_quadratic_objective_indices(),
+        model.get_quadratic_objective_offsets(),
+    ]
+    for old, new in zip(before, after):
+        np.testing.assert_array_equal(old, np.asarray(new))
+
+
+def test_update_quadratic_objective_rejects_negative_diagonal(capfd):
+    model = _cached_model(DIAGONAL_Q["first"], capfd)
+    with pytest.raises(Exception, match="positive semidefinite"):
+        _update(model, ([1.0, -2.0, 3.0], [0, 1, 2], [0, 1, 2, 3]))

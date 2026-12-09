@@ -25,6 +25,8 @@ void apply_barrier_linear_objective(iteration_data_t<int, double>& data,
                                     int n);
 
 void apply_barrier_rhs(iteration_data_t<int, double>& data, double const* barrier_b, int m);
+
+void apply_barrier_quadratic_objective(iteration_data_t<int, double>& data);
 }  // namespace cuopt::mathematical_optimization::barrier
 
 namespace cuopt {
@@ -86,6 +88,13 @@ class barrier_cache_t {
    * Requires a stored transform and iteration_data from an Optimal solve.
    */
   void update_rhs(f_t const* b, i_t m);
+
+  /**
+   * Crush a new quadratic objective (CSR, as for set_quadratic_objective_matrix) into the cache
+   * and mark it dirty. Q + Q^T must keep the cached sparsity pattern.
+   */
+  void update_quadratic_objective(
+    f_t const* values, i_t nnz, i_t const* indices, i_t const* offsets, i_t n_offsets);
 
  private:
   barrier_cache_t(std::unique_ptr<rmm::cuda_stream> stream, std::unique_ptr<raft::handle_t> handle);

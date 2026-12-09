@@ -517,7 +517,8 @@ Sequence Solve
 
 ``CUOPT_SEQUENCE_SOLVE`` controls whether cuOpt caches the ordering and symbolic factorization so that a sequence of related barrier solves can reuse it.
 When enabled, and the first solve with the barrier method finishes with an optimal solution, cuOpt stores information about the factorization. In subsequent solves,
-the linear objective and the right-hand side of the linear equality constraints may be changed with :meth:`~cuopt.linear_programming.data_model.DataModel.update_linear_objective` or
+the linear objective, the values of the quadratic objective, and the right-hand side of the linear equality constraints may be changed with
+:meth:`~cuopt.linear_programming.data_model.DataModel.update_linear_objective`, :meth:`~cuopt.linear_programming.data_model.DataModel.update_quadratic_objective`, or
 :meth:`~cuopt.linear_programming.data_model.DataModel.update_rhs` without recomputing the ordering or the symbolic factorization.
 
 * ``true``: Cache the ordering and symbolic factorization for later solves
@@ -525,4 +526,4 @@ the linear objective and the right-hand side of the linear equality constraints 
 
 .. note:: The default value is ``false``.
 
-.. note:: Reuse requires that the quadratic objective, the constraint matrix, the row senses, and the variable bounds stay unchanged between solves. Problems with range rows are not supported. When sequence solve is enabled, ``CUOPT_FOLDING`` and ``CUOPT_BARRIER_PRESOLVE_BOUND_FREE_VARIABLES`` are disabled.
+.. note:: Reuse requires that the constraint matrix, the row senses, the variable bounds, and the sparsity pattern of the quadratic objective (after symmetrization to :math:`Q + Q^T`) stay unchanged between solves. ``update_quadratic_objective`` does not support problems with quadratic constraints. Problems with range rows are not supported. When sequence solve is enabled, ``CUOPT_FOLDING`` and ``CUOPT_BARRIER_PRESOLVE_BOUND_FREE_VARIABLES`` are disabled.

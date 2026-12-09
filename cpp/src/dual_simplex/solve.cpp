@@ -662,6 +662,15 @@ lp_status_t solve_linear_program_with_barrier(
                               user_problem.rhs.end());
     }
     xf->presolve_info = presolve_info;
+    if (original_lp.Q.n > 0) {
+      for (i_t j : presolve_info.removed_variables) {
+        f_t q_jj = 0.0;
+        for (i_t p = original_lp.Q.row_start[j]; p < original_lp.Q.row_start[j + 1]; ++p) {
+          if (original_lp.Q.j[p] == j) { q_jj += original_lp.Q.x[p]; }
+        }
+        xf->removed_variable_q_diag.push_back(q_jj);
+      }
+    }
     xf->column_scales = column_scales;
     xf->row_scales    = row_scales;
     // convert_range_rows zeroes rhs[i] onto the slack bounds and folding aggregates rows, so
