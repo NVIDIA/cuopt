@@ -65,16 +65,13 @@ HWY_BEFORE_NAMESPACE();
 namespace cuopt::mathematical_optimization::io::detail {
 namespace HWY_NAMESPACE {
 
-static constexpr size_t KiB = 1024;
-static constexpr size_t MiB = 1024 * KiB;
-static constexpr size_t GiB = 1024 * MiB;
-
 // per-chunk row-count scratch tile for the column parsing workers
 // small enough to remain warm in L1
 static constexpr size_t COLUMN_ROW_COUNT_BLOCK_ROWS = 4096;
 static constexpr int MPS_ROWS_THREAD_CAP            = 16;
 static constexpr int MPS_COLUMNS_THREAD_CAP         = 32;
 static constexpr int MPS_BOUNDS_THREAD_CAP          = 32;
+static constexpr int MPS_RHS_THREAD_CAP             = 8;
 static constexpr int MPS_NAMES_THREAD_CAP           = 16;
 // parser-wide thread cap switch; very small files lose to scheduling overhead
 static constexpr size_t MPS_MEDIUM_FILE_THREAD_THRESHOLD_BYTES = 100ull * 1000ull * 1000ull;
@@ -2125,16 +2122,29 @@ static void parse_columns_section_parallel(parse_state_t<i_t, f_t>& state,
   state.cursor.skip_ws();
 }
 
+struct rhs_chunk_stats_t {
+  size_t min_row     = SIZE_MAX;
+  size_t max_row     = 0;
+  bool has_objective = false;
+  bool failed        = false;
+};
+
 template <typename i_t, typename f_t>
 static void apply_rhs(parse_state_t<i_t, f_t>& state,
                       cursor_t& cursor,
                       const char* row_start,
                       size_t row_idx,
-                      f_t value)
+                      f_t value,
+                      rhs_chunk_stats_t& stats)
 {
   // This is a regular non-obj row.
   if (row_idx != SIZE_MAX) {
-    state.problem.b_[row_idx] = value;
+    cuopt_assert(row_idx < state.problem.b_.size(), "RHS row index out of range");
+    // overlapping parallel chunks may race here until their replay restores file order
+    // shouldn't really affect codegen but prevents TSAN from screaming at us
+    std::atomic_ref<f_t>(state.problem.b_[row_idx]).store(value, std::memory_order_relaxed);
+    stats.min_row = std::min(stats.min_row, row_idx);
+    stats.max_row = std::max(stats.max_row, row_idx);
     return;
   }
   // This is the objective row.
@@ -2145,7 +2155,9 @@ static void apply_rhs(parse_state_t<i_t, f_t>& state,
   }
   std::string_view row_name(row_start, (size_t)(row_end - row_start));
   if (row_name == state.objective_name_sv) {
-    state.problem.objective_offset_ = -value;
+    // same here, technical rate otherwise despite a later resolution
+    std::atomic_ref<f_t>(state.problem.objective_offset_).store(-value, std::memory_order_relaxed);
+    stats.has_objective = true;
     return;
   }
   // Other objectives, ignored currently. cold path
@@ -2157,14 +2169,15 @@ static void apply_rhs(parse_state_t<i_t, f_t>& state,
 template <typename i_t, typename f_t>
 static void parse_rhs_line_no_rhs_field(parse_state_t<i_t, f_t>& state,
                                         cursor_t& cursor,
-                                        const char* line_start)
+                                        const char* line_start,
+                                        rhs_chunk_stats_t& stats)
 {
   cursor.ptr = line_start;
 
   const char* row_pair_start = cursor.ptr;
   size_t row_idx             = state.read_row_lookup(cursor);
   auto value                 = expect_number_fast_pm_one<f_t>(cursor);
-  apply_rhs(state, cursor, row_pair_start, row_idx, value);
+  apply_rhs(state, cursor, row_pair_start, row_idx, value, stats);
 
   accept_comment(cursor);
   // Optional second entry
@@ -2172,17 +2185,16 @@ static void parse_rhs_line_no_rhs_field(parse_state_t<i_t, f_t>& state,
     const char* row_pair_start2 = cursor.ptr;
     size_t row_idx2             = state.read_row_lookup(cursor);
     auto value2                 = expect_number_fast_pm_one<f_t>(cursor);
-    apply_rhs(state, cursor, row_pair_start2, row_idx2, value2);
+    apply_rhs(state, cursor, row_pair_start2, row_idx2, value2, stats);
   }
   expect_eol(cursor);
 }
 
 template <typename i_t, typename f_t>
-static void parse_rhs_section(parse_state_t<i_t, f_t>& state, cursor_t& cursor)
+static void parse_rhs_lines(parse_state_t<i_t, f_t>& state,
+                            cursor_t& cursor,
+                            rhs_chunk_stats_t& stats)
 {
-  scoped_timer_t timer("parse_rhs");
-  expect_section(cursor, "RHS");
-
   // if a row/val pair is broken up, fallback to the slow path in case it is a SIF-style format
   // where there is no RHS field
   while (cursor.ptr < cursor.end) {
@@ -2195,12 +2207,12 @@ static void parse_rhs_section(parse_state_t<i_t, f_t>& state, cursor_t& cursor)
     size_t row_idx             = state.read_row_lookup(cursor);
     if (cursor.eol() || cursor.ptr[0] == '$')  // unexpected eol, is this a SIF-style rhs line?
     {
-      parse_rhs_line_no_rhs_field(state, cursor, line_start);
+      parse_rhs_line_no_rhs_field(state, cursor, line_start, stats);
       continue;
     }
     f_t value;
     if (UNLIKELY(!try_number_fast_pm_one(cursor, value))) {
-      parse_rhs_line_no_rhs_field(state, cursor, line_start);
+      parse_rhs_line_no_rhs_field(state, cursor, line_start, stats);
       continue;
     }
 
@@ -2211,20 +2223,85 @@ static void parse_rhs_section(parse_state_t<i_t, f_t>& state, cursor_t& cursor)
       size_t row_idx2             = state.read_row_lookup(cursor);
       if (cursor.eol() || cursor.ptr[0] == '$')  // unexpected eol, is this a SIF-style rhs line?
       {
-        parse_rhs_line_no_rhs_field(state, cursor, line_start);
+        parse_rhs_line_no_rhs_field(state, cursor, line_start, stats);
         continue;
       }
       auto value2 = expect_number_fast_pm_one<f_t>(cursor);
-      apply_rhs(state, cursor, row_pair_start, row_idx, value);
-      apply_rhs(state, cursor, row_pair_start2, row_idx2, value2);
+      apply_rhs(state, cursor, row_pair_start, row_idx, value, stats);
+      apply_rhs(state, cursor, row_pair_start2, row_idx2, value2, stats);
     } else {
-      apply_rhs(state, cursor, row_pair_start, row_idx, value);
+      apply_rhs(state, cursor, row_pair_start, row_idx, value, stats);
     }
     expect_eol(cursor);
   }
 
   // slow fallback. necessary in case we're facing a SIF-style file where the rhs filed is actually
   // a row name
+}
+
+template <typename i_t, typename f_t>
+static void parse_rhs_chunk(parse_state_t<i_t, f_t>& state,
+                            const row_chunk_boundary_t& chunk,
+                            size_t chunk_index,
+                            rhs_chunk_stats_t& stats)
+{
+  cuopt_assert(chunk.start <= chunk.end, "inverted RHS chunk");
+  cursor_t cursor(chunk.start, (size_t)(chunk.end - chunk.start), state.cursor.source);
+  if (chunk_index > 0) { accept_comment_line(cursor); }
+  cursor.skip_ws();
+  if (cursor.eol()) { expect_eol(cursor); }
+  parse_rhs_lines(state, cursor, stats);
+}
+
+// Chunks that share rows or the objective with a lower chunk are replayed serially in file order,
+// so the last entry wins as in the serial parse.
+template <typename i_t, typename f_t>
+static bool parse_rhs_section_parallel(parse_state_t<i_t, f_t>& state, cursor_t& cursor)
+{
+  const int num_threads = phase_thread_count(MPS_RHS_THREAD_CAP);
+  if ((size_t)(cursor.end - cursor.ptr) < g_parser_parameters.rhs_parallel_min_bytes ||
+      num_threads < 2) {
+    return false;
+  }
+  static_assert(std::atomic_ref<f_t>::is_always_lock_free);
+
+  const auto chunks = compute_row_chunk_boundaries(cursor.ptr, cursor.end, num_threads);
+  std::vector<rhs_chunk_stats_t> stats(chunks.size());
+#pragma omp parallel for schedule(static) num_threads(num_threads)
+  for (size_t t = 0; t < chunks.size(); ++t) {
+    try {
+      parse_rhs_chunk(state, chunks[t], t, stats[t]);
+    } catch (const std::exception&) {
+      stats[t].failed = true;
+    }
+  }
+
+  // replay in file order if errors or duplicates were encountered
+  for (size_t t = 0; t < chunks.size(); ++t) {
+    bool replay = stats[t].failed;
+    // duplicates?
+    for (size_t x = 0; x < t && !replay; ++x) {
+      replay = (stats[x].min_row <= stats[t].max_row && stats[t].min_row <= stats[x].max_row) ||
+               (stats[x].has_objective && stats[t].has_objective);
+    }
+    if (replay) {
+      stats[t] = {};
+      parse_rhs_chunk(state, chunks[t], t, stats[t]);
+    }
+  }
+  cursor.ptr = cursor.end;
+  return true;
+}
+
+template <typename i_t, typename f_t>
+static void parse_rhs_section(parse_state_t<i_t, f_t>& state, cursor_t& cursor)
+{
+  scoped_timer_t timer("parse_rhs");
+  expect_section(cursor, "RHS");
+  if (parse_rhs_section_parallel(state, cursor)) { return; }
+
+  rhs_chunk_stats_t stats;
+  parse_rhs_lines(state, cursor, stats);
 }
 
 // does the job on 99% of instances, in the vast majority of cases bound names are sequential with
@@ -2376,7 +2453,9 @@ struct bounds_parallel_stats_t {
   char error_msg[192]     = {};
 };
 
-// Kept out of the omp region: clang does not apply the target attribute to outlined bodies.
+// mr agent says that on clang calling an always_inline function with target attributes on (i.e.
+// Highway adding +sve2) causes an internal compiler crash. so this was extracted into a separate
+// function out of the OMP outlined region
 template <typename i_t, typename f_t>
 static void parse_bounds_chunk(parse_state_t<i_t, f_t>& state,
                                const bounds_chunk_boundary_t& chunk,
