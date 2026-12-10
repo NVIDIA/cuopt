@@ -253,6 +253,7 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(mip::problem_t<i_t, f_t>& op_problem,
                       is_legacy_batch_mode,
                       climber_strategies_,
                       settings_.hyper_params},
+    has_restarted_(climber_strategies_.size(), 0),
     average_termination_strategy_{
       handle_ptr_,
       op_problem,
@@ -2251,7 +2252,7 @@ static void compute_primal_dual_deltas(pdhg_solver_t<i_t, f_t>& pdhg, cuda::stre
 }
 
 template <typename i_t, typename f_t>
-void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarted)
+void pdlp_solver_t<i_t, f_t>::compute_fixed_error()
 {
   raft::common::nvtx::range fun_scope("compute_fixed_error");
 
@@ -2406,11 +2407,11 @@ void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarte
                  "fixed_point_error_ must not be NaN after compute_fixed_error");
     cuopt_assert(restart_strategy_.fixed_point_error_[i] >= f_t(0.0),
                  "fixed_point_error_ must be >= 0 after compute_fixed_error");
-    if (has_restarted[i]) {
+    if (has_restarted_[i]) {
       restart_strategy_.initial_fixed_point_error_[i] = restart_strategy_.fixed_point_error_[i];
       cuopt_assert(!std::isnan(restart_strategy_.initial_fixed_point_error_[i]),
                    "initial_fixed_point_error_ must not be NaN after assignment");
-      has_restarted[i] = false;
+      has_restarted_[i] = false;
     }
   }
 }
@@ -2759,9 +2760,7 @@ void pdlp_solver_t<i_t, f_t>::scale_iterates_for_solver(bool include_average)
 }
 
 template <typename i_t, typename f_t>
-void pdlp_solver_t<i_t, f_t>::pdlp_try_restart(bool is_major_iteration,
-                                               bool artificial_restart,
-                                               std::vector<int>& has_restarted)
+void pdlp_solver_t<i_t, f_t>::pdlp_try_restart(bool is_major_iteration, bool artificial_restart)
 {
   if (settings_.hyper_params.restart_strategy ==
         static_cast<int>(pdlp::pdlp_restart_strategy_t<i_t, f_t>::restart_strategy_t::NO_RESTART) ||
@@ -2780,7 +2779,7 @@ void pdlp_solver_t<i_t, f_t>::pdlp_try_restart(bool is_major_iteration,
                                     current_termination_strategy_.get_convergence_information(),
                                     average_termination_strategy_.get_convergence_information(),
                                     best_primal_weight_,
-                                    has_restarted);
+                                    has_restarted_);
 }
 
 template <typename i_t, typename f_t>
@@ -3087,7 +3086,8 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       (total_pdlp_iterations_ <= settings_.hyper_params.min_iteration_restart);
     bool error_occured                      = (step_size_strategy_.get_valid_step_size() == -1);
     bool artificial_restart_check_main_loop = false;
-    std::vector<int> has_restarted(climber_strategies_.size(), 0);
+    // Reset per-iteration restart flags; climber count can shrink during solving, so re-size too.
+    has_restarted_.assign(climber_strategies_.size(), 0);
     bool is_conditional_major =
       (settings_.hyper_params.use_conditional_major)
         ? (total_pdlp_iterations_ % conditional_major<i_t>(total_pdlp_iterations_)) == 0
@@ -3095,8 +3095,17 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     if (settings_.hyper_params.artificial_restart_in_main_loop)
       artificial_restart_check_main_loop =
         restart_strategy_.should_do_artificial_restart(total_pdlp_iterations_);
+
+    // Major iteration : 
+    // - Perform a major step : compute normal step and additionaly return 
+    // - - dual_slack 
+    // - - pre-reflection iterate
+    // - - pre-Halpern iterate
+    // - Check for termination
+    // - Check for restart (and perform a major step if we restarted)
     if (is_major_iteration || artificial_restart_check_main_loop || error_occured ||
         is_conditional_major) {
+      take_step(total_pdlp_iterations_, /*major*/true);
       if (verbose) {
         std::cout << "-------------------------------" << std::endl;
         std::cout << internal_solver_iterations_ << std::endl;
@@ -3157,7 +3166,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
         scale_iterates_for_solver(!settings_.hyper_params.never_restart_to_average);
       }
 
-      pdlp_try_restart(is_major_iteration, artificial_restart_check_main_loop, has_restarted);
+      pdlp_try_restart(is_major_iteration, artificial_restart_check_main_loop);
 
       if (!settings_.hyper_params.rescale_for_restart) {
         scale_iterates_for_solver(
@@ -3165,7 +3174,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       }
 
       const bool checkpoint_restarted = std::any_of(
-        has_restarted.begin(), has_restarted.end(), [](int restarted) { return restarted == 1; });
+        has_restarted_.begin(), has_restarted_.end(), [](int restarted) { return restarted == 1; });
       pdhg_solver_.update_reduced_matrix(
         reduced_matrix_kkt,
         checkpoint_restarted,
@@ -3174,22 +3183,22 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       // In batch mode, after having checked for termination and restart
       // We transpose back to row for the PDHG iterations
       if (batch_mode_) { restore_batch_layout_for_pdhg(); }
+      
+      // perform a major step if we had a restart this iteration
+      if (checkpoint_restarted)
+        take_step(total_pdlp_iterations_, /*major*/true);
     }
 
-    const bool takes_major_step =
-      (total_pdlp_iterations_ + 1) % settings_.hyper_params.major_iteration == 0;
-    const bool restarted_this_iteration = std::any_of(
-      has_restarted.begin(), has_restarted.end(), [](int restarted) { return restarted == 1; });
-    PDLP_DEBUG_LOG("Is Major", takes_major_step);
-    take_step(total_pdlp_iterations_, takes_major_step || restarted_this_iteration);
+    // Take a normal step the rest of the time
+    take_step(total_pdlp_iterations_, /*major*/false);
 
     if (settings_.hyper_params.use_reflected_primal_dual) {
       if (settings_.hyper_params.use_fixed_point_error &&
           (takes_major_step || restarted_this_iteration)) {
         // TODO later batch mode: remove this once if you have per climber restart
         if (restarted_this_iteration)
-          cuopt_assert(std::all_of(has_restarted.begin(),
-                                   has_restarted.end(),
+          cuopt_assert(std::all_of(has_restarted_.begin(),
+                                   has_restarted_.end(),
                                    [](int restarted) { return restarted == 1; }),
                        "If any, all should be true");
         if (batch_mode_) {
@@ -3207,7 +3216,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
                                             dummy);
           transpose_problem_fields(/*to_row=*/false);
         }
-        compute_fixed_error(has_restarted);  // May set has_restarted to false
+        compute_fixed_error();  // May clear entries of has_restarted_
         if (batch_mode_) {
           rmm::device_uvector<f_t> dummy(0, stream_view_);
           transpose_primal_dual_to_row(pdhg_solver_.get_reflected_primal(),
@@ -3308,10 +3317,6 @@ void pdlp_solver_t<i_t, f_t>::take_step([[maybe_unused]] i_t total_pdlp_iteratio
     take_constant_step(is_major_iteration);
   }
 
-  // print("primal", pdhg_solver_.get_primal_solution());
-  // print("dual", pdhg_solver_.get_dual_solution());
-  // print("potential next primal", pdhg_solver_.get_potential_next_primal_solution());
-  // print("potential next dual", pdhg_solver_.get_potential_next_dual_solution());
 }
 
 template <typename i_t, typename f_t>
