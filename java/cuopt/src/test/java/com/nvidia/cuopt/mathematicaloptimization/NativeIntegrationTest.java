@@ -366,6 +366,7 @@ final class NativeIntegrationTest {
   @Test
   void bulkBuildersSolveFromArrays() {
     NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
     try (SolverSettings settings = new SolverSettings();
         Solution solution = bulkLp().solve(settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false))) {
       assertEquals(TerminationStatus.OPTIMAL, solution.getTerminationStatus());
@@ -377,6 +378,7 @@ final class NativeIntegrationTest {
   @Test
   void bulkBuildersMatchObjectApi() {
     NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
     Problem problem = new Problem("same");
     Variable x = problem.addVariable(0, 3, 0, VariableType.CONTINUOUS, "x");
     Variable y = problem.addVariable(0, Double.POSITIVE_INFINITY, 0, VariableType.CONTINUOUS, "y");
@@ -394,6 +396,7 @@ final class NativeIntegrationTest {
   @Test
   void lpSolutionExposesDualsAndReducedCosts() {
     NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
     try (SolverSettings settings = new SolverSettings();
         Solution solution =
             bulkLp().solve(settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false))) {
@@ -409,6 +412,7 @@ final class NativeIntegrationTest {
   @Test
   void mipSolutionRejectsDualsAndReducedCosts() {
     NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
     Problem mip = new Problem("mip");
     Variable[] v =
         mip.addVariables(
@@ -431,6 +435,7 @@ final class NativeIntegrationTest {
   @Test
   void valuesAreClearedWhenAModelChangesAfterASecondSolve() {
     NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
     Problem problem = new Problem("resolve");
     Variable x = problem.addVariable(0, 3, 0, VariableType.CONTINUOUS, "x");
     problem.addConstraint(LinearExpression.of(x).le(2), "c");
@@ -444,6 +449,28 @@ final class NativeIntegrationTest {
       problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "y");
       assertTrue(Double.isNaN(x.getValue()));
       assertEquals(TerminationStatus.NO_TERMINATION, problem.getStatus());
+    }
+  }
+
+  @Test
+  void anInfeasibleProblemHasNoPrimalSolution() {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    for (SolverMethod method : new SolverMethod[] {SolverMethod.DUAL_SIMPLEX, SolverMethod.PDLP}) {
+      Problem problem = new Problem("infeasible");
+      Variable[] x = problem.addVariables(1, null, new double[] {10}, null, null, null);
+      problem.addConstraint(LinearExpression.of(x[0]).ge(1), "lo");
+      problem.addConstraint(LinearExpression.of(x[0]).le(0), "hi");
+      problem.setObjective(LinearExpression.of(x[0]), ObjectiveSense.MINIMIZE);
+      try (SolverSettings settings = new SolverSettings();
+          Solution solution =
+              problem.solve(
+                  settings
+                      .setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false)
+                      .setSetting(CuOptConstants.CUOPT_METHOD, method.nativeValue()))) {
+        assertEquals(TerminationStatus.INFEASIBLE, solution.getTerminationStatus());
+        assertEquals(0, solution.getPrimalSolution().length, method.toString());
+      }
     }
   }
 }

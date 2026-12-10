@@ -5,6 +5,7 @@
 package com.nvidia.cuopt.mathematicaloptimization;
 
 import java.lang.ref.Cleaner;
+import java.lang.ref.Reference;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -48,21 +49,39 @@ public final class Solution implements AutoCloseable {
     return mip;
   }
 
-  /** Primal values in variable-index order; empty if no solution is available. */
+  /**
+   * Primal values in variable-index order. Empty when the problem was found infeasible, since
+   * there is then no solution to report.
+   */
   public double[] getPrimalSolution() {
-    return NativeCuOpt.getPrimalSolution(handle(), numVariables);
+    try {
+      if (getTerminationStatus() == TerminationStatus.INFEASIBLE) {
+        return new double[0];
+      }
+      return NativeCuOpt.getPrimalSolution(handle(), numVariables);
+    } finally {
+      Reference.reachabilityFence(this);
+    }
   }
 
   /** Dual values per constraint row (LP only). */
   public double[] getDualSolution() {
     requireLP("getDualSolution");
-    return NativeCuOpt.getDualSolution(handle(), NativeCuOpt.getDualSolutionSize(handle()));
+    try {
+      return NativeCuOpt.getDualSolution(handle(), NativeCuOpt.getDualSolutionSize(handle()));
+    } finally {
+      Reference.reachabilityFence(this);
+    }
   }
 
   /** Reduced costs per variable (LP only). */
   public double[] getReducedCost() {
     requireLP("getReducedCost");
-    return NativeCuOpt.getReducedCosts(handle(), numVariables);
+    try {
+      return NativeCuOpt.getReducedCosts(handle(), numVariables);
+    } finally {
+      Reference.reachabilityFence(this);
+    }
   }
 
   /**
