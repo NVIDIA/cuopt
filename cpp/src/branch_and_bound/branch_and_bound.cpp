@@ -1444,236 +1444,6 @@ std::pair<node_status_t, branch_direction_t> branch_and_bound_t<i_t, f_t>::updat
 }
 
 template <typename i_t, typename f_t>
-bool branch_and_bound_t<i_t, f_t>::apply_symmetry_reductions(
-  mip_node_t<i_t, f_t>* node_ptr,
-  branch_and_bound_worker_t<i_t, f_t>* worker,
-  branch_and_bound_stats_t<i_t, f_t>& stats)
-{
-  i_t start_stack_index = worker->domain_propagation.size();
-
-  // Perform orbital fixing
-  auto* orbital_fixing = worker->orbital_fixing.get();
-  if (orbital_fixing != nullptr && !orbital_fixing->disabled()) {
-    i_t prev_fix  = node_ptr->orbital_fix_zero.size() + node_ptr->orbital_fix_one.size();
-    i_t conflicts = orbital_fixing->orbital_fixing(symmetry_,
-                                                   settings_,
-                                                   node_ptr,
-                                                   worker->leaf_problem,
-                                                   original_lp_.lower,
-                                                   original_lp_.upper,
-                                                   worker->domain_propagation);
-    i_t new_fix   = node_ptr->orbital_fix_zero.size() + node_ptr->orbital_fix_one.size();
-    if (new_fix > prev_fix) {
-      ++stats.orbital_fixing_nodes;
-      stats.orbital_fixings_applied += (new_fix - prev_fix);
-    }
-    if (conflicts > 0) { ++stats.orbital_conflict_nodes; }
-  } else if (orbital_fixing != nullptr) {
-    orbital_fixing->propagate_cumulative_fixings(node_ptr);
-  }
-
-  if (settings_.symmetry == 2 && worker->lexical_reduction != nullptr) {
-    i_t lexical_reductions_info = worker->lexical_reduction->lexical_reduce(
-      symmetry_, node_ptr, worker->leaf_problem, worker->domain_propagation);
-    if (lexical_reductions_info > 0) {
-      stats.lexical_reduction_nodes++;
-      stats.lexical_reduction_fixings_applied += lexical_reductions_info;
-    }
-    if (lexical_reductions_info == -1) {
-      stats.lexical_reduction_pruned_nodes++;
-      return false;
-    }
-  }
-
-  return worker->domain_propagation.propagate_from_stack(
-    worker->Arow, worker->var_types, settings_, worker->leaf_problem, start_stack_index);
-}
-
-template <typename i_t, typename f_t>
-dual_status_t branch_and_bound_t<i_t, f_t>::solve_node_lp(
-  mip_node_t<i_t, f_t>* node_ptr,
-  const simplex_solver_settings_t<i_t, f_t>& settings,
-  branch_and_bound_worker_t<i_t, f_t>* worker,
-  branch_and_bound_stats_t<i_t, f_t>& stats,
-  logger_t& log,
-  int64_t iter_limit)
-{
-  raft::common::nvtx::range scope("BB::solve_node");
-#ifdef DEBUG_BRANCHING
-  i_t num_integer_variables = 0;
-  for (i_t j = 0; j < original_lp_.num_cols; j++) {
-    if (var_types_[j] == variable_type_t::INTEGER) { num_integer_variables++; }
-  }
-  if (node_ptr->depth > num_integer_variables) {
-    std::vector<i_t> branched_variables(original_lp_.num_cols, 0);
-    std::vector<f_t> branched_lower(original_lp_.num_cols, std::numeric_limits<f_t>::quiet_NaN());
-    std::vector<f_t> branched_upper(original_lp_.num_cols, std::numeric_limits<f_t>::quiet_NaN());
-    mip_node_t<i_t, f_t>* parent = node_ptr->parent;
-    while (parent != nullptr) {
-      if (original_lp_.lower[parent->branch_var] != 0.0 ||
-          original_lp_.upper[parent->branch_var] != 1.0) {
-        break;
-      }
-      if (branched_variables[parent->branch_var] == 1) {
-        printf(
-          "Variable %d already branched. Previous lower %e upper %e. Current lower %e upper %e.\n",
-          parent->branch_var,
-          branched_lower[parent->branch_var],
-          branched_upper[parent->branch_var],
-          parent->branch_var_lower,
-          parent->branch_var_upper);
-      }
-      branched_variables[parent->branch_var] = 1;
-      branched_lower[parent->branch_var]     = parent->branch_var_lower;
-      branched_upper[parent->branch_var]     = parent->branch_var_upper;
-      parent                                 = parent->parent;
-    }
-    if (parent == nullptr) {
-      printf("Depth %d > num_integer_variables %d\n", node_ptr->depth, num_integer_variables);
-    }
-  }
-#endif
-
-  simplex_solver_settings_t lp_settings = settings;
-  if (lp_settings.concurrent_halt == nullptr) {
-    lp_settings.concurrent_halt = &node_concurrent_halt_;
-  }
-  lp_settings.set_log(false);
-  lp_settings.cut_off = compute_node_cutoff(
-    worker->leaf_problem, settings_, upper_bound_.load(std::memory_order::relaxed));
-  lp_settings.inside_mip = 2;
-  lp_settings.time_limit = settings_.time_limit - toc(exploration_stats_.start_time);
-  if (lp_settings.time_limit <= 0.0) { return dual_status_t::TIME_LIMIT; }
-  lp_settings.scale_columns   = false;
-  lp_settings.iteration_limit = std::min<int64_t>(iter_limit, std::numeric_limits<i_t>::max());
-
-#ifdef LOG_NODE_SIMPLEX
-  lp_settings.set_log(true);
-  std::stringstream ss;
-  ss << "simplex-" << std::this_thread::get_id() << ".log";
-  std::string logname;
-  ss >> logname;
-  lp_settings.log.set_log_file(logname, "a");
-  lp_settings.log.log_to_console = false;
-  lp_settings.log.printf(
-    "%scurrent node: id = %d, depth = %d, branch var = %d, branch dir = %s, fractional val = "
-    "%f, variable lower bound = %f, variable upper bound = %f, branch vstatus = %d\n\n",
-    settings_.log.log_prefix.c_str(),
-    node_ptr->node_id,
-    node_ptr->depth,
-    node_ptr->branch_var,
-    node_ptr->branch_dir == branch_direction_t::DOWN ? "DOWN" : "UP",
-    node_ptr->fractional_val,
-    node_ptr->branch_var_lower,
-    node_ptr->branch_var_upper,
-    node_ptr->vstatus[node_ptr->branch_var]);
-#endif
-
-  bool feasible           = worker->update_variable_bounds(node_ptr, lp_settings);
-  dual_status_t lp_status = dual_status_t::DUAL_UNBOUNDED;
-  worker->leaf_edge_norms = worker->root_edge_norm;
-  if (worker->recompute_basis && worker->orbital_fixing &&
-      worker->search_strategy == search_strategy_t::BEST_FIRST) {
-    worker->orbital_fixing->reset(symmetry_, node_ptr);
-  }
-
-  if (feasible) {
-    feasible = apply_symmetry_reductions(node_ptr, worker, stats);
-
-    if (feasible) {
-      lp_settings.time_limit = settings_.time_limit - toc(exploration_stats_.start_time);
-      if (lp_settings.time_limit <= 0.0) { return dual_status_t::TIME_LIMIT; }
-
-      if (worker->search_strategy == search_strategy_t::BEST_FIRST) {
-        if (!worker->domain_propagation.propagate_objective(worker->Arow,
-                                                            worker->var_types,
-                                                            settings_,
-                                                            worker->leaf_problem,
-                                                            lp_settings.cut_off)) {
-          return dual_status_t::CUTOFF;
-        }
-      }
-
-      i_t node_iter          = 0;
-      f_t lp_start_time      = tic();
-      f_t node_work_estimate = 0.0;
-
-      lp_status = dual_phase2_with_advanced_basis(2,
-                                                  0,
-                                                  worker->recompute_basis,
-                                                  lp_start_time,
-                                                  worker->leaf_problem,
-                                                  lp_settings,
-                                                  worker->leaf_vstatus,
-                                                  worker->basis_factors,
-                                                  worker->basic_list,
-                                                  worker->nonbasic_list,
-                                                  worker->leaf_solution,
-                                                  node_iter,
-                                                  worker->leaf_edge_norms,
-                                                  node_work_estimate);
-
-      if (lp_status == dual_status_t::NUMERICAL) {
-        log.debug_format("Numerical issue node {}. Resolving from scratch.\n", node_ptr->node_id);
-        lp_status_t second_status =
-          solve_linear_program_with_advanced_basis(worker->leaf_problem,
-                                                   lp_start_time,
-                                                   lp_settings,
-                                                   worker->leaf_solution,
-                                                   worker->basis_factors,
-                                                   worker->basic_list,
-                                                   worker->nonbasic_list,
-                                                   worker->leaf_vstatus,
-                                                   worker->leaf_edge_norms,
-                                                   node_work_estimate);
-
-        lp_status = convert_lp_status_to_dual_status(second_status);
-      }
-
-      stats.total_lp_solve_time += toc(lp_start_time);
-      stats.total_simplex_iters += node_iter;
-
-      if (lp_status == dual_status_t::OPTIMAL) {
-        if (settings_.dual_degenerate_pivots == 2 ||
-            (settings_.dual_degenerate_pivots == 1 &&
-             worker->search_strategy != search_strategy_t::BEST_FIRST)) {
-          std::vector<i_t> fractional;
-          i_t num_fractional =
-            fractional_variables(settings_, worker->leaf_solution.x, worker->var_types, fractional);
-          f_t integer_pivot_work = 0.0;  // Diagnostic only; do not charge node LP work.
-          i_t num_integer_increased =
-            pivot_out_integer_variables(worker->leaf_problem,
-                                        lp_settings,
-                                        worker->new_slacks,
-                                        worker->var_types,
-                                        lp_start_time,
-                                        root_relax_work_estimate_,
-                                        std::numeric_limits<f_t>::infinity(),
-                                        worker->basic_list,
-                                        worker->nonbasic_list,
-                                        worker->leaf_vstatus,
-                                        worker->leaf_solution,
-                                        worker->basis_factors,
-                                        num_fractional,
-                                        fractional,
-                                        integer_pivot_work);
-          if (num_integer_increased > 0) {
-            exploration_stats_.integer_pivots.fetch_add(num_integer_increased,
-                                                        std::memory_order::relaxed);
-          }
-        }
-      }
-    }
-  }
-
-#ifdef LOG_NODE_SIMPLEX
-  lp_settings.log.printf("\nLP status: %d\n\n", lp_status);
-#endif
-
-  return lp_status;
-}
-
-template <typename i_t, typename f_t>
 void branch_and_bound_t<i_t, f_t>::plunge_with(bfs_worker_t<i_t, f_t>* worker,
                                                mip_node_t<i_t, f_t>* start_node)
 {
@@ -1690,7 +1460,7 @@ void branch_and_bound_t<i_t, f_t>::plunge_with(bfs_worker_t<i_t, f_t>* worker,
     worker->domain_propagation.clear();
   }
 
-  bool is_start_feasible = worker->rebuild_bounds_from_stack(original_lp_, settings_);
+  bool is_start_feasible = worker->rebuild_bounds_from_stack(settings_);
   if (!is_start_feasible) {
     start_node->lower_bound = inf;
     search_tree_.graphviz_node(settings_.log, start_node, "infeasible", inf);
@@ -1808,8 +1578,13 @@ void branch_and_bound_t<i_t, f_t>::plunge_with(bfs_worker_t<i_t, f_t>* worker,
 
     simplex_solver_settings_t lp_settings = settings_;
     lp_settings.concurrent_halt           = &node_concurrent_halt_;
-    dual_status_t lp_status =
-      solve_node_lp(node_ptr, lp_settings, worker, exploration_stats_, settings_.log);
+    dual_status_t lp_status               = worker->solve_node_lp(lp_settings,
+                                                    node_ptr,
+                                                    exploration_stats_,
+                                                    settings_.log,
+                                                    std::numeric_limits<i_t>::max(),
+                                                    exploration_stats_.start_time,
+                                                    get_upper_bound());
     ++exploration_stats_.nodes_since_last_log;
     ++exploration_stats_.nodes_explored;
     --exploration_stats_.nodes_unexplored;
@@ -2093,7 +1868,7 @@ void branch_and_bound_t<i_t, f_t>::dive_with(diving_worker_t<i_t, f_t>* worker,
   const i_t backtrack_limit   = settings.mip_hyper_params.diving_backtrack_limit;
   worker->recompute_basis     = true;
 
-  bool is_start_feasible = worker->rebuild_bounds_from_stack(original_lp_, settings);
+  bool is_start_feasible = worker->rebuild_bounds_from_stack(settings);
   if (!is_start_feasible) {
     if (worker->search_strategy != search_strategy_t::RINS &&
         worker->search_strategy != search_strategy_t::RENS &&
@@ -2154,7 +1929,13 @@ void branch_and_bound_t<i_t, f_t>::dive_with(diving_worker_t<i_t, f_t>* worker,
       node_ptr->packed_vstatus, worker->leaf_problem.num_cols, worker->leaf_vstatus);
     assert(worker->leaf_vstatus.size() == worker->leaf_problem.num_cols);
 
-    dual_status_t lp_status = solve_node_lp(node_ptr, settings, worker, dive_stats, log, max_iter);
+    dual_status_t lp_status = worker->solve_node_lp(settings,
+                                                    node_ptr,
+                                                    dive_stats,
+                                                    log,
+                                                    max_iter,
+                                                    exploration_stats_.start_time,
+                                                    get_upper_bound());
     ++dive_stats.nodes_explored;
 
     if (lp_status == dual_status_t::TIME_LIMIT) {
@@ -3109,7 +2890,13 @@ void branch_and_bound_t<i_t, f_t>::recursive_submip(
       break;
     }
 
-    dual_status_t lp_status = solve_node_lp(&node, submip_settings, worker, stats, log, max_iter);
+    dual_status_t lp_status = worker->solve_node_lp(submip_settings,
+                                                    &node,
+                                                    stats,
+                                                    log,
+                                                    max_iter,
+                                                    exploration_stats_.start_time,
+                                                    get_upper_bound());
     if (lp_status != dual_status_t::OPTIMAL) {
       DEBUG_SUBMIP("{}Round {}: simplex returned {}",
                    submip_settings.log.log_prefix,
@@ -3266,9 +3053,11 @@ void branch_and_bound_t<i_t, f_t>::launch_root_heuristics(
                                               root_vstatus_,
                                               lp_solution.x,
                                               strategy,
+                                              this,
                                               root_heuristics.seed_rng_);
     worker->domain_propagation.implied_bounds = &probing_implied_bound_;
     worker->domain_propagation.clique_table   = clique_table_.get();
+    worker->work_estimate                     = root_relax_work_estimate_;
 
     if (use_rins) {
       mutex_upper_.lock();
@@ -3307,9 +3096,11 @@ void branch_and_bound_t<i_t, f_t>::launch_root_heuristics(
                                                 root_objective_,
                                                 root_vstatus_,
                                                 lp_solution.x,
+                                                this,
                                                 root_heuristics.seed_rng_);
     worker->domain_propagation.implied_bounds = &probing_implied_bound_;
     worker->domain_propagation.clique_table   = clique_table_.get();
+    worker->work_estimate                     = root_relax_work_estimate_;
     mutex_upper_.lock();
     worker->current_incumbent = incumbent_.x;
     mutex_upper_.unlock();
@@ -3374,9 +3165,10 @@ void branch_and_bound_t<i_t, f_t>::launch_root_heuristics(
       search_strategy_t strategy        = diving_heuristics[j];
 
       diving_worker_t<i_t, f_t>* worker = current_heuristic->create_diving_worker(
-        cut_pass, lp, settings_, root_node, strategy, root_heuristics.seed_rng_);
+        cut_pass, lp, settings_, root_node, strategy, this, root_heuristics.seed_rng_);
       worker->domain_propagation.implied_bounds = &probing_implied_bound_;
       worker->domain_propagation.clique_table   = clique_table_.get();
+      worker->work_estimate                     = root_relax_work_estimate_;
 
       if (strategy == search_strategy_t::GUIDED_DIVING) {
         mutex_upper_.lock();
@@ -4693,6 +4485,8 @@ mip_status_t branch_and_bound_t<i_t, f_t>::solve(mip_solution_t<i_t, f_t>& solut
                             root_relax_soln_.x,
                             edge_norms_,
                             new_slacks_,
+                            root_relax_work_estimate_,
+                            this,
                             seed_generator_);
       submip_worker_pool_.init(num_submip_workers,
                                original_lp_,
@@ -4706,6 +4500,8 @@ mip_status_t branch_and_bound_t<i_t, f_t>::solve(mip_solution_t<i_t, f_t>& solut
                                root_relax_soln_.x,
                                edge_norms_,
                                new_slacks_,
+                               root_relax_work_estimate_,
+                               this,
                                seed_generator_);
 
       diving_worker_pool_.init(num_diving_workers,
@@ -4720,6 +4516,8 @@ mip_status_t branch_and_bound_t<i_t, f_t>::solve(mip_solution_t<i_t, f_t>& solut
                                root_relax_soln_.x,
                                edge_norms_,
                                new_slacks_,
+                               root_relax_work_estimate_,
+                               this,
                                seed_generator_);
 
       active_submip_solvers_mutex_.lock();
@@ -4926,6 +4724,7 @@ void branch_and_bound_t<i_t, f_t>::run_deterministic_coordinator(const csr_matri
                                                                 root_relax_soln_.x,
                                                                 edge_norms_,
                                                                 new_slacks_,
+                                                                this,
                                                                 seed_generator_);
 
   if (num_diving_workers > 0) {
@@ -4945,6 +4744,7 @@ void branch_and_bound_t<i_t, f_t>::run_deterministic_coordinator(const csr_matri
                                                                        root_relax_soln_.x,
                                                                        edge_norms_,
                                                                        new_slacks_,
+                                                                       this,
                                                                        seed_generator_);
     }
   }
@@ -5311,7 +5111,7 @@ node_status_t branch_and_bound_t<i_t, f_t>::solve_node_deterministic(
     feasible = worker.update_variable_bounds(node_ptr, settings_);
   } else {
     worker.domain_propagation.rebuild_variable_bounds(node_ptr->get_path_to_root());
-    feasible = worker.rebuild_bounds_from_stack(original_lp_, settings_);
+    feasible = worker.rebuild_bounds_from_stack(settings_);
   }
 
   const bool is_cutoff =

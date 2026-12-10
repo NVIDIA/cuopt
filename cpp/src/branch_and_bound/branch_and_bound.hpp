@@ -173,6 +173,9 @@ class branch_and_bound_t {
                               const std::vector<i_t>& reduced_to_original);
 
   f_t get_upper_bound() const { return upper_bound_.load(std::memory_order::relaxed); }
+  std::atomic<int>* get_node_halt_flag() { return &node_concurrent_halt_; }
+  omp_atomic_t<i_t>& get_integer_pivots() { return exploration_stats_.integer_pivots; }
+
   bool has_solver_space_incumbent() const { return incumbent_.has_incumbent; }
 
   // Repair a low-quality solution from the heuristics.
@@ -410,22 +413,6 @@ class branch_and_bound_t {
                               simplex::basis_update_mpf_t<i_t, f_t>& basis_factor,
                               i_t cut_pass,
                               root_heuristics_t<i_t, f_t>& root_heuristics);
-
-  // Solve the LP relaxation of a leaf node
-  simplex::dual_status_t solve_node_lp(mip_node_t<i_t, f_t>* node_ptr,
-                                       const simplex::simplex_solver_settings_t<i_t, f_t>& settings,
-                                       branch_and_bound_worker_t<i_t, f_t>* worker,
-                                       branch_and_bound_stats_t<i_t, f_t>& stats,
-                                       simplex::logger_t& log,
-                                       int64_t iter_limit = std::numeric_limits<i_t>::max());
-
-  // Apply symmetry-based bound reductions (orbital fixing and, when
-  // settings_.symmetry == 2, lexical reduction) to the current node.
-  // Tightens worker->leaf_problem bounds and updates stats. Returns false
-  // if lexical reduction proves the node infeasible.
-  bool apply_symmetry_reductions(mip_node_t<i_t, f_t>* node_ptr,
-                                 branch_and_bound_worker_t<i_t, f_t>* worker,
-                                 branch_and_bound_stats_t<i_t, f_t>& stats);
 
   // Selects the variable to branch on.
   branch_variable_t<i_t> variable_selection(mip_node_t<i_t, f_t>* node_ptr,
