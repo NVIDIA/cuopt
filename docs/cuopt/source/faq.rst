@@ -482,7 +482,7 @@ Behaviours that fail quietly: a confident, feasible-looking result, or a status 
 
 .. dropdown:: Why does my solve return ``NoTermination`` with an objective value of ``nan``?
 
-    The model has no constraints. A problem expressed only with variable bounds is not solved: the status comes back as ``NoTermination`` and ``ObjValue`` is ``nan``, rather than an objective value.
+    A common cause is a model with no constraints. A problem expressed only with variable bounds is not solved: the status comes back as ``NoTermination`` and ``ObjValue`` is ``nan``, rather than an objective value.
 
     Express at least one constraint explicitly with ``addConstraint``. A bound such as ``ub=100`` on a variable is not a constraint for this purpose.
 
