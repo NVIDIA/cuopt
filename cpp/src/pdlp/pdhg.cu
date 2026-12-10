@@ -1502,26 +1502,26 @@ void pdhg_solver_t<i_t, f_t>::refine_primal_projection_bulk(
                "New bounds lower and index sizes must match");
   cuopt_assert(new_bounds_upper_.size() == new_bounds_idx_.size(),
                "New bounds upper and index sizes must match");
-  cub::DeviceFor::Bulk(new_bounds_idx_.size(),
-                       refine_primal_projection_bulk_op<i_t, f_t>{
-                         make_span(new_bounds_climber_id_),
-                         make_span(new_bounds_idx_),
-                         make_span(new_bounds_lower_),
-                         make_span(new_bounds_upper_),
-                         make_span(current_saddle_point_state_.get_primal_solution()),
-                         make_span(new_bounds_primal_),
-                         make_span(initial_primal),
-                         make_span(problem_ptr->objective_coefficients),
-                         make_span(current_saddle_point_state_.get_current_AtY()),
-                         make_span(primal_step_size),
-                         make_span(bound_rescaling),
-                         d_halpern_weight_.data(),
-                         static_cast<f_t>(hyper_params_.reflection_coefficient),
-                         make_span(reflected_primal_),
-                         (int)climber_strategies_.size(),
-                         problem_ptr->objective_coefficients.size() >
-                           static_cast<size_t>(primal_size_h_)},
-                       stream_view_.get());
+  cub::DeviceFor::Bulk(
+    new_bounds_idx_.size(),
+    refine_primal_projection_bulk_op<i_t, f_t>{
+      make_span(new_bounds_climber_id_),
+      make_span(new_bounds_idx_),
+      make_span(new_bounds_lower_),
+      make_span(new_bounds_upper_),
+      make_span(current_saddle_point_state_.get_primal_solution()),
+      make_span(new_bounds_primal_),
+      make_span(initial_primal),
+      make_span(problem_ptr->objective_coefficients),
+      make_span(current_saddle_point_state_.get_current_AtY()),
+      make_span(primal_step_size),
+      make_span(bound_rescaling),
+      d_halpern_weight_.data(),
+      static_cast<f_t>(hyper_params_.reflection_coefficient),
+      make_span(reflected_primal_),
+      (int)climber_strategies_.size(),
+      problem_ptr->objective_coefficients.size() > static_cast<size_t>(primal_size_h_)},
+    stream_view_.get());
 }
 
 template <typename i_t, typename f_t>
