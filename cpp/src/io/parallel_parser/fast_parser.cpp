@@ -41,6 +41,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -68,12 +69,13 @@ namespace HWY_NAMESPACE {
 
 // per-chunk row-count scratch tile for the column parsing workers
 // small enough to remain warm in L1
-static constexpr size_t COLUMN_ROW_COUNT_BLOCK_ROWS = 4096;
-static constexpr int MPS_ROWS_THREAD_CAP            = 16;
-static constexpr int MPS_COLUMNS_THREAD_CAP         = 32;
-static constexpr int MPS_BOUNDS_THREAD_CAP          = 32;
-static constexpr int MPS_RHS_THREAD_CAP             = 8;
-static constexpr int MPS_NAMES_THREAD_CAP           = 16;
+static constexpr size_t COLUMN_ROW_COUNT_BLOCK_ROWS        = 4096;
+static constexpr int MPS_PARALLEL_ROW_OFFSET_SCAN_MIN_ROWS = 100000;
+static constexpr int MPS_ROWS_THREAD_CAP                   = 16;
+static constexpr int MPS_COLUMNS_THREAD_CAP                = 32;
+static constexpr int MPS_BOUNDS_THREAD_CAP                 = 32;
+static constexpr int MPS_RHS_THREAD_CAP                    = 8;
+static constexpr int MPS_NAMES_THREAD_CAP                  = 16;
 // parser-wide thread cap switch; very small files lose to scheduling overhead
 static constexpr size_t MPS_MEDIUM_FILE_THREAD_THRESHOLD_BYTES = 100ull * 1000ull * 1000ull;
 // thread caps for small and large files
@@ -1788,8 +1790,9 @@ static std::vector<i_t> build_csr_row_offsets(parse_state_t<i_t, f_t>& state,
       const size_t block_limit =
         std::min(COLUMN_ROW_COUNT_BLOCK_ROWS, (size_t)shape.n_rows - row_base);
       for (const auto& chunk : chunks) {
+        if (chunk.row_count_block_dir.empty()) { continue; }
         cuopt_assert(chunk.row_count_block_dir.size() == n_row_blocks,
-                     "row-count directory sized per row block");
+                     "row-count directory size mismatch");
         const int32_t block_pos = chunk.row_count_block_dir[block_id];
         if (block_pos < 0) { continue; }
         const row_count_block_t& block = chunk.row_count_blocks[(size_t)block_pos];
@@ -1806,11 +1809,17 @@ static std::vector<i_t> build_csr_row_offsets(parse_state_t<i_t, f_t>& state,
     state.problem.A_offsets_.resize((size_t)shape.n_rows + 1);
     state.problem.A_offsets_[0] = 0;
     i_t running_offset          = 0;
+    // clang 23's inscan lowering overruns its scan buffer for trip counts below 2
+    if (shape.n_rows >= MPS_PARALLEL_ROW_OFFSET_SCAN_MIN_ROWS) {
 #pragma omp parallel for reduction(inscan, + : running_offset) num_threads(num_threads)
-    for (i_t r = 0; r < shape.n_rows; r++) {
-      running_offset += global_row_counts[(size_t)r];
+      for (i_t r = 0; r < shape.n_rows; r++) {
+        running_offset += global_row_counts[(size_t)r];
 #pragma omp scan inclusive(running_offset)
-      state.problem.A_offsets_[(size_t)r + 1] = running_offset;
+        state.problem.A_offsets_[(size_t)r + 1] = running_offset;
+      }
+    } else {
+      std::inclusive_scan(
+        global_row_counts.begin(), global_row_counts.end(), state.problem.A_offsets_.begin() + 1);
     }
   }
   return global_row_counts;
@@ -1834,8 +1843,9 @@ static void convert_counts_to_write_positions(std::vector<chunk_result_t>& chunk
     std::fill_n(global_row_counts.begin() + row_base, block_limit, i_t{0});
     // ascending chunk order keeps each row's columns sorted
     for (auto& chunk : chunks) {
+      if (chunk.row_count_block_dir.empty()) { continue; }
       cuopt_assert(chunk.row_count_block_dir.size() == n_row_blocks,
-                   "row-count directory sized per row block");
+                   "row-count directory size mismatch");
       const int32_t block_pos = chunk.row_count_block_dir[block_id];
       if (block_pos < 0) { continue; }
       const row_count_block_t& block = chunk.row_count_blocks[(size_t)block_pos];
