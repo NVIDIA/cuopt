@@ -240,6 +240,10 @@ class pdlp_solver_t {
 
  private:
   void compute_fixed_error();
+  // Finalize the fixed-point error from the just-taken major step: handles the batch-mode
+  // COL/ROW transposes required by compute_fixed_error and then calls it (which may clear
+  // entries of has_restarted_).
+  void finalize_fixed_point_error();
 
   pdlp_warm_start_data_t<i_t, f_t> get_filled_warmed_start_data();
 

@@ -3192,46 +3192,6 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     // Take a normal step the rest of the time
     take_step(total_pdlp_iterations_, /*major*/false);
 
-    if (settings_.hyper_params.use_reflected_primal_dual) {
-      if (settings_.hyper_params.use_fixed_point_error &&
-          (takes_major_step || restarted_this_iteration)) {
-        // TODO later batch mode: remove this once if you have per climber restart
-        if (restarted_this_iteration)
-          cuopt_assert(std::all_of(has_restarted_.begin(),
-                                   has_restarted_.end(),
-                                   [](int restarted) { return restarted == 1; }),
-                       "If any, all should be true");
-        if (batch_mode_) {
-          rmm::device_uvector<f_t> dummy(0, stream_view_);
-          transpose_primal_dual_back_to_col(
-            pdhg_solver_.get_reflected_primal(),
-            pdhg_solver_.get_reflected_dual(),
-            pdhg_solver_.get_saddle_point_state().get_current_AtY());
-          transpose_primal_dual_back_to_col(
-            pdhg_solver_.get_primal_solution(), pdhg_solver_.get_dual_solution(), dummy);
-          // compute_primal_dual_deltas subtracts potential_next_* from reflected_*, so it has to
-          // be in the same layout as the rest of the operands here.
-          transpose_primal_dual_back_to_col(pdhg_solver_.get_potential_next_primal_solution(),
-                                            pdhg_solver_.get_potential_next_dual_solution(),
-                                            dummy);
-          transpose_problem_fields(/*to_row=*/false);
-        }
-        compute_fixed_error();  // May clear entries of has_restarted_
-        if (batch_mode_) {
-          rmm::device_uvector<f_t> dummy(0, stream_view_);
-          transpose_primal_dual_to_row(pdhg_solver_.get_reflected_primal(),
-                                       pdhg_solver_.get_reflected_dual(),
-                                       pdhg_solver_.get_saddle_point_state().get_current_AtY());
-          transpose_primal_dual_to_row(
-            pdhg_solver_.get_primal_solution(), pdhg_solver_.get_dual_solution(), dummy);
-          transpose_primal_dual_to_row(pdhg_solver_.get_potential_next_primal_solution(),
-                                       pdhg_solver_.get_potential_next_dual_solution(),
-                                       dummy);
-          transpose_problem_fields(/*to_row=*/true);
-        }
-      }
-    }
-
     ++total_pdlp_iterations_;
     ++internal_solver_iterations_;
     if (settings_.hyper_params.never_restart_to_average) {
@@ -3317,6 +3277,59 @@ void pdlp_solver_t<i_t, f_t>::take_step([[maybe_unused]] i_t total_pdlp_iteratio
     take_constant_step(is_major_iteration);
   }
 
+  // Major steps are the only ones that produce the artifacts (potential_next_*, reflected_*,
+  // current_AtY) consumed by compute_fixed_error. Non-major steps leave those stale.
+  if (is_major_iteration && settings_.hyper_params.use_reflected_primal_dual &&
+      settings_.hyper_params.use_fixed_point_error) {
+    finalize_fixed_point_error();
+  }
+}
+
+template <typename i_t, typename f_t>
+void pdlp_solver_t<i_t, f_t>::finalize_fixed_point_error()
+{
+  cuopt_assert(settings_.hyper_params.use_reflected_primal_dual,
+               "finalize_fixed_point_error requires use_reflected_primal_dual");
+  cuopt_assert(settings_.hyper_params.use_fixed_point_error,
+               "finalize_fixed_point_error requires use_fixed_point_error");
+
+  // TODO later batch mode: remove this once if you have per climber restart
+  const bool any_restarted = std::any_of(
+    has_restarted_.begin(), has_restarted_.end(), [](int restarted) { return restarted == 1; });
+  if (any_restarted) {
+    cuopt_assert(std::all_of(has_restarted_.begin(),
+                             has_restarted_.end(),
+                             [](int restarted) { return restarted == 1; }),
+                 "If any, all should be true");
+  }
+
+  if (batch_mode_) {
+    rmm::device_uvector<f_t> dummy(0, stream_view_);
+    transpose_primal_dual_back_to_col(pdhg_solver_.get_reflected_primal(),
+                                      pdhg_solver_.get_reflected_dual(),
+                                      pdhg_solver_.get_saddle_point_state().get_current_AtY());
+    transpose_primal_dual_back_to_col(
+      pdhg_solver_.get_primal_solution(), pdhg_solver_.get_dual_solution(), dummy);
+    // compute_primal_dual_deltas subtracts potential_next_* from reflected_*, so it has to
+    // be in the same layout as the rest of the operands here.
+    transpose_primal_dual_back_to_col(pdhg_solver_.get_potential_next_primal_solution(),
+                                      pdhg_solver_.get_potential_next_dual_solution(),
+                                      dummy);
+    transpose_problem_fields(/*to_row=*/false);
+  }
+  compute_fixed_error();  // May clear entries of has_restarted_
+  if (batch_mode_) {
+    rmm::device_uvector<f_t> dummy(0, stream_view_);
+    transpose_primal_dual_to_row(pdhg_solver_.get_reflected_primal(),
+                                 pdhg_solver_.get_reflected_dual(),
+                                 pdhg_solver_.get_saddle_point_state().get_current_AtY());
+    transpose_primal_dual_to_row(
+      pdhg_solver_.get_primal_solution(), pdhg_solver_.get_dual_solution(), dummy);
+    transpose_primal_dual_to_row(pdhg_solver_.get_potential_next_primal_solution(),
+                                 pdhg_solver_.get_potential_next_dual_solution(),
+                                 dummy);
+    transpose_problem_fields(/*to_row=*/true);
+  }
 }
 
 template <typename i_t, typename f_t>
