@@ -1,0 +1,15 @@
+# Reference image for the cuopt skill evals. It is not built by CI: the sandbox template is
+# prebuilt from this recipe by the CI maintainers.
+#
+# cuOpt nightly wheels come from the nightly index and are unpinned, so the latest nightly is
+# installed. Use cuopt-cu13 for a CUDA 13 driver or cuopt-cu12 for CUDA 12; the bare `cuopt`
+# name does not exist.
+FROM python:3.12-slim
+
+# GPU access: only takes effect when the runtime exposes a GPU to the container.
+ENV NVIDIA_VISIBLE_DEVICES=0 \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+
+RUN pip install --no-cache-dir --pre \
+    --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ \
+    cuopt-cu13
