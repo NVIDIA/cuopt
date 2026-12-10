@@ -1,0 +1,15 @@
+schema_version: 1
+
+harbor:
+  task_source: evals_json
+  n_attempts: 1
+  pass_threshold: 0.50
+  n_concurrent: 1
+  max_agents: 1
+  sandbox:
+    templates:
+      claude-code: harbor-eval-claude-code-gpu-16g
+      codex: harbor-eval-codex-gpu-16g
+
+grading:
+  mode: default
