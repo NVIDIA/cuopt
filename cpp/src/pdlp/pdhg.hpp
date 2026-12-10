@@ -121,8 +121,7 @@ class pdhg_solver_t {
   void dual_reflected_projection_transform(rmm::device_uvector<f_t>& dual_step_size,
                                            rmm::device_uvector<f_t>& initial_dual);
 
-  // Batch-mode (cub::DeviceFor::Bulk) counterparts of the _transform helpers above. Extracted
-  // from compute_next_primal_dual_solution_reflected so the main loop stays readable. Each
+  // Batch-mode (cub::DeviceFor::Bulk) counterparts of the _transform helpers above. Each
   // launches a single kernel over the full climbers x (primal|dual) space.
   void primal_reflected_major_projection_bulk(rmm::device_uvector<f_t>& primal_step_size,
                                               const rmm::device_uvector<f_t>& bound_rescaling,
@@ -136,7 +135,8 @@ class pdhg_solver_t {
                                       rmm::device_uvector<f_t>& initial_dual);
 
   // Re-projects the new_bounds entries after the main projection, using the pre-Halpern iterate
-  // stashed by save_new_bounds_primal. No-op when new_bounds_idx_ is empty.
+  // stashed by save_new_bounds_primal. Requires new_bounds_idx_ to be non-empty; the caller
+  // must check.
   void refine_primal_projection_major_bulk(rmm::device_uvector<f_t>& primal_step_size,
                                            const rmm::device_uvector<f_t>& bound_rescaling,
                                            rmm::device_uvector<f_t>& initial_primal);
