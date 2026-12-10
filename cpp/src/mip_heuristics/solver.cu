@@ -188,7 +188,7 @@ solution_t<i_t, f_t> mip_solver_t<i_t, f_t>::run_solver()
     pdlp_solver_settings_t<i_t, f_t> settings{};
     settings.time_limit              = timer_.remaining_time();
     auto lp_timer                    = timer_t(settings.time_limit);
-    settings.method                  = method_t::DualSimplex;
+    settings.method                  = method_t::Concurrent;
     settings.dual_simplex_scale_rows = false;  // rows already scaled by the MIP scaling
     settings.large_nnz_threshold     = context.settings.large_nnz_threshold;
     settings.presolver               = presolver_t::None;
