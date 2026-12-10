@@ -14,13 +14,13 @@ Recommended for publication based on the completed evaluation evidence in this r
 - Evaluator version: `1.6.15`
 - Agents: Codex (`openai/openai/gpt-6.1-sol`)
 - Tasks: 8 evaluation tasks (8 positive)
-- Dataset digest: `sha256:0299b969fac9887e133157c6eb9993589d9a0999759194d79df475a15eca3a4c` (skill-evaluator-dataset-snapshot/1)
+- Dataset digest: `sha256:2019aec6fe8a00b994c5e1d4bea54998fc22d2812c13fa043faf3908eea65cd2` (skill-evaluator-dataset-snapshot/1)
 - Attempts per task: 1
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
-- Tier 3 run ID: `20261210_213139_333_e179382d4e2a`
-- Source digest: `sha256:d7c0ecec97204b3997f4ef731855ceef82b9c9cefc3d65d0c95ae622ebf4ae7a` (skill-evaluator-source-tree/2)
+- Tier 3 run ID: `20261210_225334_333_d7378110750a`
+- Source digest: `sha256:a8169ddd718c707fc8e016b8df0ac70e9ba97870b1beb7bcf4c0ca85e91d1533` (skill-evaluator-source-tree/2)
 - To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
 Each task attempt ran in its own isolated sandbox pod.
@@ -53,12 +53,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 76.1% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 100.0% → 81.3% (-18.7 points) |
-| Correctness | 75.0% → 87.5% (+12.5 points) |
-| Discoverability | 91.3% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 57.8% → 62.5% (+4.7 points) |
-| Efficiency | 58.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 79.4% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 93.8% → 87.5% (-6.3 points) |
+| Correctness | 77.5% → 87.5% (+10.0 points) |
+| Discoverability | 90.6% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 54.7% → 67.2% (+12.5 points) |
+| Efficiency | 64.2% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -71,7 +71,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 84.0% → 84.4% (+0.4 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 83.9% → 85.1% (+1.2 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -79,16 +79,16 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| codex | All cases | 1,821,835 | 1,522,844 | +298,991 | +19.63% | skill 8/8; base 8/8 |
-| codex | cuopt-eval-001-addconstraint-requires-comparison | 32,009 | 17,313 | +14,696 | +84.88% | skill 1/1; base 1/1 |
-| codex | cuopt-eval-002-linearexpression-constant-required | 31,840 | 21,728 | +10,112 | +46.54% | skill 1/1; base 1/1 |
-| codex | cuopt-eval-003-solver-log-on-stdout | 52,942 | 55,259 | -2,317 | -4.19% | skill 1/1; base 1/1 |
-| codex | cuopt-eval-004-settings-looked-up-not-recalled | 138,580 | 38,472 | +100,108 | +260.21% | skill 1/1; base 1/1 |
-| codex | cuopt-eval-005-install-and-gpu-support-routing | 96,746 | 50,797 | +45,949 | +90.46% | skill 1/1; base 1/1 |
-| codex | cuopt-eval-006-surprising-result-to-faq | 59,385 | 30,742 | +28,643 | +93.17% | skill 1/1; base 1/1 |
-| codex | cuopt-eval-007-install-and-solve-lp-transportation | 737,116 | 724,376 | +12,740 | +1.76% | skill 1/1; base 1/1 |
-| codex | cuopt-eval-008-install-and-solve-milp-knapsack | 673,217 | 584,157 | +89,060 | +15.25% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 1,821,835 | 1,522,844 | +298,991 | +19.63% | skill 8/8; base 8/8 |
+| codex | All cases | 2,104,150 | 1,977,331 | +126,819 | +6.41% | skill 8/8; base 8/8 |
+| codex | cuopt-eval-001-addconstraint-requires-comparison | 31,800 | 17,600 | +14,200 | +80.68% | skill 1/1; base 1/1 |
+| codex | cuopt-eval-002-linearexpression-constant-required | 32,023 | 21,692 | +10,331 | +47.63% | skill 1/1; base 1/1 |
+| codex | cuopt-eval-003-solver-log-on-stdout | 49,087 | 55,258 | -6,171 | -11.17% | skill 1/1; base 1/1 |
+| codex | cuopt-eval-004-settings-looked-up-not-recalled | 369,140 | 30,794 | +338,346 | +1098.74% | skill 1/1; base 1/1 |
+| codex | cuopt-eval-005-install-and-gpu-support-routing | 149,751 | 50,173 | +99,578 | +198.47% | skill 1/1; base 1/1 |
+| codex | cuopt-eval-006-surprising-result-to-faq | 49,091 | 30,502 | +18,589 | +60.94% | skill 1/1; base 1/1 |
+| codex | cuopt-eval-007-install-and-solve-lp-transportation | 916,276 | 1,065,512 | -149,236 | -14.01% | skill 1/1; base 1/1 |
+| codex | cuopt-eval-008-install-and-solve-milp-knapsack | 506,982 | 705,800 | -198,818 | -28.17% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 2,104,150 | 1,977,331 | +126,819 | +6.41% | skill 8/8; base 8/8 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 

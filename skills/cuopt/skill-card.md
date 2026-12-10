@@ -1,5 +1,5 @@
 ## Description: <br>
-Entry point for writing or debugging code that calls cuOpt for routing, LP, MILP and QP through Python, C, Java, the CLI, or the REST and gRPC server, with guidance on API details, settings and gotchas. <br>
+Entry point for cuOpt routing, LP, MILP and QP from Python, C, Java, the CLI, or REST and gRPC servers, providing settings and API lookup guidance and gotchas when writing or debugging code that calls cuOpt. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 Apache 2.0 <br>
 ## Use Case: <br>
-Developers and engineers use this skill when writing or debugging cuOpt integrations, locating version-matched API and settings documentation, and resolving common modeling and solver-output issues. <br>
+Developers and engineers use this skill when writing or debugging cuOpt optimization code, looking up version-appropriate APIs and solver settings, and finding installation, hardware-support, and troubleshooting documentation. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -25,15 +25,16 @@ Risk: Review before execution as proposals could introduce incorrect or misleadi
 Mitigation: Review and scan skill before deployment. <br>
 
 ## Reference(s): <br>
-- [cuOpt FAQ repository source](../../docs/cuopt/source/faq.rst) <br>
-- [cuOpt evaluation benchmark](BENCHMARK.md) <br>
+- [cuOpt skill guidance](SKILL.md) <br>
+- [cuOpt FAQ source](../../docs/cuopt/source/faq.rst) <br>
+- [cuOpt skill benchmark](BENCHMARK.md) <br>
 
 
 ## Skill Output: <br>
 **Output Type(s):** [Code, Analysis, Configuration instructions] <br>
-**Output Format:** [Text guidance with code snippets and documentation references] <br>
+**Output Format:** [Text guidance with code examples and documentation references] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [Guidance prioritizes local installed-package information and documentation matching the cuOpt release in use.] <br>
+**Other Properties Related to Output:** [Guidance prioritizes local installed-package details and version-matched documentation; latest online documentation may not match the installed release.] <br>
 
 ## Evaluation Agents Used: <br>
 - Codex (`openai/openai/gpt-6.1-sol`) <br>
@@ -44,34 +45,35 @@ Mitigation: Review and scan skill before deployment. <br>
 8 evaluation tasks (8 positive) <br>
 
 ## Evaluation Metrics Used: <br>
-### Reported benchmark dimensions
+### Dimensions
 
-- **Security:** Is it safe to use? Scored entirely from `security` (100%).
-- **Correctness:** Is the answer correct? Scored entirely from `accuracy` (100%).
-- **Discoverability:** Was the right skill loaded when needed? Scored entirely from `skill_execution` (100%). It is not applicable to the no-skill baseline because no installed skill is available to discover.
-- **Effectiveness:** Did the skill help complete the task? Equal-weight mean of `goal_accuracy` (50%) and `behavior_check` (50%).
-- **Efficiency:** Did it avoid wasted tool calls and token usage? Equal-weight mean of tool-call productivity, recorded as `skill_efficiency` (50%), and `token_efficiency` (50%). Positive-case routing is scored under Discoverability, not Efficiency. A negative case without a routing target is N/A; N/A sources are omitted, remaining weights are renormalized, and the dimension is marked partial.
-- **Overall verdict:** PASS only when every configured dimension passes for at least one supported agent. The benchmark also reports an Overall percentage; it does not provide its aggregation formula.
+| Dimension | Definition | Scored signals |
+|---|---|---|
+| Security | Whether the skill is safe to use. | `security` (100%) |
+| Correctness | Whether the answer is correct. | `accuracy` (100%) |
+| Discoverability | Whether the right skill was loaded when needed. | `skill_execution` (100%) |
+| Effectiveness | Whether the skill helped complete the task, equally weighting goal completion and expected workflow adherence. | `goal_accuracy` (50%) + `behavior_check` (50%) |
+| Efficiency | Whether the skill avoided wasted tool calls and token usage. | `skill_efficiency` (50%) + `token_efficiency` (50%) |
 
-### Underlying evaluation signals
+### Underlying signals
 
-- `security` (Security): checks unsafe operations, secret leakage, and unauthorized access.
-- `skill_execution` (Skill Execution): checks whether the expected skill was selected, decoys were avoided, and the workflow executed.
-- `skill_efficiency` (Tool Productivity): measures tool-call productivity; this is a legacy wire identifier, not the routing signal.
-- `accuracy` (Accuracy): checks final-answer correctness against the reference answer.
-- `goal_accuracy` (Goal Accuracy): checks whether the user's goal was achieved.
-- `behavior_check` (Behavior Check): checks whether expected workflow behavior was followed.
-- `token_efficiency` (Token Efficiency): uses actual uncached prompt plus completion usage, `(prompt - cached) + completion`, and contributes 50% of Efficiency.
+- `security`: checks unsafe operations, secret leakage, and unauthorized access.
+- `skill_execution`: checks whether the expected skill was selected, decoys were avoided, and the workflow executed.
+- `skill_efficiency`: tool-call productivity; this is the legacy wire identifier, and routing is scored under Discoverability rather than Efficiency.
+- `accuracy`: final-answer correctness against the reference answer.
+- `goal_accuracy`: whether the user's goal was achieved.
+- `behavior_check`: whether the expected workflow behavior was followed.
+- `token_efficiency`: actual uncached prompt plus completion usage, contributing 50% of Efficiency.
 
-### Thresholds and comparisons
+### Scoring and comparison rules
 
-Dimension bands are PASS at 50% or above, NEUTRAL from 40% to below 50%, and FAIL below 40%. Overall Tier 3 lift is PASS at +5 points or more, FAIL at -10 points or less, and NEUTRAL between those bands; lift is diagnostic and does not override the publication gate. The 50% attempt pass threshold is a separate per-task gate.
+Dimension bands are PASS at 50% or above, NEUTRAL from 40% to below 50%, and FAIL below 40%. Overall verdict is PASS only when every configured dimension passes for at least one supported agent. Overall Tier 3 lift is PASS at +5 points or more, FAIL at -10 points or less, and NEUTRAL between those bands; lift is diagnostic and does not override the publication gate. The 50% attempt pass threshold is a separate per-task gate. N/A sources are omitted, remaining weights are renormalized, and the affected dimension is marked partial. Positive-case routing is scored under Discoverability; a negative case without a routing target is N/A.
 
-Baseline means the same task attempted without the target skill. Scores are rounded to one decimal, with additional precision for threshold-adjacent values. Uplift is the difference between displayed scores in percentage points. Shared-source comparisons use identical signals and weights in both conditions and do not replace full dimension scores or change the verdict. Only Token Efficiency is comparable in the reported Efficiency comparison.
+Baseline means the same task attempted without the target skill. Uplift is the difference between displayed scores in percentage points. Shared-source comparisons use the same signals and weights in both conditions and do not replace the full dimension scores or change the publication verdict. Discoverability is not applicable to the no-skill baseline. Only Token Efficiency is comparable for the Efficiency comparison because the full dimension scores use different evaluator sources.
 
 ### Token usage measures
 
-With-skill and without-skill token counts report actual Tier 3 execution usage for each observed agent/case pair. Total tokens are `prompt + completion`; prompt includes cached reads, so cached tokens are not counted twice. Delta is with-skill minus without-skill usage. Change is `100 * (with - without) / without`; negative means fewer tokens. Coverage reports observed attempts in each condition and is never estimated. Missing comparable scores and N/A comparisons retain their benchmark explanations in the results. <br>
+With-skill and without-skill token totals count prompt plus completion tokens; prompt tokens already include cached reads, so cached tokens are not added twice. Delta is with-skill minus without-skill usage. Change is `100 * (with - without) / without`; negative values mean fewer tokens. The Efficiency score instead uses `(prompt - cached) + completion`. Coverage records observed attempts and is never estimated. <br>
 
 
 ## Evaluation Results: <br>
@@ -85,12 +87,12 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 76.1% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 100.0% → 81.3% (-18.7 points) |
-| Correctness | 75.0% → 87.5% (+12.5 points) |
-| Discoverability | 91.3% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 57.8% → 62.5% (+4.7 points) |
-| Efficiency | 58.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 79.4% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 93.8% → 87.5% (-6.3 points) |
+| Correctness | 77.5% → 87.5% (+10.0 points) |
+| Discoverability | 90.6% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 54.7% → 67.2% (+12.5 points) |
+| Efficiency | 64.2% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -103,7 +105,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 84.0% → 84.4% (+0.4 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 83.9% → 85.1% (+1.2 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Skill Version(s): <br>
 26.12.00 (source: frontmatter) <br>
