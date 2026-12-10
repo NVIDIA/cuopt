@@ -127,7 +127,7 @@ final class NativeIntegrationTest {
       try (SolverSettings settings = new SolverSettings().setSetting(CuOptConstants.CUOPT_ITERATION_LIMIT, 50);
           Solution solution = problem.solve(settings)) {
         assertFalse(solution.isMIP());
-        assertDoesNotThrow(solution::getPrimalSolution);
+        assertDoesNotThrow(() -> { solution.getPrimalSolution(); });
       }
     }
   }
@@ -406,6 +406,38 @@ final class NativeIntegrationTest {
       assertEquals(2, solution.getReducedCost().length);
       assertEquals(1.0, Math.abs(solution.getReducedCost()[0]), 1.0e-4);
       assertEquals(0.0, solution.getReducedCost()[1], 1.0e-4);
+    }
+  }
+
+  @Test
+  void resultsCanBeReadForTheVariablesAndConstraintsGiven() {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    Problem problem = new Problem("select");
+    Variable x = problem.addVariable(0, 3, 1, VariableType.CONTINUOUS, "x");
+    Variable y = problem.addVariable(0, Double.POSITIVE_INFINITY, 2, VariableType.CONTINUOUS, "y");
+    Constraint c = problem.addConstraint(LinearExpression.of(x).plus(y).le(4), "c");
+    problem.setObjective(LinearExpression.of(x).plus(y, 2), ObjectiveSense.MAXIMIZE);
+    try (SolverSettings settings = new SolverSettings();
+        Solution solution =
+            problem.solve(settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false))) {
+      // Asked for in reverse of creation order; values follow the order given.
+      assertArrayEquals(
+          new double[] {4.0, 0.0}, solution.getPrimalSolution(new Variable[] {y, x}), 1.0e-4);
+      assertArrayEquals(new double[] {4.0}, solution.getPrimalSolution(new Variable[] {y}), 1.0e-4);
+      double[] reduced = solution.getReducedCost(new Variable[] {y, x});
+      assertEquals(0.0, reduced[0], 1.0e-4);
+      assertEquals(1.0, Math.abs(reduced[1]), 1.0e-4);
+      assertEquals(2.0, Math.abs(solution.getDualSolution(new Constraint[] {c})[0]), 1.0e-4);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> solution.getPrimalSolution(new Variable[] {x, null}));
+      // An index outside this solution is rejected (a variable has no link to its problem, so a
+      // foreign variable whose index happens to be in range cannot be detected).
+      Variable[] others = new Problem("other").addVariables(6, null, null, null, null, null);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> solution.getPrimalSolution(new Variable[] {others[5]}));
     }
   }
 

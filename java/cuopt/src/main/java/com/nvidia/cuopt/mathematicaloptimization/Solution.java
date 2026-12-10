@@ -85,6 +85,68 @@ public final class Solution implements AutoCloseable {
   }
 
   /**
+   * Primal values of the given variables, in the order given. Empty when the problem was found
+   * infeasible. The variables must come from the problem that produced this solution.
+   *
+   * @throws IllegalArgumentException if an entry is null or its index is outside this solution
+   */
+  public double[] getPrimalSolution(Variable[] variables) {
+    return select(getPrimalSolution(), indices(variables, numVariables, "variable"));
+  }
+
+  /**
+   * Reduced costs of the given variables, in the order given (LP only). The variables must come
+   * from the problem that produced this solution.
+   *
+   * @throws IllegalArgumentException if an entry is null or its index is outside this solution
+   */
+  public double[] getReducedCost(Variable[] variables) {
+    int[] index = indices(variables, numVariables, "variable");
+    return select(getReducedCost(), index);
+  }
+
+  /**
+   * Dual values of the given constraints, in the order given (LP only). The constraints must come
+   * from the problem that produced this solution.
+   *
+   * @throws IllegalArgumentException if an entry is null or its index is outside this solution
+   */
+  public double[] getDualSolution(Constraint[] constraints) {
+    int[] index = indices(constraints, numConstraints, "constraint");
+    return select(getDualSolution(), index);
+  }
+
+  private static int[] indices(Object[] items, int limit, String kind) {
+    int[] result = new int[items.length];
+    for (int i = 0; i < items.length; i++) {
+      if (items[i] == null) {
+        throw new IllegalArgumentException(kind + " at position " + i + " is null");
+      }
+      int index =
+          items[i] instanceof Variable
+              ? ((Variable) items[i]).getIndex()
+              : ((Constraint) items[i]).getIndex();
+      if (index < 0 || index >= limit) {
+        throw new IllegalArgumentException(
+            kind + " at position " + i + " does not belong to this solution's problem");
+      }
+      result[i] = index;
+    }
+    return result;
+  }
+
+  private static double[] select(double[] all, int[] index) {
+    if (all.length == 0) {
+      return all;
+    }
+    double[] result = new double[index.length];
+    for (int i = 0; i < index.length; i++) {
+      result[i] = all[index[i]];
+    }
+    return result;
+  }
+
+  /**
    * Package-private: Problem copies this onto itself after a solve, and Problem.getSolveTime is
    * the public way to read it.
    */
