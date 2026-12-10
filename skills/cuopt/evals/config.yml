@@ -6,6 +6,7 @@ harbor:
   pass_threshold: 0.50
   n_concurrent: 1
   max_agents: 1
+  timeout_multiplier: 3
   sandbox:
     templates:
       claude-code: harbor-eval-claude-code-gpu-16g
