@@ -1017,58 +1017,6 @@ class iteration_data_t {
     return true;
   }
 
-  // Q has new values on the same pattern; update every copy derived from it.
-  void refresh_quadratic_objective()
-  {
-    if (Q.x.empty()) { return; }
-
-    // device_Q_csc_ may order a column's entries differently from Q (GPU scaling adopts CSR).
-    const auto device_col_start = cuopt::host_copy(device_Q_csc_.col_start, stream_view_);
-    const auto device_rows      = cuopt::host_copy(device_Q_csc_.i, stream_view_);
-    std::vector<f_t> device_values(device_rows.size());
-    std::vector<f_t> column(Q.m, 0.0);
-    Qdiag.assign(c.size(), 0.0);
-    for (i_t j = 0; j < Q.n; ++j) {
-      for (i_t p = Q.col_start[j]; p < Q.col_start[j + 1]; ++p) {
-        column[Q.i[p]] = Q.x[p];
-        if (Q.i[p] == j) { Qdiag[j] = Q.x[p]; }
-      }
-      for (i_t p = device_col_start[j]; p < device_col_start[j + 1]; ++p) {
-        device_values[p] = column[device_rows[p]];
-      }
-    }
-    raft::copy(d_Q_diag_.data(), Qdiag.data(), Qdiag.size(), stream_view_);
-    raft::copy(device_Q_csc_.x.data(), device_values.data(), device_values.size(), stream_view_);
-
-    if (use_augmented) { refresh_augmented_Q_values(); }
-    handle_ptr->sync_stream();
-  }
-
-  // Only the build pass of form_augmented writes Q's off-diagonal values. Each linear primal row
-  // holds the Q entries left of the diagonal, the diagonal, then the Q entries right of it.
-  void refresh_augmented_Q_values()
-  {
-    thrust::for_each_n(rmm::exec_policy(stream_view_),
-                       thrust::make_counting_iterator<i_t>(0),
-                       A.n,
-                       [aug_x         = cuopt::make_span(device_augmented.x),
-                        aug_row_start = cuopt::make_span(device_augmented.row_start),
-                        Qv            = device_Q_csc_.view()] __device__(i_t row) {
-                         i_t q           = aug_row_start[row];
-                         i_t p           = Qv.col_start[row];
-                         const i_t p_end = Qv.col_start[row + 1];
-                         for (; p < p_end && Qv.i[p] < row; ++p) {
-                           aug_x[q++] = -Qv.x[p];
-                         }
-                         if (p < p_end && Qv.i[p] == row) { ++p; }
-                         ++q;
-                         for (; p < p_end; ++p) {
-                           aug_x[q++] = -Qv.x[p];
-                         }
-                       });
-    RAFT_CHECK_CUDA(stream_view_.get());
-  }
-
   bool has_cones() const { return cones_.has_value(); }
 
   cone_data_t<i_t, f_t>& cones()
@@ -5171,7 +5119,50 @@ void apply_barrier_rhs(iteration_data_t<int, double>& data, double const* barrie
 
 void apply_barrier_quadratic_objective(iteration_data_t<int, double>& data)
 {
-  data.refresh_quadratic_objective();
+  if (data.Q.x.empty()) { return; }
+
+  // device_Q_csc_ may order a column's entries differently from Q (GPU scaling adopts CSR).
+  const auto device_col_start = cuopt::host_copy(data.device_Q_csc_.col_start, data.stream_view_);
+  const auto device_rows      = cuopt::host_copy(data.device_Q_csc_.i, data.stream_view_);
+  std::vector<double> device_values(device_rows.size());
+  std::vector<double> column(data.Q.m, 0.0);
+  data.Qdiag.assign(data.c.size(), 0.0);
+  for (int j = 0; j < data.Q.n; ++j) {
+    for (int p = data.Q.col_start[j]; p < data.Q.col_start[j + 1]; ++p) {
+      column[data.Q.i[p]] = data.Q.x[p];
+      if (data.Q.i[p] == j) { data.Qdiag[j] = data.Q.x[p]; }
+    }
+    for (int p = device_col_start[j]; p < device_col_start[j + 1]; ++p) {
+      device_values[p] = column[device_rows[p]];
+    }
+  }
+  raft::copy(data.d_Q_diag_.data(), data.Qdiag.data(), data.Qdiag.size(), data.stream_view_);
+  raft::copy(
+    data.device_Q_csc_.x.data(), device_values.data(), device_values.size(), data.stream_view_);
+
+  // Only the build pass of form_augmented writes Q's off-diagonal values.
+  if (data.use_augmented) {
+    thrust::for_each_n(rmm::exec_policy(data.stream_view_),
+                       thrust::make_counting_iterator<int>(0),
+                       data.A.n,
+                       [aug_x         = cuopt::make_span(data.device_augmented.x),
+                        aug_row_start = cuopt::make_span(data.device_augmented.row_start),
+                        Qv            = data.device_Q_csc_.view()] __device__(int row) {
+                         int q           = aug_row_start[row];
+                         int p           = Qv.col_start[row];
+                         const int p_end = Qv.col_start[row + 1];
+                         for (; p < p_end && Qv.i[p] < row; ++p) {
+                           aug_x[q++] = -Qv.x[p];
+                         }
+                         if (p < p_end && Qv.i[p] == row) { ++p; }
+                         ++q;
+                         for (; p < p_end; ++p) {
+                           aug_x[q++] = -Qv.x[p];
+                         }
+                       });
+    RAFT_CHECK_CUDA(data.stream_view_.get());
+  }
+  data.handle_ptr->sync_stream();
 }
 
 #ifdef DUAL_SIMPLEX_INSTANTIATE_DOUBLE
