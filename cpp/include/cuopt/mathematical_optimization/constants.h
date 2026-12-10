@@ -143,8 +143,8 @@
 #define CUOPT_MIP_HYPER_DIVING_NODE_LIMIT             "mip_hyper_diving_node_limit"
 #define CUOPT_MIP_HYPER_DIVING_ITERATION_LIMIT_FACTOR "mip_hyper_diving_iteration_limit_factor"
 #define CUOPT_MIP_HYPER_DIVING_BACKTRACK_LIMIT        "mip_hyper_diving_backtrack_limit"
-/* @brief Show per-strategy diving symbol in logs instead of a generic 'D' */
-#define CUOPT_MIP_HYPER_DIVING_SHOW_TYPE "mip_hyper_diving_show_type"
+/* @brief Show per-strategy diving/sub-MIP/FJ symbol in logs instead of a generic 'D'/'S'/'H' */
+#define CUOPT_MIP_HYPER_HEURISTIC_SHOW_TYPE "mip_hyper_heuristic_show_type"
 
 /* @brief Recursive sub-MIP (RINS) hyper-parameters */
 #define CUOPT_MIP_HYPER_SUBMIP_BASE_TARGET_FIXRATE    "mip_hyper_submip_base_target_fixrate"
@@ -167,12 +167,22 @@
 #define CUOPT_MIP_HYPER_BNB_MAX_STEAL_ATTEMPTS   "mip_hyper_bnb_max_steal_attempts"
 #define CUOPT_MIP_HYPER_BNB_ROOT_HEURISTICS      "mip_hyper_bnb_root_heuristics"
 
+/* @brief Bound propagation hyper-parameters */
+#define CUOPT_MIP_HYPER_BOUND_PROP_MIN_DOMAIN_REDUCTION "mip_hyper_bound_prop_min_domain_reduction"
+#define CUOPT_MIP_HYPER_BOUND_PROP_MIN_ABS_STEP_FACTOR  "mip_hyper_bound_prop_min_abs_step_factor"
+#define CUOPT_MIP_HYPER_BOUND_PROP_MIN_REL_INTEGER_STEP "mip_hyper_bound_prop_min_rel_integer_step"
+#define CUOPT_MIP_HYPER_BOUND_PROP_MAX_TIGHTENINGS_PER_VAR \
+  "mip_hyper_bound_prop_max_tightenings_per_var"
+
 /* @brief Block bounded-variable-elimination step of cuOpt's internal MIP presolve */
 #define CUOPT_MIP_HYPER_BLOCK_BVE "mip_hyper_block_bve"
 
 /* @brief Indicator-strengthening step that runs before Papilo presolve on MIPs */
 #define CUOPT_MIP_HYPER_PRESOLVE_INDICATOR_STRENGTHENING \
   "mip_hyper_presolve_indicator_strengthening"
+
+/* @brief Report the root PDLP dual bound every 1000 iterations while the root LP is solving */
+#define CUOPT_MIP_HYPER_ROOT_PDLP_DUAL_BOUND "mip_hyper_root_pdlp_dual_bound"
 
 /* @brief QCQP (barrier) scaling hyper-parameters */
 #define CUOPT_QCQP_HYPER_RUIZ_EQUILIBRATION "qcqp_hyper_ruiz_equilibration"
@@ -293,8 +303,11 @@
 #define CUOPT_MIP_SCALING_ON           1
 #define CUOPT_MIP_SCALING_NO_OBJECTIVE 2
 
-#define CUOPT_BARRIER_ITERATIVE_REFINEMENT_OFF 0
-#define CUOPT_BARRIER_ITERATIVE_REFINEMENT_ON  1
+/* @brief Iterative refinement for barrier method */
+#define CUOPT_BARRIER_ITERATIVE_REFINEMENT_DEFAULT -1
+#define CUOPT_BARRIER_ITERATIVE_REFINEMENT_OFF     0
+#define CUOPT_BARRIER_ITERATIVE_REFINEMENT_ALWAYS  1
+#define CUOPT_BARRIER_ITERATIVE_REFINEMENT_DYNAMIC 2
 
 /* @brief Scalar problem attribute selectors
  * Passed as cuopt_int_t; the valid set depends on the accessor's value type. */
