@@ -236,15 +236,34 @@ final class ProblemModelingTest {
 
     Constraint[] c =
         problem.addConstraints(
-            new CSRMatrix(new double[] {1, 2, 3}, new int[] {0, 2, 1}, new int[] {0, 2, 3}),
+            new LinearExpression[] {
+              new LinearExpression().addTerm(v[0], 1).addTerm(v[2], 2),
+              new LinearExpression().addTerm(v[1], 3)
+            },
             new ConstraintSense[] {ConstraintSense.LE, ConstraintSense.GE},
             new double[] {4, 5},
             new String[] {"r0", "r1"});
     assertEquals(2, problem.getNumConstraints());
     assertEquals(1, c[1].getIndex());
     assertEquals("r1", c[1].getConstraintName());
+    assertEquals(ConstraintSense.GE, c[1].getSense());
+    assertEquals(5.0, c[1].getRHS());
     assertArrayEquals(new int[] {0, 2, 3}, problem.getConstraintMatrix().getRowOffsets());
     assertArrayEquals(new int[] {0, 2, 1}, problem.getConstraintMatrix().getColumnIndices());
+  }
+
+  @Test
+  void bulkConstraintsMoveExpressionConstantsToTheRightHandSide() {
+    Problem problem = new Problem("constants");
+    Variable x = problem.addVariable(0, 10, 0, VariableType.CONTINUOUS, "x");
+    Constraint[] c =
+        problem.addConstraints(
+            new LinearExpression[] {LinearExpression.of(x).constant(3)},
+            new ConstraintSense[] {ConstraintSense.LE},
+            new double[] {10},
+            null);
+    assertEquals(7.0, c[0].getRHS());
+    assertEquals("", c[0].getConstraintName());
   }
 
   @Test
@@ -255,19 +274,22 @@ final class ProblemModelingTest {
         () -> problem.addVariables(2, new double[] {0}, null, null, null, null));
     assertThrows(
         IllegalArgumentException.class, () -> problem.addVariables(-1, null, null, null, null, null));
-    problem.addVariables(1, null, null, null, null, null);
-    CSRMatrix matrix = new CSRMatrix(new double[] {1.0}, new int[] {0}, new int[] {0, 1});
+    Variable x = problem.addVariables(1, null, null, null, null, null)[0];
+    LinearExpression[] one = {LinearExpression.of(x)};
+    ConstraintSense[] senses = {ConstraintSense.LE};
     assertThrows(
         IllegalArgumentException.class,
-        () ->
-            problem.addConstraints(
-                matrix, new ConstraintSense[] {ConstraintSense.LE}, new double[] {1, 2}, null));
-    CSRMatrix badColumn = new CSRMatrix(new double[] {1.0}, new int[] {5}, new int[] {0, 1});
+        () -> problem.addConstraints(one, senses, new double[] {1, 2}, null));
     assertThrows(
         IllegalArgumentException.class,
-        () ->
-            problem.addConstraints(
-                badColumn, new ConstraintSense[] {ConstraintSense.LE}, new double[] {1}, null));
+        () -> problem.addConstraints(one, new ConstraintSense[0], new double[] {1}, null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> problem.addConstraints(one, senses, new double[] {1}, new String[] {"a", "b"}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> problem.addConstraints(new LinearExpression[] {null}, senses, new double[] {1}, null));
+    assertEquals(0, problem.getNumConstraints());
   }
 
   @Test
@@ -281,10 +303,12 @@ final class ProblemModelingTest {
     assertEquals(2, bulk[1].getIndex());
     assertEquals(3, last.getIndex());
 
-    // A bulk constraint can reference variables created by either route, and later per-call
+    // A bulk constraint can use variables created by either route, and later per-call
     // constraints continue the same row numbering.
     problem.addConstraints(
-        new CSRMatrix(new double[] {1, 1, 1}, new int[] {0, 2, 3}, new int[] {0, 3}),
+        new LinearExpression[] {
+          new LinearExpression().addTerms(new Variable[] {first, bulk[1], last}, new double[] {1, 1, 1})
+        },
         new ConstraintSense[] {ConstraintSense.LE},
         new double[] {2},
         null);
@@ -296,13 +320,16 @@ final class ProblemModelingTest {
   @Test
   void aRejectedBulkCallLeavesTheProblemUnchanged() {
     Problem problem = new Problem("atomic");
-    problem.addVariables(1, null, null, null, null, null);
-    CSRMatrix badColumn = new CSRMatrix(new double[] {1, 1}, new int[] {0, 7}, new int[] {0, 1, 2});
+    Variable mine = problem.addVariables(1, null, null, null, null, null)[0];
+    Problem other = new Problem("other");
+    Variable foreign = other.addVariable(0, 1, 0, VariableType.CONTINUOUS, "foreign");
+
+    // The first row is valid and the second uses a variable from another problem.
     assertThrows(
         IllegalArgumentException.class,
         () ->
             problem.addConstraints(
-                badColumn,
+                new LinearExpression[] {LinearExpression.of(mine), LinearExpression.of(foreign)},
                 new ConstraintSense[] {ConstraintSense.LE, ConstraintSense.LE},
                 new double[] {1, 1},
                 null));
@@ -314,16 +341,18 @@ final class ProblemModelingTest {
   }
 
   @Test
-  void duplicateColumnsInABulkRowAreSummed() {
+  void repeatedVariablesInABulkRowAreSummed() {
     Problem problem = new Problem("dup");
-    problem.addVariables(1, null, null, null, null, null);
+    Variable x = problem.addVariables(1, null, null, null, null, null)[0];
     Constraint[] rows =
         problem.addConstraints(
-            new CSRMatrix(new double[] {1, 2}, new int[] {0, 0}, new int[] {0, 2}),
+            new LinearExpression[] {
+              new LinearExpression().addTerms(new Variable[] {x, x}, new double[] {1, 2})
+            },
             new ConstraintSense[] {ConstraintSense.LE},
             new double[] {4},
             null);
-    assertEquals(3.0, rows[0].getLinearExpression().getCoefficient(problem.getVariable(0)));
+    assertEquals(3.0, rows[0].getLinearExpression().getCoefficient(x));
     assertEquals(1, problem.getNumNonZeros());
   }
 

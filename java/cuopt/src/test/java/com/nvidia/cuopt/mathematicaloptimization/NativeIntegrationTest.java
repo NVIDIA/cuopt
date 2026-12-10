@@ -355,7 +355,7 @@ final class NativeIntegrationTest {
             null,
             null);
     problem.addConstraints(
-        new CSRMatrix(new double[] {1.0, 1.0}, new int[] {0, 1}, new int[] {0, 2}),
+        new LinearExpression[] {new LinearExpression().addTerms(v, new double[] {1.0, 1.0})},
         new ConstraintSense[] {ConstraintSense.LE},
         new double[] {4.0},
         null);
@@ -418,7 +418,7 @@ final class NativeIntegrationTest {
         mip.addVariables(
             1, null, new double[] {10.0}, null, new VariableType[] {VariableType.INTEGER}, null);
     mip.addConstraints(
-        new CSRMatrix(new double[] {1.0}, new int[] {0}, new int[] {0, 1}),
+        new LinearExpression[] {LinearExpression.of(v[0])},
         new ConstraintSense[] {ConstraintSense.LE},
         new double[] {2.5},
         null);

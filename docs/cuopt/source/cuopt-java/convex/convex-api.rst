@@ -22,8 +22,12 @@ High-Level Problem
      - Create an empty problem, optionally with a name.
    * - ``addVariable(...)``
      - Add a variable with lower/upper bounds, objective coefficient, variable type, and name.
+   * - ``addVariables(int, double[], double[], double[], VariableType[], String[])``
+     - Add many variables at once from arrays. See :ref:`java-bulk-building`.
    * - ``addConstraint(Constraint, String name)``
      - Add a linear or quadratic constraint.
+   * - ``addConstraints(LinearExpression[], ConstraintSense[], double[], String[])``
+     - Add many linear constraints at once. See :ref:`java-bulk-building`.
    * - ``setObjective(LinearExpression, ObjectiveSense)``
      - Set a linear objective.
    * - ``setObjective(QuadraticExpression, ObjectiveSense)``
@@ -66,7 +70,10 @@ return the variable so calls can be chained:
 
 ``LinearExpression`` supports ``of``, ``ofConstant``, ``plus``, ``minus``,
 ``times``, ``dividedBy``, ``constant``, and the comparison methods ``le``,
-``ge``, and ``eq``. Comparisons return a ``Constraint``.
+``ge``, and ``eq``. Comparisons return a ``Constraint``. These operations
+return a new expression and leave the original unchanged. To build an
+expression with many terms, use the in-place methods described in
+:ref:`java-bulk-building`.
 
 ``QuadraticExpression`` supports quadratic terms through
 ``QuadraticExpression.of(first, second, coefficient)`` and the same fluent
@@ -84,6 +91,135 @@ The enums used in problem construction are:
 ``Constraint`` provides ``getSense``, ``getRHS``, ``getCoefficient``,
 ``getLinearExpression``, ``getQuadraticExpression``, ``isQuadratic``,
 ``getSlack``, and ``getDualValue``.
+
+.. _java-bulk-building:
+
+Building Large Models
+---------------------
+
+``plus`` and ``minus`` copy the whole expression on every call, so summing many
+terms with them takes time proportional to the square of the number of terms. For
+large models, use the in-place methods on ``LinearExpression`` and the bulk
+methods on ``Problem``. The expressions, constraints, and objective you pass in
+are copied when they are added, so changing an expression afterwards does not
+change the problem.
+
+``LinearExpression`` in-place methods
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Method
+     - Description
+   * - ``addTerm(Variable variable, double coefficient)``
+     - Add ``coefficient * variable`` to this expression and return it. If the
+       variable is already in the expression, the coefficients are summed.
+   * - ``addTerms(Variable[] variables, double[] coefficients)``
+     - Add ``coefficients[i] * variables[i]`` for every ``i`` and return the
+       expression. Throws ``IllegalArgumentException`` if the two arrays have
+       different lengths.
+   * - ``addConstant(double value)``
+     - Add ``value`` to the constant term and return the expression.
+
+These methods change the expression they are called on, unlike ``plus`` and
+``minus``. They return ``this`` so calls can be chained.
+
+.. code-block:: java
+
+   LinearExpression total = new LinearExpression();
+   for (Variable v : variables) {
+     total.addTerm(v, 1.0);
+   }
+   total.addConstant(5.0);
+   problem.addConstraint(total.le(100.0), "capacity");
+
+``Problem.addVariables``
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: java
+
+   Variable[] addVariables(
+       int n,
+       double[] lowerBounds,
+       double[] upperBounds,
+       double[] objectiveCoefficients,
+       VariableType[] types,
+       String[] names)
+
+Creates ``n`` variables and returns them in index order. The first new variable
+gets the next free index, so calls to ``addVariables`` and ``addVariable`` can
+be mixed and share one index space.
+
+Each array holds one entry per variable, and any array can be ``null`` to use
+the default:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Argument
+     - Default when ``null``
+   * - ``lowerBounds``
+     - ``0.0``
+   * - ``upperBounds``
+     - ``+infinity``
+   * - ``objectiveCoefficients``
+     - ``0.0``
+   * - ``types``
+     - ``VariableType.CONTINUOUS``
+   * - ``names``
+     - empty names
+
+Throws ``IllegalArgumentException`` if ``n`` is negative or a non-null array
+does not have length ``n``. The problem is not changed in that case.
+
+``Problem.addConstraints``
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: java
+
+   Constraint[] addConstraints(
+       LinearExpression[] expressions,
+       ConstraintSense[] senses,
+       double[] rhs,
+       String[] names)
+
+Creates one linear constraint per expression and returns them in the same
+order. Constraint ``i`` is ``expressions[i] senses[i] rhs[i]``. A constant term
+in an expression moves to the right-hand side, as it does for a single
+``addConstraint``. ``names`` can be ``null`` for empty names.
+
+The call is all or nothing. It throws ``IllegalArgumentException`` and adds no
+constraints if:
+
+* ``senses``, ``rhs``, or a non-null ``names`` does not have the same length as
+  ``expressions``;
+* an expression is ``null``; or
+* an expression uses a variable that does not belong to this problem.
+
+.. code-block:: java
+
+   Variable[] x = problem.addVariables(3, null, null, null, null, null);
+   problem.addConstraints(
+       new LinearExpression[] {
+         new LinearExpression().addTerm(x[0], 1.0).addTerm(x[1], 2.0),
+         new LinearExpression().addTerm(x[2], 3.0)
+       },
+       new ConstraintSense[] {ConstraintSense.LE, ConstraintSense.GE},
+       new double[] {10.0, 1.0},
+       null);
+
+Objective coefficients
+~~~~~~~~~~~~~~~~~~~~~~
+
+A variable's objective coefficient is the single source of the linear
+objective. ``setObjective`` copies the coefficients of the expression onto the
+variables and stores its constant. Changing a coefficient with
+``Variable.setObjectiveCoefficient``, or adding a variable with a coefficient,
+after ``setObjective`` takes effect on the next solve. ``getObjective`` returns
+a new expression built from the current coefficients.
 
 Solver Settings
 ---------------
@@ -115,10 +251,28 @@ Solutions and Statistics
 * ``getTerminationStatus``;
 * ``getErrorStatus`` and ``getErrorMessage``.
 
-Solution values are read from the model rather than as bulk arrays:
-``Variable.getValue`` and ``Variable.getReducedCost`` for variables, and
-``Constraint.getDualValue`` and ``Constraint.getSlack`` for constraints. They
-are populated on the ``Problem`` after each solve.
+Solution values are available in two ways. They are populated on the
+``Problem`` after each solve and read from the model with ``Variable.getValue``
+and ``Variable.getReducedCost`` for variables, and ``Constraint.getDualValue``
+and ``Constraint.getSlack`` for constraints. They can also be read as arrays
+from the ``Solution``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Method
+     - Description
+   * - ``getPrimalSolution()``
+     - Variable values in variable-index order. Empty when the problem is
+       infeasible.
+   * - ``getDualSolution()``
+     - Dual value of each linear constraint, in constraint order. LP only.
+   * - ``getReducedCost()``
+     - Reduced cost of each variable, in variable-index order. LP only.
+
+``getDualSolution`` and ``getReducedCost`` throw ``IllegalStateException`` for a
+MIP solution.
 
 Solver statistics are read as scalar solution attributes through
 ``getIntAttribute`` and ``getFloatAttribute``, selected by a

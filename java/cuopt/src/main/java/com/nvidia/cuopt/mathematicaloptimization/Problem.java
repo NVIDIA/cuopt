@@ -102,37 +102,37 @@ public final class Problem implements AutoCloseable {
   }
 
   /**
-   * Adds one linear constraint per row of {@code matrix} and returns them in row order. Column
-   * {@code j} of the matrix refers to the problem's variable with index {@code j}.
+   * Adds one linear constraint per expression and returns them in the same order. Constraint
+   * {@code i} is {@code expressions[i] senses[i] rhs[i]}, and a constant in the expression moves
+   * to the right-hand side, as for {@link #addConstraint(Constraint)}. Each constraint keeps its
+   * own copy of its expression.
    *
-   * @param names per-row names, or {@code null} for empty names
-   * @throws IllegalArgumentException if the array lengths do not match the number of rows, or a
-   *     column index does not refer to an existing variable
+   * <p>The call is all or nothing: if any array length is wrong, an expression is {@code null}, or
+   * an expression uses a variable that does not belong to this problem, nothing is added.
+   *
+   * @param expressions the left-hand side of each constraint
+   * @param senses the sense of each constraint
+   * @param rhs the right-hand side of each constraint
+   * @param names per-constraint names, or {@code null} for empty names
+   * @throws IllegalArgumentException if an array length differs from {@code expressions.length},
+   *     an expression is {@code null}, or an expression uses a foreign variable
    */
   public Constraint[] addConstraints(
-      CSRMatrix matrix, ConstraintSense[] senses, double[] rhs, String[] names) {
-    int[] offsets = matrix.rowOffsetsUnsafe();
-    int[] columns = matrix.columnIndicesUnsafe();
-    double[] values = matrix.valuesUnsafe();
-    int rows = offsets.length - 1;
+      LinearExpression[] expressions, ConstraintSense[] senses, double[] rhs, String[] names) {
+    int rows = expressions.length;
     requireLength("senses", senses.length, rows);
     requireLength("rhs", rhs.length, rows);
     requireLength("names", names == null ? rows : names.length, rows);
-    for (int column : columns) {
-      if (column < 0 || column >= variables.size()) {
-        throw new IllegalArgumentException(
-            "column index " + column + " does not refer to an existing variable");
-      }
-    }
     Constraint[] result = new Constraint[rows];
     for (int row = 0; row < rows; row++) {
-      LinearExpression expression = new LinearExpression();
-      for (int k = offsets[row]; k < offsets[row + 1]; k++) {
-        expression.addTerm(variables.get(columns[k]), values[k]);
+      if (expressions[row] == null) {
+        throw new IllegalArgumentException("expressions[" + row + "] is null");
       }
-      result[row] =
-          addConstraint(
-              new Constraint(expression, senses[row], rhs[row]), names == null ? "" : names[row]);
+      result[row] = new Constraint(expressions[row], senses[row], rhs[row]);
+      requireOwnedVariables(result[row]);
+    }
+    for (int row = 0; row < rows; row++) {
+      addConstraint(result[row], names == null ? "" : names[row]);
     }
     return result;
   }
