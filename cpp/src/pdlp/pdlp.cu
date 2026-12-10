@@ -3191,17 +3191,6 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
 
     // Take a normal step the rest of the time
     take_step(total_pdlp_iterations_, /*major*/false);
-
-    ++total_pdlp_iterations_;
-    ++internal_solver_iterations_;
-    if (settings_.hyper_params.never_restart_to_average) {
-      restart_strategy_.increment_iteration_since_last_restart();
-      if (is_distributed_master()) {
-        multi_gpu_engine->for_each_shard([&](auto& shard) {
-          shard.sub_pdlp->restart_strategy_.increment_iteration_since_last_restart();
-        });
-      }
-    }
   }
   return optimization_problem_solution_t<i_t, f_t>{pdlp_termination_status_t::NumericalError,
                                                    stream_view_};
@@ -3282,6 +3271,17 @@ void pdlp_solver_t<i_t, f_t>::take_step([[maybe_unused]] i_t total_pdlp_iteratio
   if (is_major_iteration && settings_.hyper_params.use_reflected_primal_dual &&
       settings_.hyper_params.use_fixed_point_error) {
     finalize_fixed_point_error();
+  }
+
+  ++total_pdlp_iterations_;
+  ++internal_solver_iterations_;
+  if (settings_.hyper_params.never_restart_to_average) {
+    restart_strategy_.increment_iteration_since_last_restart();
+    if (is_distributed_master()) {
+      multi_gpu_engine->for_each_shard([&](auto& shard) {
+        shard.sub_pdlp->restart_strategy_.increment_iteration_since_last_restart();
+      });
+    }
   }
 }
 
