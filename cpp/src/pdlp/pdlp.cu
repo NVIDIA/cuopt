@@ -192,7 +192,6 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(mip::problem_t<i_t, f_t>& op_problem,
     primal_weight_{climber_strategies_.size(), stream_view_},
     best_primal_weight_{climber_strategies_.size(), stream_view_},
     step_size_{climber_strategies_.size(), stream_view_},
-    h_fixed_error_inputs_(1),
     step_size_strategy_{handle_ptr_,
                         &primal_weight_,
                         &step_size_,
@@ -2254,27 +2253,6 @@ static void compute_primal_dual_deltas(pdhg_solver_t<i_t, f_t>& pdhg, cuda::stre
 }
 
 template <typename i_t, typename f_t>
-auto pdlp_solver_t<i_t, f_t>::prepare_fixed_error_input() -> fixed_error_inputs_t&
-{
-  // Copy the scalars before fixed_error_computation(): each device_uvector::element()
-  // call synchronizes the stream, adding overhead on small problems such as shs1023.
-  auto& inputs = h_fixed_error_inputs_.front();
-  raft::copy(&inputs.norm_squared_delta_primal,
-             step_size_strategy_.get_norm_squared_delta_primal().data(),
-             1,
-             stream_view_);
-  raft::copy(&inputs.norm_squared_delta_dual,
-             step_size_strategy_.get_norm_squared_delta_dual().data(),
-             1,
-             stream_view_);
-  raft::copy(&inputs.primal_weight, primal_weight_.data(), 1, stream_view_);
-  raft::copy(&inputs.step_size, step_size_.data(), 1, stream_view_);
-  raft::copy(&inputs.interaction, step_size_strategy_.get_interaction().data(), 1, stream_view_);
-  stream_view_.sync();
-  return inputs;
-}
-
-template <typename i_t, typename f_t>
 void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarted)
 {
   raft::common::nvtx::range fun_scope("compute_fixed_error");
@@ -2395,12 +2373,11 @@ void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarte
 
     PDLP_DEBUG_SYNC();
   } else {
-    const auto& inputs = prepare_fixed_error_input();
-    fixed_error_computation<f_t>(inputs.norm_squared_delta_primal,
-                                 inputs.norm_squared_delta_dual,
-                                 inputs.primal_weight,
-                                 inputs.step_size,
-                                 inputs.interaction,
+    fixed_error_computation<f_t>(step_size_strategy_.get_norm_squared_delta_primal(0),
+                                 step_size_strategy_.get_norm_squared_delta_dual(0),
+                                 primal_weight_.element(0, stream_view_),
+                                 step_size_.element(0, stream_view_),
+                                 step_size_strategy_.get_interaction(0),
                                  &restart_strategy_.fixed_point_error_[0]);
   }
 
