@@ -6,6 +6,7 @@
 /* clang-format on */
 
 #include "ges_solver.cuh"
+
 #include "routing_helpers.cuh"
 
 #include "diversity/diverse_solver.hpp"
@@ -66,8 +67,8 @@ assignment_t<i_t> ges_solver_t<i_t, f_t, REQUEST>::compute_ges_solution(
 
   solver.perform_search(expected_route_count, feasible_only);
   if (solver.reserve_population.is_feasible()) {
-    auto best_sol = solver.reserve_population.best_feasible().sol;
-    return get_ges_assignment(best_sol, solver.injection_info.accepted);
+    auto best_adapted = solver.reserve_population.best_feasible();
+    return get_ges_assignment(best_adapted.sol, solver.injection_info.accepted);
   } else {
     auto best_sol = solver.reserve_population.best().sol;
     return get_ges_assignment(best_sol, solver.injection_info.accepted);
