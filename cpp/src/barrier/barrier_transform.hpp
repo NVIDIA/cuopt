@@ -16,6 +16,8 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <numeric>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -440,11 +442,9 @@ struct crushed_quadratic_objective_t {
 template <typename i_t, typename f_t>
 crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
   barrier_transform_t<i_t, f_t> const& xf,
-  f_t const* values,
-  i_t nnz,
-  i_t const* indices,
-  i_t const* offsets,
-  i_t n_offsets)
+  std::span<const f_t> values,
+  std::span<const i_t> indices,
+  std::span<const i_t> offsets)
 {
   csr_matrix_t<i_t, f_t> const& Q = xf.barrier_lp->Q;
   if (Q.n == 0) {
@@ -457,13 +457,17 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
       "update_quadratic_objective: problems with quadratic constraints are not supported; run a "
       "full Solve.");
   }
-  const i_t n = n_offsets - 1;
-  if (offsets == nullptr || n != xf.user_num_cols) {
+  const i_t n = xf.user_num_cols;
+  if (offsets.data() == nullptr || offsets.size() != static_cast<std::size_t>(n) + 1) {
     throw std::invalid_argument(
       "update_quadratic_objective: Q_offsets length must be the cached problem column count "
       "plus one.");
   }
-  if (nnz > 0 && (values == nullptr || indices == nullptr)) {
+  if (indices.size() != values.size()) {
+    throw std::invalid_argument(
+      "update_quadratic_objective: Q_indices and Q_values must have the same length.");
+  }
+  if (!values.empty() && (values.data() == nullptr || indices.data() == nullptr)) {
     throw std::invalid_argument(
       "update_quadratic_objective: Q_values and Q_indices cannot be null.");
   }
@@ -472,7 +476,8 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
   std::vector<f_t> h_values;
   std::vector<i_t> h_indices;
   std::vector<i_t> h_offsets;
-  cuopt::symmetrize_csr<i_t, f_t>(values, indices, offsets, n, h_values, h_indices, h_offsets);
+  cuopt::symmetrize_csr<i_t, f_t>(
+    values.data(), indices.data(), offsets.data(), n, h_values, h_indices, h_offsets);
   if (xf.maximize) {
     for (f_t& value : h_values) {
       value = -value;
@@ -483,14 +488,19 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
   // substitution. Without cones the user columns lead the original ones, so they share indices.
   auto const& info   = xf.presolve_info;
   const i_t num_cols = xf.barrier_lp->num_cols;
-  std::vector<i_t> to_original(num_cols);
-  for (i_t k = 0; k < num_cols; ++k) {
-    i_t j = k;
-    if (!info.free_elimination_remaining_variables.empty()) {
-      j = info.free_elimination_remaining_variables[j];
+  std::vector<i_t> to_original;
+  if (!info.free_elimination_remaining_variables.empty()) {
+    to_original = info.free_elimination_remaining_variables;
+    if (!info.remaining_variables.empty()) {
+      for (i_t& j : to_original) {
+        j = info.remaining_variables[j];
+      }
     }
-    if (!info.remaining_variables.empty()) { j = info.remaining_variables[j]; }
-    to_original[k] = j;
+  } else if (!info.remaining_variables.empty()) {
+    to_original = info.remaining_variables;
+  } else {
+    to_original.resize(num_cols);
+    std::iota(to_original.begin(), to_original.end(), i_t{0});
   }
 
   // Presolve fixed each removed column from c_j and q_jj alone, which the cache cannot redo.

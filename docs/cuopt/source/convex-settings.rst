@@ -526,4 +526,4 @@ the linear objective, the values of the quadratic objective, and the right-hand 
 
 .. note:: The default value is ``false``.
 
-.. note:: Reuse requires that the constraint matrix, the row senses, the variable bounds, and the sparsity pattern of the quadratic objective (after symmetrization to :math:`Q + Q^T`) stay unchanged between solves. ``update_quadratic_objective`` does not support problems with quadratic constraints. Problems with range rows are not supported. When sequence solve is enabled, ``CUOPT_FOLDING`` and ``CUOPT_BARRIER_PRESOLVE_BOUND_FREE_VARIABLES`` are disabled.
+.. note:: Reuse requires that the constraint matrix, the row senses, the variable bounds, and the sparsity pattern of the quadratic objective stay unchanged between solves. ``update_quadratic_objective`` does not support problems with quadratic constraints. Problems with range rows are not supported. When sequence solve is enabled, ``CUOPT_FOLDING`` and ``CUOPT_BARRIER_PRESOLVE_BOUND_FREE_VARIABLES`` are disabled.

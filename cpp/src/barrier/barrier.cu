@@ -46,6 +46,7 @@
 #include <utilities/logger.hpp>
 #include <utilities/macros.cuh>
 
+#include <algorithm>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -456,10 +457,12 @@ class iteration_data_t {
     device_csc_matrix_ptr_t<i_t, f_t> scaled_device_Q,
     const lp_problem_t<i_t, f_t>& lp,
     const csc_matrix_t<i_t, f_t>& Qin,
-    cuda::stream_ref stream)
+    cuda::stream_ref stream,
+    bool& uses_csr_order)
   {
     const bool has_entries = Qin.n > 0 && Qin.col_start[Qin.n] > 0;
-    if (scaled_device_Q && has_entries) {
+    uses_csr_order         = (scaled_device_Q && has_entries);
+    if (uses_csr_order) {
       device_csc_matrix_t<i_t, f_t> dQ(std::move(*scaled_device_Q));
       // All that is missing is the slack padding create_Q applies on host, which only extends
       // col_start with the final nz.
@@ -538,8 +541,12 @@ class iteration_data_t {
       device_A_csc_(scaled_device_A
                       ? std::move(*scaled_device_A)
                       : device_csc_matrix_t<i_t, f_t>(lp.A, lp.handle_ptr->get_stream())),
-      device_Q_csc_(
-        make_device_Q(std::move(scaled_device_Q), lp, Qin, lp.handle_ptr->get_stream())),
+      device_Q_uses_csr_order_(false),
+      device_Q_csc_(make_device_Q(std::move(scaled_device_Q),
+                                  lp,
+                                  Qin,
+                                  lp.handle_ptr->get_stream(),
+                                  device_Q_uses_csr_order_)),
       device_AT_csc_(
         typename device_csc_matrix_t<i_t, f_t>::transposed_t{}, device_A_csc_, lp.handle_ptr),
       d_original_A_values(0, lp.handle_ptr->get_stream()),
@@ -2341,6 +2348,7 @@ class iteration_data_t {
   // csc_matrix_t<i_t, f_t> augmented;
   device_csr_matrix_t<i_t, f_t> device_augmented;
   device_csc_matrix_t<i_t, f_t> device_A_csc_;
+  bool device_Q_uses_csr_order_{false};
   device_csc_matrix_t<i_t, f_t> device_Q_csc_;
   device_csc_matrix_t<i_t, f_t> device_AT_csc_;
 
@@ -5117,23 +5125,37 @@ void apply_barrier_rhs(iteration_data_t<int, double>& data, double const* barrie
     data.d_b_.data(), data.b.data(), static_cast<std::size_t>(m), data.handle_ptr->get_stream());
 }
 
-void apply_barrier_quadratic_objective(iteration_data_t<int, double>& data)
+void apply_barrier_quadratic_objective(iteration_data_t<int, double>& data,
+                                       std::span<const double> barrier_Q_csr_x,
+                                       std::span<const int> barrier_Q_csr_j)
 {
   if (data.Q.x.empty()) { return; }
 
-  // device_Q_csc_ may order a column's entries differently from Q (GPU scaling adopts CSR).
-  const auto device_col_start = cuopt::host_copy(data.device_Q_csc_.col_start, data.stream_view_);
-  const auto device_rows      = cuopt::host_copy(data.device_Q_csc_.i, data.stream_view_);
-  std::vector<double> device_values(device_rows.size());
-  std::vector<double> column(data.Q.m, 0.0);
+  // GPU scaling builds device_Q_csc_ from barrier_lp.Q's CSR arrays; host scaling uploads Q (CSC).
+  std::span<const double> device_values =
+    data.device_Q_uses_csr_order_ ? barrier_Q_csr_x : std::span<const double>(data.Q.x);
+  cuopt_expects(device_values.size() == data.device_Q_csc_.x.size(),
+                error_type_t::ValidationError,
+                "update_quadratic_objective: barrier Q size does not match cached "
+                "iteration_data_t.");
+#ifndef NDEBUG
+  const auto device_rows = cuopt::host_copy(data.device_Q_csc_.i, data.stream_view_);
+  std::span<const int> expected_rows =
+    data.device_Q_uses_csr_order_ ? barrier_Q_csr_j : std::span<const int>(data.Q.i);
+  cuopt_assert(
+    std::equal(device_rows.begin(), device_rows.end(), expected_rows.begin(), expected_rows.end()),
+    "device_Q_csc_ entry order does not match expected host Q order");
+#else
+  (void)barrier_Q_csr_j;
+#endif
+
   data.Qdiag.assign(data.c.size(), 0.0);
   for (int j = 0; j < data.Q.n; ++j) {
     for (int p = data.Q.col_start[j]; p < data.Q.col_start[j + 1]; ++p) {
-      column[data.Q.i[p]] = data.Q.x[p];
-      if (data.Q.i[p] == j) { data.Qdiag[j] = data.Q.x[p]; }
-    }
-    for (int p = device_col_start[j]; p < device_col_start[j + 1]; ++p) {
-      device_values[p] = column[device_rows[p]];
+      if (data.Q.i[p] == j) {
+        data.Qdiag[j] = data.Q.x[p];
+        break;
+      }
     }
   }
   raft::copy(data.d_Q_diag_.data(), data.Qdiag.data(), data.Qdiag.size(), data.stream_view_);

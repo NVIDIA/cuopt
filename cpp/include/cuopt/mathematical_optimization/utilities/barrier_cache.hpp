@@ -10,6 +10,7 @@
 #include <cuopt/export.hpp>
 
 #include <memory>
+#include <span>
 
 #include <raft/core/handle.hpp>
 #include <rmm/cuda_stream.hpp>
@@ -26,7 +27,9 @@ void apply_barrier_linear_objective(iteration_data_t<int, double>& data,
 
 void apply_barrier_rhs(iteration_data_t<int, double>& data, double const* barrier_b, int m);
 
-void apply_barrier_quadratic_objective(iteration_data_t<int, double>& data);
+void apply_barrier_quadratic_objective(iteration_data_t<int, double>& data,
+                                       std::span<const double> barrier_Q_csr_x,
+                                       std::span<const int> barrier_Q_csr_j);
 }  // namespace cuopt::mathematical_optimization::barrier
 
 namespace cuopt {
@@ -93,8 +96,9 @@ class barrier_cache_t {
    * Crush a new quadratic objective (CSR, as for set_quadratic_objective_matrix) into the cache
    * and mark it dirty. Q + Q^T must keep the cached sparsity pattern.
    */
-  void update_quadratic_objective(
-    f_t const* values, i_t nnz, i_t const* indices, i_t const* offsets, i_t n_offsets);
+  void update_quadratic_objective(std::span<const f_t> values,
+                                  std::span<const i_t> indices,
+                                  std::span<const i_t> offsets);
 
  private:
   barrier_cache_t(std::unique_ptr<rmm::cuda_stream> stream, std::unique_ptr<raft::handle_t> handle);

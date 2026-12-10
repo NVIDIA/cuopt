@@ -15,11 +15,17 @@ import numpy as np
 
 from cuopt.utilities import get_data_ptr
 
+from libc.stddef cimport size_t
 from libc.stdint cimport uintptr_t
 from libcpp.memory cimport unique_ptr
 from libcpp.string cimport string
 from libcpp.utility cimport move
 from libcpp.vector cimport vector
+
+cdef extern from "<span>" namespace "std" nogil:
+    cdef cppclass span[T]:
+        span()
+        span(T* data, size_t count)
 
 cdef extern from "Python.h":
     bint PyCapsule_IsValid(object cap, const char* name)
@@ -30,11 +36,9 @@ cdef extern from "cuopt/mathematical_optimization/utilities/barrier_cache.hpp" n
         void update_linear_objective(const f_t* c, i_t n) except +
         void update_rhs(const f_t* b, i_t m) except +
         void update_quadratic_objective(
-            const f_t* values,
-            i_t nnz,
-            const i_t* indices,
-            const i_t* offsets,
-            i_t n_offsets,
+            span[const f_t] values,
+            span[const i_t] indices,
+            span[const i_t] offsets,
         ) except +
 
 
@@ -272,11 +276,9 @@ cdef class DataModel:
             if offsets_view.shape[0] > 0:
                 offsets_ptr = &offsets_view[0]
             cache.update_quadratic_objective(
-                values_ptr,
-                <int>values_view.shape[0],
-                indices_ptr,
-                offsets_ptr,
-                <int>offsets_view.shape[0],
+                span[const double](values_ptr, values_view.shape[0]),
+                span[const int](indices_ptr, indices_view.shape[0]),
+                span[const int](offsets_ptr, offsets_view.shape[0]),
             )
         self.Q_values = new_values
         self.Q_indices = new_indices

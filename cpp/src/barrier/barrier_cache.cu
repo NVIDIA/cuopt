@@ -249,14 +249,15 @@ void barrier_cache_t<i_t, f_t>::update_rhs(f_t const* b, i_t m)
 }
 
 template <typename i_t, typename f_t>
-void barrier_cache_t<i_t, f_t>::update_quadratic_objective(
-  f_t const* values, i_t nnz, i_t const* indices, i_t const* offsets, i_t n_offsets)
+void barrier_cache_t<i_t, f_t>::update_quadratic_objective(std::span<const f_t> values,
+                                                           std::span<const i_t> indices,
+                                                           std::span<const i_t> offsets)
 {
   require_cache(impl_->transform.get(), impl_->iteration_data.get(), "update_quadratic_objective");
   barrier_transform_t<i_t, f_t>& xf = *impl_->transform;
   crushed_quadratic_objective_t<i_t, f_t> crushed;
   try {
-    crushed = crush_user_quadratic_objective(xf, values, nnz, indices, offsets, n_offsets);
+    crushed = crush_user_quadratic_objective(xf, values, indices, offsets);
   } catch (std::invalid_argument const& e) {
     cuopt_expects(false, error_type_t::ValidationError, "%s", e.what());
   }
@@ -272,7 +273,8 @@ void barrier_cache_t<i_t, f_t>::update_quadratic_objective(
     xf.linear_obj_shift[j] += crushed.objective_delta[j];
   }
   barrier_lp.obj_constant += crushed.obj_constant_delta;
-  barrier::apply_barrier_quadratic_objective(*impl_->iteration_data);
+  barrier::apply_barrier_quadratic_objective(
+    *impl_->iteration_data, barrier_lp.Q.x, barrier_lp.Q.j);
   barrier::apply_barrier_linear_objective(*impl_->iteration_data,
                                           barrier_lp.objective.data(),
                                           static_cast<i_t>(barrier_lp.objective.size()));
