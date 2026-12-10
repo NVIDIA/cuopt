@@ -27,6 +27,9 @@ cdef extern from "<span>" namespace "std" nogil:
         span()
         span(T* data, size_t count)
 
+ctypedef const double const_double
+ctypedef const int const_int
+
 cdef extern from "Python.h":
     bint PyCapsule_IsValid(object cap, const char* name)
     void* PyCapsule_GetPointer(object cap, const char* name)
@@ -276,9 +279,9 @@ cdef class DataModel:
             if offsets_view.shape[0] > 0:
                 offsets_ptr = &offsets_view[0]
             cache.update_quadratic_objective(
-                span[const double](values_ptr, values_view.shape[0]),
-                span[const int](indices_ptr, indices_view.shape[0]),
-                span[const int](offsets_ptr, offsets_view.shape[0]),
+                span[const_double](values_ptr, values_view.shape[0]),
+                span[const_int](indices_ptr, indices_view.shape[0]),
+                span[const_int](offsets_ptr, offsets_view.shape[0]),
             )
         self.Q_values = new_values
         self.Q_indices = new_indices
