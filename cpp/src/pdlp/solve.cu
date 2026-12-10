@@ -695,6 +695,7 @@ std::tuple<simplex::lp_solution_t<i_t, f_t>, simplex::lp_status_t, f_t, f_t, f_t
   dual_simplex_settings.initial_perturbation = settings.initial_perturbation;
   dual_simplex_settings.remove_perturbation  = settings.remove_perturbation;
   dual_simplex_settings.primal_pricing       = settings.primal_pricing;
+  dual_simplex_settings.scale_rows           = settings.dual_simplex_scale_rows;
   if (dual_simplex_settings.concurrent_halt != nullptr) {
     // Don't show the dual simplex log in concurrent mode. Show the PDLP log instead
     dual_simplex_settings.log.log = false;
