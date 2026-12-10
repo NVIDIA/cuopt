@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #if defined(__x86_64__)
+// only build for AVX2 which is always available since we target x86-64-v3
 #define HWY_DISABLED_TARGETS (HWY_AVX2 - 1)
 #elif defined(__aarch64__)
+// just build for NEON_WITHOUT_AES and SVE2
 #define HWY_DISABLED_TARGETS (HWY_NEON | HWY_NEON_BF16 | HWY_SVE | HWY_SVE_256 | HWY_SVE2_128)
 #endif
 
@@ -296,9 +298,8 @@ enum class index_mode_t {
   dense_ordered,
 };
 
-// Every 19-digit decimal string fits in uint64_t; 20+ digits may not and are wildly unlikely in the
-// context of dense MPS rows/cols
-// Capped at 16 so a dense lookup parses the suffix from a single 16-byte SWAR load.
+// Capped at 16 so a dense lookup parses the suffix from a single 16-byte SWAR load
+// widly unlikely to see longer digit runs for dense MPS rows/cols
 static constexpr size_t dense_suffix_max_digits = 16;
 
 static inline size_t decimal_digits_u64(uint64_t value)
@@ -406,6 +407,7 @@ struct dense_name_index_t {
   }
 
   // name must be a view into a padded input buffer
+  // SWAR black magic
   size_t lookup(std::string_view name) const
   {
     static_assert(input_buffer_padding_bytes >= 2 * sizeof(uint64_t));
@@ -3893,7 +3895,6 @@ struct fast_parser_entry<mps_data_model_t<i_t, f_t>> {
     __builtin_unreachable();
   }
 
-  // By reference so dispatch does not copy the buffer.
   static mps_data_model_t<i_t, f_t> parse_buffer(std::vector<char>& buffer, size_t input_size)
   {
     load_parser_parameters_from_env();

@@ -84,7 +84,7 @@ static inline hash_key_t make_key(const char* ptr, std::size_t len)
 }
 
 // Splitting the hash table key into two halves is done because it leads to better codegen on ARM
-// SIMD targets on AVX2 this is harmless and elided by the compiler
+// on AVX2 this is harmless and elided by the compiler
 using key_tag_t              = hn::CappedTag<uint8_t, HWY_HAVE_SCALABLE ? 16 : 32>;
 using key_vec_t              = hn::Vec<key_tag_t>;
 constexpr size_t k_key_lanes = hn::MaxLanes(key_tag_t());

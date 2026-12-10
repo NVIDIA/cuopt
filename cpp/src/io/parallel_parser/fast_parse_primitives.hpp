@@ -266,6 +266,7 @@ struct cursor_t {
         const auto stop = stop_mask(v);
         if (!hn::AllFalse(d, stop)) { return p + hn::FindKnownFirstTrue(d, stop); }
       } else {
+        // AVX2 codegen is slightly better like so (one less vpxor in the critical chain)
 #if HWY_ARCH_X86
         const auto printable = printable_mask(v);
         if (!hn::AllTrue(d, printable)) {
@@ -479,6 +480,7 @@ static inline void expect_eol(cursor_t& cursor)
       continue;
     }
 
+    // mr compiler should compile that down to a DWORD compare
     if (cursor.end - cursor.ptr > (ptrdiff_t)common_line_indent.size() &&
         std::memcmp(cursor.ptr, common_line_indent.data(), common_line_indent.size()) == 0) {
       cursor.ptr += common_line_indent.size();

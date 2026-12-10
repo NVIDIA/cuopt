@@ -15,6 +15,8 @@
 
 namespace cuopt::mathematical_optimization::io::detail {
 
+// trust the compiler to autovectorize this instead of bringing this whole header into highway's
+// per-target dispatch machinery
 static size_t count_newlines(const char* p, const char* end) { return std::count(p, end, '\n'); }
 
 // Blocks are retired in file order at the contiguous decode frontier. locate() only reads
