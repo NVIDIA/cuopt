@@ -23,10 +23,9 @@ public final class Problem implements AutoCloseable {
   private final List<Constraint> constraints = new ArrayList<>();
   private final Set<Constraint> addedConstraints =
       Collections.newSetFromMap(new IdentityHashMap<>());
-  private LinearExpression linearObjective = new LinearExpression();
+  private double objectiveConstant = 0.0;
   private QuadraticExpression quadraticObjective = null;
   private ObjectiveSense objectiveSense = ObjectiveSense.MINIMIZE;
-  private boolean objectiveSet = false;
   private TerminationStatus status = TerminationStatus.NO_TERMINATION;
   private double objectiveValue = Double.NaN;
   private double solveTime = Double.NaN;
@@ -61,6 +60,90 @@ public final class Problem implements AutoCloseable {
     return variable;
   }
 
+  /**
+   * Adds {@code n} variables at once and returns them in index order.
+   *
+   * @param lowerBounds per-variable lower bounds, or {@code null} for 0
+   * @param upperBounds per-variable upper bounds, or {@code null} for +infinity
+   * @param objectiveCoefficients per-variable objective coefficients, or {@code null} for 0
+   * @param types per-variable types, or {@code null} for continuous
+   * @param names per-variable names, or {@code null} for empty names
+   * @throws IllegalArgumentException if a non-null array does not have length {@code n}
+   */
+  public Variable[] addVariables(
+      int n,
+      double[] lowerBounds,
+      double[] upperBounds,
+      double[] objectiveCoefficients,
+      VariableType[] types,
+      String[] names) {
+    if (n < 0) {
+      throw new IllegalArgumentException("n must not be negative");
+    }
+    requireLength("lowerBounds", lowerBounds == null ? n : lowerBounds.length, n);
+    requireLength("upperBounds", upperBounds == null ? n : upperBounds.length, n);
+    requireLength(
+        "objectiveCoefficients",
+        objectiveCoefficients == null ? n : objectiveCoefficients.length,
+        n);
+    requireLength("types", types == null ? n : types.length, n);
+    requireLength("names", names == null ? n : names.length, n);
+    Variable[] result = new Variable[n];
+    for (int i = 0; i < n; i++) {
+      result[i] =
+          addVariable(
+              lowerBounds == null ? 0.0 : lowerBounds[i],
+              upperBounds == null ? Double.POSITIVE_INFINITY : upperBounds[i],
+              objectiveCoefficients == null ? 0.0 : objectiveCoefficients[i],
+              types == null ? VariableType.CONTINUOUS : types[i],
+              names == null ? "" : names[i]);
+    }
+    return result;
+  }
+
+  /**
+   * Adds one linear constraint per row of {@code matrix} and returns them in row order. Column
+   * {@code j} of the matrix refers to the problem's variable with index {@code j}.
+   *
+   * @param names per-row names, or {@code null} for empty names
+   * @throws IllegalArgumentException if the array lengths do not match the number of rows, or a
+   *     column index does not refer to an existing variable
+   */
+  public Constraint[] addConstraints(
+      CSRMatrix matrix, ConstraintSense[] senses, double[] rhs, String[] names) {
+    int[] offsets = matrix.rowOffsetsUnsafe();
+    int[] columns = matrix.columnIndicesUnsafe();
+    double[] values = matrix.valuesUnsafe();
+    int rows = offsets.length - 1;
+    requireLength("senses", senses.length, rows);
+    requireLength("rhs", rhs.length, rows);
+    requireLength("names", names == null ? rows : names.length, rows);
+    for (int column : columns) {
+      if (column < 0 || column >= variables.size()) {
+        throw new IllegalArgumentException(
+            "column index " + column + " does not refer to an existing variable");
+      }
+    }
+    Constraint[] result = new Constraint[rows];
+    for (int row = 0; row < rows; row++) {
+      LinearExpression expression = new LinearExpression();
+      for (int k = offsets[row]; k < offsets[row + 1]; k++) {
+        expression.addTerm(variables.get(columns[k]), values[k]);
+      }
+      result[row] =
+          addConstraint(
+              new Constraint(expression, senses[row], rhs[row]), names == null ? "" : names[row]);
+    }
+    return result;
+  }
+
+  private static void requireLength(String name, int actual, int expected) {
+    if (actual != expected) {
+      throw new IllegalArgumentException(
+          name + " has length " + actual + " but " + expected + " was expected");
+    }
+  }
+
   public Constraint addConstraint(Constraint constraint) {
     return addConstraint(constraint, "");
   }
@@ -71,6 +154,9 @@ public final class Problem implements AutoCloseable {
     }
     requireOwnedVariables(constraint);
     constraint.setConstraintName(name);
+    // The problem-level reset below is skipped when nothing was solved, so clear any values the
+    // constraint carries from a previous problem.
+    constraint.resetSolvedValues();
     constraint.setIndex(constraints.size());
     constraints.add(constraint);
     addedConstraints.add(constraint);
@@ -80,10 +166,9 @@ public final class Problem implements AutoCloseable {
 
   public Problem setObjective(LinearExpression expression, ObjectiveSense sense) {
     requireOwnedObjectiveVariables(expression, null);
-    this.linearObjective = expression;
+    this.objectiveConstant = expression.getConstant();
     this.quadraticObjective = null;
     this.objectiveSense = sense;
-    this.objectiveSet = true;
     syncVariableObjectiveCoefficients(expression);
     resetSolvedValues();
     return this;
@@ -99,10 +184,9 @@ public final class Problem implements AutoCloseable {
 
   public Problem setObjective(QuadraticExpression expression, ObjectiveSense sense) {
     requireOwnedObjectiveVariables(expression.getLinearExpression(), expression);
-    this.linearObjective = expression.getLinearExpression();
+    this.objectiveConstant = expression.getLinearExpression().getConstant();
     this.quadraticObjective = expression;
     this.objectiveSense = sense;
-    this.objectiveSet = true;
     syncVariableObjectiveCoefficients(expression.getLinearExpression());
     resetSolvedValues();
     return this;
@@ -217,7 +301,7 @@ public final class Problem implements AutoCloseable {
             matrixBuild.linearConstraints.size(),
             variables.size(),
             objectiveSense,
-            objectiveSet ? linearObjective.getConstant() : 0.0,
+            objectiveConstant,
             objectiveCoefficients,
             matrixBuild.matrix,
             matrixBuild.constraintSense,
@@ -418,7 +502,7 @@ public final class Problem implements AutoCloseable {
    * matrix from {@link #getQuadraticObjectiveMatrix()}.
    */
   public LinearExpression getObjective() {
-    return linearObjective;
+    return objectiveFromVariableCoefficients(objectiveConstant);
   }
 
   public ObjectiveSense getObjectiveSense() {
@@ -426,7 +510,7 @@ public final class Problem implements AutoCloseable {
   }
 
   public double getObjectiveConstant() {
-    return objectiveSet ? linearObjective.getConstant() : 0.0;
+    return objectiveConstant;
   }
 
   public int getNumNonZeros() {
@@ -530,14 +614,8 @@ public final class Problem implements AutoCloseable {
 
   private double[] objectiveCoefficients() {
     double[] coefficients = new double[variables.size()];
-    if (!objectiveSet) {
-      for (Variable variable : variables) {
-        coefficients[variable.getIndex()] = variable.getObjectiveCoefficient();
-      }
-    } else {
-      for (Map.Entry<Variable, Double> entry : linearObjective.getTerms().entrySet()) {
-        coefficients[entry.getKey().getIndex()] += entry.getValue();
-      }
+    for (Variable variable : variables) {
+      coefficients[variable.getIndex()] = variable.getObjectiveCoefficient();
     }
     return coefficients;
   }
@@ -548,7 +626,7 @@ public final class Problem implements AutoCloseable {
    * silently solve a different model.
    */
   private void requireOwnedVariables(Constraint constraint) {
-    for (Variable variable : constraint.getLinearExpression().getTerms().keySet()) {
+    for (Variable variable : constraint.linearExpressionView().getTerms().keySet()) {
       requireOwnedVariable(variable);
     }
     if (constraint.isQuadratic()) {
@@ -603,7 +681,7 @@ public final class Problem implements AutoCloseable {
     LinearExpression expression = LinearExpression.ofConstant(constant);
     for (Variable variable : variables) {
       if (variable.getObjectiveCoefficient() != 0.0) {
-        expression = expression.plus(variable, variable.getObjectiveCoefficient());
+        expression.addTerm(variable, variable.getObjectiveCoefficient());
       }
     }
     return expression;
@@ -667,7 +745,7 @@ public final class Problem implements AutoCloseable {
 
     int nnz = 0;
     for (Constraint constraint : linearConstraints) {
-      nnz += constraint.getLinearExpression().getTerms().size();
+      nnz += constraint.linearExpressionView().getTerms().size();
     }
 
     int[] rowOffsets = new int[linearConstraints.size() + 1];
@@ -680,7 +758,7 @@ public final class Problem implements AutoCloseable {
     for (int row = 0; row < linearConstraints.size(); row++) {
       Constraint constraint = linearConstraints.get(row);
       rowOffsets[row] = position;
-      for (Map.Entry<Variable, Double> entry : constraint.getLinearExpression().getTerms().entrySet()) {
+      for (Map.Entry<Variable, Double> entry : constraint.linearExpressionView().getTerms().entrySet()) {
         columnIndices[position] = entry.getKey().getIndex();
         values[position] = entry.getValue();
         position++;

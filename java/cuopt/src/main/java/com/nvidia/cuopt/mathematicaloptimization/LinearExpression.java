@@ -35,6 +35,11 @@ public final class LinearExpression {
     return new LinearExpression(new LinkedHashMap<>(), constant);
   }
 
+  /** An independent copy: later in-place changes to either one do not affect the other. */
+  LinearExpression copy() {
+    return new LinearExpression(new LinkedHashMap<>(terms), constant);
+  }
+
   /** Adds {@code coefficient * variable} to this expression in place and returns it. */
   public LinearExpression addTerm(Variable variable, double coefficient) {
     terms.merge(variable, coefficient, Double::sum);
@@ -56,15 +61,6 @@ public final class LinearExpression {
   public LinearExpression addConstant(double value) {
     constant += value;
     return this;
-  }
-
-  /** Builds the sum of the given variables in a single pass. */
-  public static LinearExpression sum(Iterable<Variable> variables) {
-    LinearExpression result = new LinearExpression();
-    for (Variable v : variables) {
-      result.addTerm(v, 1.0);
-    }
-    return result;
   }
 
   public LinearExpression plus(Variable variable) {

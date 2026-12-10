@@ -17,14 +17,14 @@ public final class Constraint {
   private double dualValue = Double.NaN;
 
   Constraint(LinearExpression expression, ConstraintSense sense, double rhs) {
-    this.linearExpression = expression;
+    this.linearExpression = expression.copy();
     this.quadraticExpression = null;
     this.sense = sense;
     this.rhs = rhs - expression.getConstant();
   }
 
   Constraint(QuadraticExpression expression, ConstraintSense sense, double rhs) {
-    this.linearExpression = expression.getLinearExpression();
+    this.linearExpression = expression.getLinearExpression().copy();
     this.quadraticExpression = expression;
     this.sense = sense;
     this.rhs = rhs - expression.getLinearExpression().getConstant();
@@ -69,7 +69,15 @@ public final class Constraint {
     return linearExpression.getTerms().getOrDefault(variable, 0.0);
   }
 
+  /**
+   * The linear part of this constraint, as an independent copy. Changing the copy does not change
+   * the constraint.
+   */
   public LinearExpression getLinearExpression() {
+    return linearExpression.copy();
+  }
+
+  LinearExpression linearExpressionView() {
     return linearExpression;
   }
 

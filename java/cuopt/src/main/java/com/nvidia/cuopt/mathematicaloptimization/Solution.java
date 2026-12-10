@@ -48,16 +48,19 @@ public final class Solution implements AutoCloseable {
     return mip;
   }
 
-  double[] getPrimalSolution() {
+  /** Primal values in variable-index order; empty if no solution is available. */
+  public double[] getPrimalSolution() {
     return NativeCuOpt.getPrimalSolution(handle(), numVariables);
   }
 
-  double[] getDualSolution() {
+  /** Dual values per constraint row (LP only). */
+  public double[] getDualSolution() {
     requireLP("getDualSolution");
     return NativeCuOpt.getDualSolution(handle(), NativeCuOpt.getDualSolutionSize(handle()));
   }
 
-  double[] getReducedCost() {
+  /** Reduced costs per variable (LP only). */
+  public double[] getReducedCost() {
     requireLP("getReducedCost");
     return NativeCuOpt.getReducedCosts(handle(), numVariables);
   }

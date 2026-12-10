@@ -40,15 +40,15 @@ final class NativeProblem implements AutoCloseable {
             numVariables,
             objectiveSense.nativeValue(),
             objectiveOffset,
-            Arrays.copyOf(objectiveCoefficients, objectiveCoefficients.length),
-            constraintMatrix.getRowOffsets(),
-            constraintMatrix.getColumnIndices(),
-            constraintMatrix.getValues(),
-            Arrays.copyOf(constraintSense, constraintSense.length),
-            Arrays.copyOf(rhs, rhs.length),
-            Arrays.copyOf(variableLowerBounds, variableLowerBounds.length),
-            Arrays.copyOf(variableUpperBounds, variableUpperBounds.length),
-            Arrays.copyOf(variableTypes, variableTypes.length));
+            objectiveCoefficients,
+            constraintMatrix.rowOffsetsUnsafe(),
+            constraintMatrix.columnIndicesUnsafe(),
+            constraintMatrix.valuesUnsafe(),
+            constraintSense,
+            rhs,
+            variableLowerBounds,
+            variableUpperBounds,
+            variableTypes);
     return new NativeProblem(handle);
   }
 
@@ -178,7 +178,7 @@ final class NativeProblem implements AutoCloseable {
       throw new IllegalArgumentException("Equality quadratic constraints are not supported");
     }
     QuadraticExpression expression = constraint.getQuadraticExpression();
-    LinearExpression linear = constraint.getLinearExpression();
+    LinearExpression linear = constraint.linearExpressionView();
     int[] linearIndices = new int[linear.getTerms().size()];
     double[] linearCoefficients = new double[linear.getTerms().size()];
     int i = 0;

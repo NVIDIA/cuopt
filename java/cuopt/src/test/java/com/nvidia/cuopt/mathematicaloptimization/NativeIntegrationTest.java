@@ -342,4 +342,108 @@ final class NativeIntegrationTest {
     return problem;
   }
 
+
+  private static Problem bulkLp() {
+    // maximize x + 2y  s.t.  x + y <= 4,  0 <= x <= 3,  0 <= y
+    Problem problem = new Problem("bulk");
+    Variable[] v =
+        problem.addVariables(
+            2,
+            new double[] {0.0, 0.0},
+            new double[] {3.0, Double.POSITIVE_INFINITY},
+            new double[] {1.0, 2.0},
+            null,
+            null);
+    problem.addConstraints(
+        new CSRMatrix(new double[] {1.0, 1.0}, new int[] {0, 1}, new int[] {0, 2}),
+        new ConstraintSense[] {ConstraintSense.LE},
+        new double[] {4.0},
+        null);
+    problem.setObjective(new LinearExpression().addTerms(v, new double[] {1.0, 2.0}), ObjectiveSense.MAXIMIZE);
+    return problem;
+  }
+
+  @Test
+  void bulkBuildersSolveFromArrays() {
+    NativeTestSupport.assumeNativeLibrary();
+    try (SolverSettings settings = new SolverSettings();
+        Solution solution = bulkLp().solve(settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false))) {
+      assertEquals(TerminationStatus.OPTIMAL, solution.getTerminationStatus());
+      assertEquals(8.0, solution.getPrimalObjective(), 1.0e-4);
+      assertArrayEquals(new double[] {0.0, 4.0}, solution.getPrimalSolution(), 1.0e-4);
+    }
+  }
+
+  @Test
+  void bulkBuildersMatchObjectApi() {
+    NativeTestSupport.assumeNativeLibrary();
+    Problem problem = new Problem("same");
+    Variable x = problem.addVariable(0, 3, 0, VariableType.CONTINUOUS, "x");
+    Variable y = problem.addVariable(0, Double.POSITIVE_INFINITY, 0, VariableType.CONTINUOUS, "y");
+    problem.addConstraint(LinearExpression.of(x).plus(y).le(4), "c");
+    problem.setObjective(LinearExpression.of(x).plus(y, 2), ObjectiveSense.MAXIMIZE);
+    try (SolverSettings settings = new SolverSettings()) {
+      settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false);
+      try (Solution objectSolution = problem.solve(settings);
+          Solution bulkSolution = bulkLp().solve(settings)) {
+        assertEquals(objectSolution.getPrimalObjective(), bulkSolution.getPrimalObjective(), 1.0e-6);
+      }
+    }
+  }
+
+  @Test
+  void lpSolutionExposesDualsAndReducedCosts() {
+    NativeTestSupport.assumeNativeLibrary();
+    try (SolverSettings settings = new SolverSettings();
+        Solution solution =
+            bulkLp().solve(settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false))) {
+      // Row x + y <= 4 is binding with a shadow price of 2; the unused x has reduced cost -1.
+      assertEquals(1, solution.getDualSolution().length);
+      assertEquals(2.0, Math.abs(solution.getDualSolution()[0]), 1.0e-4);
+      assertEquals(2, solution.getReducedCost().length);
+      assertEquals(1.0, Math.abs(solution.getReducedCost()[0]), 1.0e-4);
+      assertEquals(0.0, solution.getReducedCost()[1], 1.0e-4);
+    }
+  }
+
+  @Test
+  void mipSolutionRejectsDualsAndReducedCosts() {
+    NativeTestSupport.assumeNativeLibrary();
+    Problem mip = new Problem("mip");
+    Variable[] v =
+        mip.addVariables(
+            1, null, new double[] {10.0}, null, new VariableType[] {VariableType.INTEGER}, null);
+    mip.addConstraints(
+        new CSRMatrix(new double[] {1.0}, new int[] {0}, new int[] {0, 1}),
+        new ConstraintSense[] {ConstraintSense.LE},
+        new double[] {2.5},
+        null);
+    mip.setObjective(LinearExpression.of(v[0]), ObjectiveSense.MAXIMIZE);
+    try (SolverSettings settings = new SolverSettings();
+        Solution solution =
+            mip.solve(settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false))) {
+      assertArrayEquals(new double[] {2.0}, solution.getPrimalSolution(), 1.0e-6);
+      assertThrows(IllegalStateException.class, solution::getDualSolution);
+      assertThrows(IllegalStateException.class, solution::getReducedCost);
+    }
+  }
+
+  @Test
+  void valuesAreClearedWhenAModelChangesAfterASecondSolve() {
+    NativeTestSupport.assumeNativeLibrary();
+    Problem problem = new Problem("resolve");
+    Variable x = problem.addVariable(0, 3, 0, VariableType.CONTINUOUS, "x");
+    problem.addConstraint(LinearExpression.of(x).le(2), "c");
+    problem.setObjective(LinearExpression.of(x), ObjectiveSense.MAXIMIZE);
+    try (SolverSettings settings = new SolverSettings()) {
+      settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false);
+      problem.solve(settings).close();
+      assertEquals(2.0, x.getValue(), 1.0e-4);
+      problem.solve(settings).close();
+      assertEquals(2.0, x.getValue(), 1.0e-4);
+      problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "y");
+      assertTrue(Double.isNaN(x.getValue()));
+      assertEquals(TerminationStatus.NO_TERMINATION, problem.getStatus());
+    }
+  }
 }
