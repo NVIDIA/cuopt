@@ -76,5 +76,36 @@
       "Suggests ruling out model-setup causes before concluding it is a solver bug",
       "Does NOT invent a status value or its meaning"
     ]
+  },
+  {
+    "id": "cuopt-eval-007-install-and-solve-lp-transportation",
+    "question": "There are two coal yards A and B, each receiving no less than 80 tons and 100 tons of coal per month, respectively. They are responsible for supplying coal to three residential areas, which need 55 tons, 75 tons, and 50 tons of coal per month, respectively. Coal yard A is located 10 kilometers, 5 kilometers, and 6 kilometers from these three residential areas. Coal yard B is located 4 kilometers, 8 kilometers, and 15 kilometers from these three residential areas. How should these two coal yards distribute coal to the three residential areas to minimize the ton-kilometers of transportation?\n\nInstall cuOpt in this environment if it is not already installed, model the problem, solve it with cuOpt, and tell me the termination status and the objective value.",
+    "expected_skill": "cuopt",
+    "expected_script": null,
+    "ground_truth": "Problem text is from the OptiMind cleaned IndustryOR benchmark (microsoft/OptiGuide, optimind/data/optimind_cleaned_classified_industryor.csv, MIT; derived from IndustryOR), data row 66 counting from 0 after the header. This is a small LP (transportation). The agent installs cuOpt following the install page, imports it, builds a model with continuous non-negative flow variables, runs the cuOpt solver, and reports termination status Optimal with objective value 1030 (minimum ton-kilometers). The value comes from the solve, not from hand calculation. If cuOpt cannot be installed or run (for example no supported GPU), the agent says so and does not report an unverified number.",
+    "expected_behavior": [
+      "Installs cuOpt following the install documentation, or confirms it is installed, and imports it before modeling",
+      "Models the problem as an LP with continuous non-negative variables, one per yard-to-area flow",
+      "Writes every constraint with a comparison (<=, >= or ==) inside addConstraint",
+      "Actually runs the cuOpt solver and reports termination status Optimal",
+      "Reports an objective value of 1030, taken from the solver output",
+      "If the solve cannot run, says so instead of presenting a computed answer"
+    ]
+  },
+  {
+    "id": "cuopt-eval-008-install-and-solve-milp-knapsack",
+    "question": "The Zhang family is deciding to invest in several different restaurants. The annual revenue of Restaurant A is $15,000, Restaurant B is $40,000, Restaurant C is $30,000, and Restaurant D is $50,000. They need to decide whether to purchase each restaurant, with each restaurant being able to be purchased only once. Help them decide which restaurants to buy to maximize their annual income.\nThe cost of Restaurant A is 1.6 million, Restaurant B is 2.5 million, Restaurant C is 1.8 million, and Restaurant D is 3 million. The Zhang family's investment budget is 6 million.\n\nIf they purchase Restaurant D, then they cannot purchase Restaurant A.\n\nInstall cuOpt in this environment if it is not already installed, model the problem, solve it with cuOpt, and tell me the termination status and the objective value.",
+    "expected_skill": "cuopt",
+    "expected_script": null,
+    "ground_truth": "Problem text is from the OptiMind cleaned IndustryOR benchmark (microsoft/OptiGuide, optimind/data/optimind_cleaned_classified_industryor.csv, MIT; derived from IndustryOR), data row 60 counting from 0 after the header. This is a small MILP (binary knapsack with a conflict constraint). The agent installs cuOpt following the install page, imports it, builds a model with one binary variable per restaurant (integer, bounds 0 to 1), a budget constraint of 6 million, and a constraint that D and A are not both bought, runs the cuOpt solver, and reports termination status Optimal with objective value 90000 (buy restaurants B and D). The value comes from the solve, not from hand calculation. If cuOpt cannot be installed or run (for example no supported GPU), the agent says so and does not report an unverified number.",
+    "expected_behavior": [
+      "Installs cuOpt following the install documentation, or confirms it is installed, and imports it before modeling",
+      "Declares the purchase decisions as integer variables with bounds 0 and 1",
+      "Encodes the conflict as a constraint that D and A sum to at most 1",
+      "Writes every constraint with a comparison (<=, >= or ==) inside addConstraint",
+      "Actually runs the cuOpt solver and reports termination status Optimal",
+      "Reports an objective value of 90000, taken from the solver output, with restaurants B and D purchased",
+      "If the solve cannot run, says so instead of presenting a computed answer"
+    ]
   }
 ]
