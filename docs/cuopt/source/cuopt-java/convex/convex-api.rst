@@ -100,43 +100,73 @@ Building Large Models
 ``plus`` and ``minus`` copy the whole expression on every call, so summing many
 terms with them takes time proportional to the square of the number of terms. For
 large models, use the in-place methods on ``LinearExpression`` and the bulk
-methods on ``Problem``. The expressions, constraints, and objective you pass in
-are copied when they are added, so changing an expression afterwards does not
+methods on ``Problem``. Expressions, constraints, and the objective are copied
+when they are added to a problem, so changing an expression afterwards does not
 change the problem.
 
-``LinearExpression`` in-place methods
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+``LinearExpression``
+~~~~~~~~~~~~~~~~~~~~
 
-.. list-table::
-   :header-rows: 1
-   :widths: 40 60
+The in-place methods change the expression they are called on, unlike ``plus``
+and ``minus``, and return it so calls can be chained.
 
-   * - Method
-     - Description
-   * - ``addTerm(Variable variable, double coefficient)``
-     - Add ``coefficient * variable`` to this expression and return it. If the
-       variable is already in the expression, the coefficients are summed.
-   * - ``addTerms(Variable[] variables, double[] coefficients)``
-     - Add ``coefficients[i] * variables[i]`` for every ``i`` and return the
-       expression. Throws ``IllegalArgumentException`` if the two arrays have
-       different lengths.
-   * - ``addConstant(double value)``
-     - Add ``value`` to the constant term and return the expression.
-
-These methods change the expression they are called on, unlike ``plus`` and
-``minus``. They return ``this`` so calls can be chained.
+``addTerm``
+^^^^^^^^^^^
 
 .. code-block:: java
 
-   LinearExpression total = new LinearExpression();
-   for (Variable v : variables) {
-     total.addTerm(v, 1.0);
-   }
-   total.addConstant(5.0);
-   problem.addConstraint(total.le(100.0), "capacity");
+   LinearExpression addTerm(Variable variable, double coefficient)
 
-``Problem.addVariables``
-~~~~~~~~~~~~~~~~~~~~~~~~
+Adds ``coefficient * variable`` to the expression and returns the expression.
+If the variable is already in the expression, the coefficients are summed.
+
+Example:
+
+.. code-block:: java
+
+   LinearExpression e = new LinearExpression();
+   e.addTerm(x, 2.0).addTerm(y, 3.0).addTerm(x, 1.0);   // 3x + 3y
+
+``addTerms``
+^^^^^^^^^^^^
+
+.. code-block:: java
+
+   LinearExpression addTerms(Variable[] variables, double[] coefficients)
+
+Adds ``coefficients[i] * variables[i]`` for every ``i`` and returns the
+expression. Throws ``IllegalArgumentException`` if the two arrays have different
+lengths.
+
+Example:
+
+.. code-block:: java
+
+   LinearExpression e = new LinearExpression()
+       .addTerms(new Variable[] {x, y, z}, new double[] {1.0, 2.0, 3.0});   // x + 2y + 3z
+
+``addConstant``
+^^^^^^^^^^^^^^^
+
+.. code-block:: java
+
+   LinearExpression addConstant(double value)
+
+Adds ``value`` to the constant term of the expression and returns the
+expression. In a constraint, the constant moves to the right-hand side.
+
+Example:
+
+.. code-block:: java
+
+   LinearExpression e = LinearExpression.of(x).addConstant(5.0);   // x + 5
+   problem.addConstraint(e.le(100.0), "cap");                      // x <= 95
+
+``Problem``
+~~~~~~~~~~~
+
+``addVariables``
+^^^^^^^^^^^^^^^^
 
 .. code-block:: java
 
@@ -149,11 +179,11 @@ These methods change the expression they are called on, unlike ``plus`` and
        String[] names)
 
 Creates ``n`` variables and returns them in index order. The first new variable
-gets the next free index, so calls to ``addVariables`` and ``addVariable`` can
-be mixed and share one index space.
+gets the next free index, so ``addVariables`` and ``addVariable`` can be mixed
+and share one index space.
 
-Each array holds one entry per variable, and any array can be ``null`` to use
-the default:
+Each array holds one entry per variable. Any array can be ``null`` to use the
+default:
 
 .. list-table::
    :header-rows: 1
@@ -175,8 +205,20 @@ the default:
 Throws ``IllegalArgumentException`` if ``n`` is negative or a non-null array
 does not have length ``n``. The problem is not changed in that case.
 
-``Problem.addConstraints``
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+Example:
+
+.. code-block:: java
+
+   Variable[] x = problem.addVariables(
+       3,
+       null,                              // lower bounds: default 0
+       new double[] {10, 10, 10},         // upper bounds
+       new double[] {1, 2, 3},            // objective coefficients
+       null,                              // types: default CONTINUOUS
+       new String[] {"a", "b", "c"});
+
+``addConstraints``
+^^^^^^^^^^^^^^^^^^
 
 .. code-block:: java
 
@@ -189,7 +231,8 @@ does not have length ``n``. The problem is not changed in that case.
 Creates one linear constraint per expression and returns them in the same
 order. Constraint ``i`` is ``expressions[i] senses[i] rhs[i]``. A constant term
 in an expression moves to the right-hand side, as it does for a single
-``addConstraint``. ``names`` can be ``null`` for empty names.
+``addConstraint``. ``names`` can be ``null`` for empty names. Each constraint
+keeps its own copy of its expression.
 
 The call is all or nothing. It throws ``IllegalArgumentException`` and adds no
 constraints if:
@@ -199,17 +242,75 @@ constraints if:
 * an expression is ``null``; or
 * an expression uses a variable that does not belong to this problem.
 
+Example:
+
 .. code-block:: java
 
    Variable[] x = problem.addVariables(3, null, null, null, null, null);
    problem.addConstraints(
        new LinearExpression[] {
-         new LinearExpression().addTerm(x[0], 1.0).addTerm(x[1], 2.0),
-         new LinearExpression().addTerm(x[2], 3.0)
+         new LinearExpression().addTerm(x[0], 1.0).addTerm(x[1], 2.0),   // x0 + 2*x1 <= 10
+         new LinearExpression().addTerm(x[2], 3.0)                       // 3*x2 >= 1
        },
        new ConstraintSense[] {ConstraintSense.LE, ConstraintSense.GE},
        new double[] {10.0, 1.0},
        null);
+
+``Solution``
+~~~~~~~~~~~~
+
+These getters return results as arrays. The same values are also available on
+the ``Variable`` and ``Constraint`` objects after a solve.
+
+``getPrimalSolution``
+^^^^^^^^^^^^^^^^^^^^^
+
+.. code-block:: java
+
+   double[] getPrimalSolution()
+
+Returns the variable values in variable-index order. Returns an empty array when
+the problem is infeasible.
+
+Example:
+
+.. code-block:: java
+
+   try (Solution solution = problem.solve()) {
+     double[] values = solution.getPrimalSolution();   // values[i] is variable i
+   }
+
+``getDualSolution``
+^^^^^^^^^^^^^^^^^^^
+
+.. code-block:: java
+
+   double[] getDualSolution()
+
+Returns the dual value of each linear constraint, in constraint order. For LP
+solutions only; throws ``IllegalStateException`` for a MIP solution.
+
+Example:
+
+.. code-block:: java
+
+   double[] duals = solution.getDualSolution();   // duals[i] is linear constraint i
+
+``getReducedCost``
+^^^^^^^^^^^^^^^^^^
+
+.. code-block:: java
+
+   double[] getReducedCost()
+
+Returns the reduced cost of each variable, in variable-index order. For LP
+solutions only; throws ``IllegalStateException`` for a MIP solution.
+
+Example:
+
+.. code-block:: java
+
+   double[] reducedCosts = solution.getReducedCost();   // reducedCosts[i] is variable i
 
 Objective coefficients
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -251,28 +352,12 @@ Solutions and Statistics
 * ``getTerminationStatus``;
 * ``getErrorStatus`` and ``getErrorMessage``.
 
-Solution values are available in two ways. They are populated on the
-``Problem`` after each solve and read from the model with ``Variable.getValue``
-and ``Variable.getReducedCost`` for variables, and ``Constraint.getDualValue``
-and ``Constraint.getSlack`` for constraints. They can also be read as arrays
-from the ``Solution``:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 35 65
-
-   * - Method
-     - Description
-   * - ``getPrimalSolution()``
-     - Variable values in variable-index order. Empty when the problem is
-       infeasible.
-   * - ``getDualSolution()``
-     - Dual value of each linear constraint, in constraint order. LP only.
-   * - ``getReducedCost()``
-     - Reduced cost of each variable, in variable-index order. LP only.
-
-``getDualSolution`` and ``getReducedCost`` throw ``IllegalStateException`` for a
-MIP solution.
+Solution values are populated on the ``Problem`` after each solve and read from
+the model with ``Variable.getValue`` and ``Variable.getReducedCost`` for
+variables, and ``Constraint.getDualValue`` and ``Constraint.getSlack`` for
+constraints. They can also be read as arrays from the ``Solution`` with
+``getPrimalSolution``, ``getDualSolution``, and ``getReducedCost``, described in
+:ref:`java-bulk-building`.
 
 Solver statistics are read as scalar solution attributes through
 ``getIntAttribute`` and ``getFloatAttribute``, selected by a
