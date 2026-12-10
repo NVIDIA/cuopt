@@ -13,6 +13,7 @@
 #include <branch_and_bound/mip_node.hpp>
 #include <branch_and_bound/node_queue.hpp>
 #include <branch_and_bound/symmetry.hpp>
+#include <branch_and_bound/utils.hpp>
 
 #include <dual_simplex/basis_updates.hpp>
 
@@ -28,7 +29,9 @@ class pseudo_costs_t;
 
 template <typename i_t, typename f_t>
 struct branch_and_bound_stats_t {
-  f_t start_time                         = 0.0;
+  f_t start_time                   = 0.0;
+  omp_atomic_t<i_t> integer_pivots = 0;
+
   omp_atomic_t<f_t> total_lp_solve_time  = 0.0;
   omp_atomic_t<int64_t> nodes_explored   = 0;
   omp_atomic_t<int64_t> nodes_unexplored = 0;
