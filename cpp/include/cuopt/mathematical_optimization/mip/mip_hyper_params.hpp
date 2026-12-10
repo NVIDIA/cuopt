@@ -101,6 +101,11 @@ struct mip_hyper_params_t {
   // Limit of the total number of simplex iterations in B&B
   std::int64_t bnb_simplex_iteration_limit = std::numeric_limits<std::int64_t>::max();
 
+  // Also report the valid lower bound from PDLP's dual iterate every 1000 iterations while the
+  // root LP is solving (pdlp/dual_bound.cuh). The bound is always computed once from the dual the
+  // root LP returns; this adds the periodic evaluations and logs each improvement.
+  bool bnb_root_pdlp_dual_bound = false;
+
   // ---------------------------------------------------------------------------------------------
   // Diving
   // ---------------------------------------------------------------------------------------------
@@ -178,6 +183,22 @@ struct mip_hyper_params_t {
 
   // Run CPU FJ over the sub-MIP
   bool submip_enable_cpufj = true;
+
+  // ---------------------------------------------------------------------------------------------
+  // Bound Propagation
+  // ---------------------------------------------------------------------------------------------
+
+  // A continuous bound must cut off at least this fraction of the variable's domain.
+  f_t bound_prop_min_domain_reduction = 0.3;
+
+  // Smallest absolute change accepted for a continuous bound, in units of primal_tol.
+  f_t bound_prop_min_abs_step_factor = 1e3;
+
+  // Smallest change accepted for an integer bound, relative to the bound's magnitude.
+  f_t bound_prop_min_rel_integer_step = 1e-3;
+
+  // A variable tightened more than this many times in one propagation call is not queued again.
+  i_t bound_prop_max_tightenings_per_var = 50;
 };
 
 }  // namespace cuopt::mathematical_optimization::mip
