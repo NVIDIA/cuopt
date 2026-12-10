@@ -239,7 +239,11 @@ class pdlp_solver_t {
   bool is_distributed_master() const;
 
  private:
-  void compute_fixed_error(std::vector<int>& has_restarted);
+  void compute_fixed_error();
+  // Finalize the fixed-point error from the just-taken major step: handles the batch-mode
+  // COL/ROW transposes required by compute_fixed_error and then calls it (which may clear
+  // entries of has_restarted_).
+  void finalize_fixed_point_error();
 
   pdlp_warm_start_data_t<i_t, f_t> get_filled_warmed_start_data();
 
@@ -255,9 +259,7 @@ class pdlp_solver_t {
   bool prepare_average_solution();
   void unscale_iterates_for_evaluation(bool include_average);
   void scale_iterates_for_solver(bool include_average);
-  void pdlp_try_restart(bool is_major_iteration,
-                        bool artificial_restart,
-                        std::vector<int>& has_restarted);
+  void pdlp_try_restart(bool is_major_iteration, bool artificial_restart);
 
   // Initial scaling strategy
   pdlp::pdlp_initial_scaling_strategy_t<i_t, f_t> initial_scaling_strategy_;
@@ -268,6 +270,10 @@ class pdlp_solver_t {
 
   // Restart strategy
   pdlp::pdlp_restart_strategy_t<i_t, f_t> restart_strategy_;
+  // Per-iteration scratch: true (1) for each climber that restarted this outer iteration.
+  // Written by pdlp_try_restart (via restart_strategy_.compute_restart) and consumed/cleared by
+  // compute_fixed_error. Reset at the top of every outer iteration in run_solver.
+  std::vector<int> has_restarted_;
   // Termination strategy
   pdlp::pdlp_termination_strategy_t<i_t, f_t> average_termination_strategy_;
   pdlp::pdlp_termination_strategy_t<i_t, f_t> current_termination_strategy_;
