@@ -204,6 +204,38 @@ def test_update_quadratic_objective_around_removed_column(capfd):
     with pytest.raises(Exception, match="presolve fixed"):
         _update(model, ([3.0, 0.5, 1.0], [0, 1, 2], [0, 1, 2, 3]))
 
+    # Presolve drops the only Q entry, leaving barrier Q empty.
+    only_removed = ([3.0], [2], [0, 0, 0, 1])
+    model2 = _build(only_removed, rows=EMPTY_COLUMN)
+    assert _solve(model2, settings, capfd)[0].get_termination_reason() == (
+        "Optimal"
+    )
+    _update(model2, only_removed)
+    reused, log = _solve(model2, settings, capfd)
+    assert REUSE_LOG in log
+    _assert_matches_oracle(reused, _oracle(only_removed, rows=EMPTY_COLUMN))
+
+
+def test_update_quadratic_objective_with_negated_variable(capfd):
+    """Coupled Q with a negated variable (-inf < x0 <= -1) and shifted bound."""
+    rows = dict(
+        ROWS,
+        values=[-1.0, 1.0, 1.0, -1.0, -1.0],
+        lower=[-np.inf, 0.5, 0.0],
+        upper=[-1.0, 10.0, 10.0],
+    )
+    settings = _sequence_settings()
+    model = _build(COUPLED_Q["first"], rows=rows)
+    first, log = _solve(model, settings, capfd)
+    assert first.get_termination_reason() == "Optimal"
+    assert "variables with no lower bound" in log
+
+    for q in COUPLED_Q["updates"]:
+        _update(model, q)
+        reused, log = _solve(model, settings, capfd)
+        assert REUSE_LOG in log
+        _assert_matches_oracle(reused, _oracle(q, rows=rows))
+
 
 def _cached_model(q, capfd):
     settings = _sequence_settings()

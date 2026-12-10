@@ -241,12 +241,7 @@ cdef class DataModel:
         self.b = new_b
 
     def update_quadratic_objective(self, Q_values, Q_indices, Q_offsets):
-        """Update the quadratic objective matrix (user-space CSR ``Q``).
-
-        Always writes the DataModel Q, and additionally crushes it into the
-        barrier cache when this model owns one. Crush runs first so an
-        error leaves the DataModel Q unchanged.
-        """
+        """Update user-space CSR ``Q`` and crush it into the barrier cache if owned."""
         cdef barrier_cache_t[int, double]* cache
         cdef double[::1] values_view
         cdef int[::1] indices_view
@@ -273,7 +268,6 @@ cdef class DataModel:
             offsets_view = np.ascontiguousarray(new_offsets, dtype=np.int32)
             if values_view.shape[0] > 0:
                 values_ptr = &values_view[0]
-            if indices_view.shape[0] > 0:
                 indices_ptr = &indices_view[0]
             if offsets_view.shape[0] > 0:
                 offsets_ptr = &offsets_view[0]

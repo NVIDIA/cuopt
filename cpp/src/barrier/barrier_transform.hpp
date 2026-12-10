@@ -463,18 +463,12 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
       "update_quadratic_objective: Q_offsets length must be the cached problem column count "
       "plus one.");
   }
-  bool valid_csr =
-    offsets[0] == 0 && offsets[n] == nnz && (nnz == 0 || (values != nullptr && indices != nullptr));
-  for (i_t r = 0; valid_csr && r < n; ++r) {
-    valid_csr = offsets[r + 1] >= offsets[r];
-  }
-  for (i_t p = 0; valid_csr && p < nnz; ++p) {
-    valid_csr = indices[p] >= 0 && indices[p] < n;
-  }
-  if (!valid_csr) {
-    throw std::invalid_argument("update_quadratic_objective: Q is not a valid CSR matrix.");
+  if (nnz > 0 && (values == nullptr || indices == nullptr)) {
+    throw std::invalid_argument(
+      "update_quadratic_objective: Q_values and Q_indices cannot be null.");
   }
 
+  // Symmetrize H = Q + Q^T and negate for maximization.
   std::vector<f_t> h_values;
   std::vector<i_t> h_indices;
   std::vector<i_t> h_offsets;
@@ -487,51 +481,47 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
 
   // Presolved column -> original column, through empty-column removal and then free-variable
   // substitution. Without cones the user columns lead the original ones, so they share indices.
-  auto const& info       = xf.presolve_info;
-  const i_t num_cols     = xf.barrier_lp->num_cols;
-  const bool substituted = !info.free_variable_eliminations.empty();
+  auto const& info   = xf.presolve_info;
+  const i_t num_cols = xf.barrier_lp->num_cols;
   std::vector<i_t> to_original(num_cols);
-  std::vector<i_t> to_presolved(xf.original_num_cols, -1);
   for (i_t k = 0; k < num_cols; ++k) {
-    i_t j = substituted ? info.free_elimination_remaining_variables[k] : k;
+    i_t j = k;
+    if (!info.free_elimination_remaining_variables.empty()) {
+      j = info.free_elimination_remaining_variables[j];
+    }
     if (!info.remaining_variables.empty()) { j = info.remaining_variables[j]; }
-    to_original[k]  = j;
-    to_presolved[j] = k;
+    to_original[k] = j;
   }
 
   // Presolve fixed each removed column from c_j and q_jj alone, which the cache cannot redo.
-  std::vector<i_t> removed_slot(xf.original_num_cols, -1);
+  // H is symmetric, so any coupling to a removed variable j also appears in row j of H.
+  i_t removed_nnz = 0;
   for (std::size_t k = 0; k < info.removed_variables.size(); ++k) {
-    removed_slot[info.removed_variables[k]] = static_cast<i_t>(k);
-  }
-  std::vector<f_t> removed_diag(info.removed_variables.size(), 0.0);
-  i_t kept_nnz = 0;
-  for (i_t r = 0; r < n; ++r) {
-    for (i_t p = h_offsets[r]; p < h_offsets[r + 1]; ++p) {
-      const i_t c = h_indices[p];
-      if (to_presolved[r] >= 0 && to_presolved[c] >= 0) {
-        ++kept_nnz;
-      } else if (r == c && removed_slot[r] >= 0) {
-        removed_diag[removed_slot[r]] += h_values[p];
-      } else {
+    const i_t j = info.removed_variables[k];
+    f_t diag    = 0.0;
+    for (i_t p = h_offsets[j]; p < h_offsets[j + 1]; ++p) {
+      if (h_indices[p] != j) {
         throw std::invalid_argument(
           "update_quadratic_objective: Q couples a variable that presolve removed; run a full "
           "Solve.");
       }
+      diag += h_values[p];
+      ++removed_nnz;
     }
-  }
-  if (removed_diag != xf.removed_variable_q_diag) {
-    throw std::invalid_argument(
-      "update_quadratic_objective: Q changes the diagonal of a variable presolve fixed; run a "
-      "full Solve.");
+    if (diag != xf.removed_variable_q_diag[k]) {
+      throw std::invalid_argument(
+        "update_quadratic_objective: Q changes the diagonal of a variable presolve fixed; run a "
+        "full Solve.");
+    }
   }
 
   const char* pattern_error =
     "update_quadratic_objective: Q + Q^T must keep the sparsity pattern of the cached quadratic "
     "objective.";
   const i_t q_nnz = Q.row_start[Q.m];
-  if (kept_nnz != q_nnz) { throw std::invalid_argument(pattern_error); }
+  if (h_offsets[n] - removed_nnz != q_nnz) { throw std::invalid_argument(pattern_error); }
 
+  // Track sign flips from variables negated during presolve (-inf < x <= u).
   std::vector<f_t> sign(xf.original_num_cols, 1.0);
   for (i_t j : info.negated_variables) {
     sign[j] = -1.0;
@@ -539,6 +529,8 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
   auto const& lower  = info.removed_lower_bounds;
   auto const& scales = xf.column_scales;
 
+  // Match sparsity pattern row-by-row, apply sign flips and column scaling, and accumulate
+  // the linear/constant shifts induced by lower-bound translation (x = x' + l).
   crushed_quadratic_objective_t<i_t, f_t> crushed;
   crushed.values.resize(q_nnz);
   crushed.objective_delta.assign(num_cols, 0.0);
@@ -547,32 +539,33 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
   for (i_t row = 0; row < Q.m; ++row) {
     if (Q.row_start[row] == Q.row_start[row + 1]) { continue; }
     const i_t orig_row = to_original[row];
+    // Scatter row orig_row of H into dense workspace for O(1) lookup.
     for (i_t p = h_offsets[orig_row]; p < h_offsets[orig_row + 1]; ++p) {
       mark[h_indices[p]]  = orig_row;
       h_row[h_indices[p]] = h_values[p];
     }
+    // Verify each cached entry exists in H, write its scaled value, and sum the Q*l delta.
+    f_t row_delta = 0.0;
     for (i_t p = Q.row_start[row]; p < Q.row_start[row + 1]; ++p) {
       const i_t col      = Q.j[p];
       const i_t orig_col = to_original[col];
       if (mark[orig_col] != orig_row) { throw std::invalid_argument(pattern_error); }
       const f_t scale   = scales[row] * scales[col];
       const f_t q_new   = sign[orig_row] * sign[orig_col] * h_row[orig_col];
-      const f_t q_delta = q_new - Q.x[p] * scale;
       crushed.values[p] = q_new / scale;
-      if (!lower.empty()) {
-        crushed.objective_delta[row] += q_delta * lower[orig_col];
-        crushed.obj_constant_delta += 0.5 * q_delta * lower[orig_row] * lower[orig_col];
-      }
+      if (!lower.empty()) { row_delta += (q_new - Q.x[p] * scale) * lower[orig_col]; }
     }
-  }
-  for (i_t j = 0; j < num_cols; ++j) {
-    crushed.objective_delta[j] /= scales[j];
+    // Scale the linear shift for this row and add its contribution to the constant offset.
+    if (!lower.empty()) {
+      crushed.objective_delta[row] = row_delta / scales[row];
+      crushed.obj_constant_delta += 0.5 * row_delta * lower[orig_row];
+    }
   }
 
   // The barrier checks a diagonal Q for this only when it builds its workspace.
   if (Q.is_diagonal()) {
     for (f_t value : crushed.values) {
-      if (value < 0.0) {
+      if (!(value >= 0.0)) {
         throw std::invalid_argument(
           "update_quadratic_objective: Q is not positive semidefinite (negative diagonal entry).");
       }

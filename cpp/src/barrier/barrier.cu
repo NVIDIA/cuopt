@@ -650,7 +650,19 @@ class iteration_data_t {
     {
       raft::common::nvtx::range scope("Barrier: LP Data: Q setup");
       if (has_Q) {
-        load_Q_diagonal(lp.num_cols);
+        Qdiag.resize(lp.num_cols, 0.0);
+
+        for (i_t j = 0; j < Q.n; j++) {
+          const i_t col_start = Q.col_start[j];
+          const i_t col_end   = Q.col_start[j + 1];
+          for (i_t p = col_start; p < col_end; p++) {
+            const i_t i = Q.i[p];
+            if (j == i) {
+              Qdiag[j] = Q.x[p];
+              break;
+            }
+          }
+        }
 
         Q_diagonal = Q.is_diagonal();
 
@@ -956,7 +968,7 @@ class iteration_data_t {
 
     {
       raft::common::nvtx::range fun_scope("Barrier: reset diagonal scaling");
-      const bool has_Q        = Q.n > 0;
+      const bool has_Q        = !Q.x.empty();
       const bool has_soc      = has_cones();
       const bool adaptive_reg = should_use_adaptive_regularization(settings, has_soc);
       primal_perturb          = (settings.barrier_primal_regularization >= 0)
@@ -1005,41 +1017,27 @@ class iteration_data_t {
     return true;
   }
 
-  void load_Q_diagonal(i_t num_cols)
-  {
-    Qdiag.assign(num_cols, 0.0);
-    for (i_t j = 0; j < Q.n; j++) {
-      const i_t col_start = Q.col_start[j];
-      const i_t col_end   = Q.col_start[j + 1];
-      for (i_t p = col_start; p < col_end; p++) {
-        if (Q.i[p] == j) {
-          Qdiag[j] = Q.x[p];
-          break;
-        }
-      }
-    }
-  }
-
   // Q has new values on the same pattern; update every copy derived from it.
   void refresh_quadratic_objective()
   {
-    load_Q_diagonal(static_cast<i_t>(c.size()));
-    raft::copy(d_Q_diag_.data(), Qdiag.data(), Qdiag.size(), stream_view_);
+    if (Q.x.empty()) { return; }
 
-    // device_Q_csc_ may order a column's entries differently from Q (the GPU scaling adopts its
-    // CSR arrays), so place each value by row.
+    // device_Q_csc_ may order a column's entries differently from Q (GPU scaling adopts CSR).
     const auto device_col_start = cuopt::host_copy(device_Q_csc_.col_start, stream_view_);
     const auto device_rows      = cuopt::host_copy(device_Q_csc_.i, stream_view_);
     std::vector<f_t> device_values(device_rows.size());
     std::vector<f_t> column(Q.m, 0.0);
+    Qdiag.assign(c.size(), 0.0);
     for (i_t j = 0; j < Q.n; ++j) {
       for (i_t p = Q.col_start[j]; p < Q.col_start[j + 1]; ++p) {
         column[Q.i[p]] = Q.x[p];
+        if (Q.i[p] == j) { Qdiag[j] = Q.x[p]; }
       }
       for (i_t p = device_col_start[j]; p < device_col_start[j + 1]; ++p) {
         device_values[p] = column[device_rows[p]];
       }
     }
+    raft::copy(d_Q_diag_.data(), Qdiag.data(), Qdiag.size(), stream_view_);
     raft::copy(device_Q_csc_.x.data(), device_values.data(), device_values.size(), stream_view_);
 
     if (use_augmented) { refresh_augmented_Q_values(); }
@@ -1050,28 +1048,25 @@ class iteration_data_t {
   // holds the Q entries left of the diagonal, the diagonal, then the Q entries right of it.
   void refresh_augmented_Q_values()
   {
-    thrust::for_each_n(rmm::exec_policy(handle_ptr->get_stream()),
+    thrust::for_each_n(rmm::exec_policy(stream_view_),
                        thrust::make_counting_iterator<i_t>(0),
                        A.n,
                        [aug_x         = cuopt::make_span(device_augmented.x),
                         aug_row_start = cuopt::make_span(device_augmented.row_start),
-                        diag_indices  = cuopt::make_span(d_augmented_diagonal_indices_),
-                        q_col_start   = cuopt::make_span(device_Q_csc_.col_start),
-                        q_rows        = cuopt::make_span(device_Q_csc_.i),
-                        q_x           = cuopt::make_span(device_Q_csc_.x)] __device__(i_t row) {
+                        Qv            = device_Q_csc_.view()] __device__(i_t row) {
                          i_t q           = aug_row_start[row];
-                         i_t qp          = q_col_start[row];
-                         const i_t q_end = q_col_start[row + 1];
-                         for (; qp < q_end && q_rows[qp] < row; ++qp) {
-                           aug_x[q++] = -q_x[qp];
+                         i_t p           = Qv.col_start[row];
+                         const i_t p_end = Qv.col_start[row + 1];
+                         for (; p < p_end && Qv.i[p] < row; ++p) {
+                           aug_x[q++] = -Qv.x[p];
                          }
-                         if (qp < q_end && q_rows[qp] == row) { ++qp; }
-                         q = diag_indices[row] + 1;
-                         for (; qp < q_end; ++qp) {
-                           aug_x[q++] = -q_x[qp];
+                         if (p < p_end && Qv.i[p] == row) { ++p; }
+                         ++q;
+                         for (; p < p_end; ++p) {
+                           aug_x[q++] = -Qv.x[p];
                          }
                        });
-    RAFT_CHECK_CUDA(handle_ptr->get_stream().get());
+    RAFT_CHECK_CUDA(stream_view_.get());
   }
 
   bool has_cones() const { return cones_.has_value(); }
