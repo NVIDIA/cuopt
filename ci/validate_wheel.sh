@@ -18,35 +18,34 @@ PYDISTCHECK_ARGS=(
     --inspect
 )
 
-# PyPI hard limit is 1GiB, but try to keep these as small as possible
+# PyPI hard limit is 1GiB, but keep these as small as possible.
 if [[ "${package_dir}" == "python/libcuopt" ]]; then
+    PYDISTCHECK_ARGS+=(
+        --max-allowed-size-compressed '50Mi'
+    )
+elif [[ "${package_dir}" == "python/libcuopt_routing" ]]; then
     if [[ "${RAPIDS_CUDA_MAJOR}" == "12" ]]; then
         PYDISTCHECK_ARGS+=(
-            --max-allowed-size-compressed '725Mi'
+            --max-allowed-size-compressed '200Mi'
         )
     else
         PYDISTCHECK_ARGS+=(
-            --max-allowed-size-compressed '550Mi'
+            --max-allowed-size-compressed '150Mi'
         )
     fi
-elif [[ "${package_dir}" == "python/libcuopt_mathopt" ]] || \
-     [[ "${package_dir}" == "python/libcuopt_routing" ]]; then
-    # Each is strictly smaller than the combined libcuopt wheel was, so its limits are a
-    # safe ceiling. Worth tightening once CI reports the real compressed sizes.
+elif [[ "${package_dir}" == "python/libcuopt_mathopt" ]]; then
     if [[ "${RAPIDS_CUDA_MAJOR}" == "12" ]]; then
         PYDISTCHECK_ARGS+=(
-            --max-allowed-size-compressed '725Mi'
+            --max-allowed-size-compressed '225Mi'
         )
     else
         PYDISTCHECK_ARGS+=(
-            --max-allowed-size-compressed '550Mi'
+            --max-allowed-size-compressed '175Mi'
         )
     fi
 elif [[ "${package_dir}" == "python/libcuopt_client" ]]; then
-    # No CUDA kernels: libcuopt_client.so is single-digit MB, so anything near the other
-    # limits would mean something got vendored into it that should not have been.
     PYDISTCHECK_ARGS+=(
-        --max-allowed-size-compressed '50Mi'
+        --max-allowed-size-compressed '15Mi'
     )
 elif [[ "${package_dir}" != "python/cuopt" ]] && \
      [[ "${package_dir}" != "python/cuopt/cuopt/linear_programming" ]] && \

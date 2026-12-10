@@ -39,9 +39,9 @@
   function pipInstall(pkg, cudaSuffix, version, nightly) {
     var name = pkg + (cudaSuffix ? "-" + cudaSuffix : "");
     var flags = nightly
-      ? "--pre --extra-index-url=https://pypi.nvidia.com --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/"
-      : "--extra-index-url=https://pypi.nvidia.com";
-    return "pip install " + flags + " '" + name + "==" + version + ".*'";
+      ? "--pre --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ "
+      : "";
+    return "pip install " + flags + "'" + name + "==" + version + ".*'";
   }
 
   function condaInstall(pkg, version, cudaVersion, nightly) {
@@ -87,21 +87,21 @@
       pip: {
         stable: {
           cu12:
-            "pip install --extra-index-url=https://pypi.nvidia.com 'cuopt-cu12==" +
+            "pip install 'cuopt-cu12==" +
             V +
             ".*'",
           cu13:
-            "pip install --extra-index-url=https://pypi.nvidia.com 'cuopt-cu13==" +
+            "pip install 'cuopt-cu13==" +
             V +
             ".*'",
         },
         nightly: {
           cu12:
-            "pip install --pre --extra-index-url=https://pypi.nvidia.com --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ 'cuopt-cu12==" +
+            "pip install --pre --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ 'cuopt-cu12==" +
             V_NEXT +
             ".*'",
           cu13:
-            "pip install --pre --extra-index-url=https://pypi.nvidia.com --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ 'cuopt-cu13==" +
+            "pip install --pre --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ 'cuopt-cu13==" +
             V_NEXT +
             ".*'",
         },
@@ -134,21 +134,21 @@
       pip: {
         stable: {
           cu12:
-            "pip install --extra-index-url=https://pypi.nvidia.com 'libcuopt-cu12==" +
+            "pip install 'libcuopt-cu12==" +
             V +
             ".*'",
           cu13:
-            "pip install --extra-index-url=https://pypi.nvidia.com 'libcuopt-cu13==" +
+            "pip install 'libcuopt-cu13==" +
             V +
             ".*'",
         },
         nightly: {
           cu12:
-            "pip install --pre --extra-index-url=https://pypi.nvidia.com --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ 'libcuopt-cu12==" +
+            "pip install --pre --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ 'libcuopt-cu12==" +
             V_NEXT +
             ".*'",
           cu13:
-            "pip install --pre --extra-index-url=https://pypi.nvidia.com --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ 'libcuopt-cu13==" +
+            "pip install --pre --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ 'libcuopt-cu13==" +
             V_NEXT +
             ".*'",
         },
@@ -181,13 +181,13 @@
       pip: {
         stable: {
           cu12:
-            "pip install --extra-index-url=https://pypi.nvidia.com 'nvidia-cuda-runtime-cu12==12.9.*' 'cuopt-server-cu12==" +
+            "pip install 'nvidia-cuda-runtime-cu12==12.9.*' 'cuopt-server-cu12==" +
             V +
             ".*' 'cuopt-sh-client==" +
             V_CONDA +
             ".*'",
           cu13:
-            "pip install --extra-index-url=https://pypi.nvidia.com 'nvidia-cuda-runtime==13.0.*' 'cuopt-server-cu13==" +
+            "pip install 'nvidia-cuda-runtime==13.0.*' 'cuopt-server-cu13==" +
             V +
             ".*' 'cuopt-sh-client==" +
             V_CONDA +
@@ -195,13 +195,13 @@
         },
         nightly: {
           cu12:
-            "pip install --pre --extra-index-url=https://pypi.nvidia.com --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ 'cuopt-server-cu12==" +
+            "pip install --pre --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ 'cuopt-server-cu12==" +
             V_NEXT +
             ".*' 'cuopt-sh-client==" +
             V_CONDA_NEXT +
             ".*'",
           cu13:
-            "pip install --pre --extra-index-url=https://pypi.nvidia.com --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ 'cuopt-server-cu13==" +
+            "pip install --pre --extra-index-url=https://pypi.anaconda.org/rapidsai-wheels-nightly/simple/ 'cuopt-server-cu13==" +
             V_NEXT +
             ".*' 'cuopt-sh-client==" +
             V_CONDA_NEXT +

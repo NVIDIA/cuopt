@@ -77,7 +77,6 @@ RUN \
     apt-get update \
     && apt-get install -y --no-install-recommends gcc libgomp1 \
     && python -m pip install \
-      --extra-index-url https://pypi.nvidia.com \
       --extra-index-url https://pypi.anaconda.org/rapidsai-wheels-nightly/simple \
       --no-cache-dir \
       "pyyaml" \
