@@ -956,8 +956,8 @@ class iteration_data_t {
   {
     // Dense-column ADAT solves do not use iterative refinement. A cached solve may
     // enable refinement later, but the selected linear system's dimensions stay fixed.
-    if (settings_.barrier_iterative_refinement && (use_augmented || n_dense_columns == 0) &&
-        !gmres_workspace_) {
+    if (settings_.barrier_iterative_refinement != CUOPT_BARRIER_ITERATIVE_REFINEMENT_OFF &&
+        (use_augmented || n_dense_columns == 0) && !gmres_workspace_) {
       gmres_workspace_.emplace(use_augmented ? augmented_system_size(A.n, A.m) : A.m, stream_view_);
     }
   }
@@ -2318,6 +2318,23 @@ class iteration_data_t {
   f_t dual_residual_norm_save;
   f_t complementarity_residual_norm_save;
 
+  dynamic_iterative_refinement_t<i_t, f_t> dynamic_ir;
+
+  bool dynamic_iterative_refinement() const
+  {
+    return settings_.barrier_iterative_refinement == CUOPT_BARRIER_ITERATIVE_REFINEMENT_DYNAMIC;
+  }
+
+  // Whether KKT solves are refined: always in the automatic and always-on modes, in dynamic mode
+  // once dynamic_ir switched on.
+  bool refine_kkt_solves() const
+  {
+    if (settings_.barrier_iterative_refinement == CUOPT_BARRIER_ITERATIVE_REFINEMENT_OFF) {
+      return false;
+    }
+    return !dynamic_iterative_refinement() || dynamic_ir.is_on();
+  }
+
   bool use_high_accuracy_ir_ = false;
 
   // KKT iterative-refinement tolerance. By default LP/QP use 1e-8 throughout, dense-cone problems
@@ -2722,7 +2739,7 @@ int barrier_solver_t<i_t, f_t>::initial_point(iteration_data_t<i_t, f_t>& data)
       }
     } op(data);
 
-    if (settings.barrier_iterative_refinement) {
+    if (data.refine_kkt_solves()) {
       const f_t ir_tol = data.kkt_ir_tol();
       iterative_refinement<i_t, f_t, op_t>(op, rhs, soln, ir_tol);
     }
@@ -3313,7 +3330,7 @@ i_t barrier_solver_t<i_t, f_t>::gpu_compute_search_direction(iteration_data_t<i_
         data_.chol->solve(b, x);
       }
     } op(data);
-    if (settings.barrier_iterative_refinement) {
+    if (data.refine_kkt_solves()) {
       raft::common::nvtx::range fun_scope("Barrier: iterative_refinement");
       const f_t ir_tol    = data.kkt_ir_tol();
       const f_t solve_err = iterative_refinement<i_t, f_t, op_t>(
@@ -3383,7 +3400,7 @@ i_t barrier_solver_t<i_t, f_t>::gpu_compute_search_direction(iteration_data_t<i_
       // GMRES can handle large, potentially ill-conditioned systems better than simple Richardson
       // or classical iterative refinement, at the potential cost of higher computational work and
       // memory. This is only used on the pure Schur-complement (n_dense_columns == 0).
-      if (settings.barrier_iterative_refinement && data.n_dense_columns == 0) {
+      if (data.refine_kkt_solves() && data.n_dense_columns == 0) {
         struct adat_op_t {
           adat_op_t(iteration_data_t<i_t, f_t>& data) : data_(data) {}
           iteration_data_t<i_t, f_t>& data_;
@@ -4557,7 +4574,8 @@ lp_status_t barrier_solver_t<i_t, f_t>::barrier_advanced_solve(f_t start_time,
       settings.log.printf("Adaptive regularization enabled\n");
     }
 
-    // IR tolerance state is per solve; a cached iteration_data still holds the previous solve's.
+    // Refinement state is per solve; a cached iteration_data still holds the previous solve's.
+    data.dynamic_ir            = dynamic_iterative_refinement_t<i_t, f_t>{};
     data.use_high_accuracy_ir_ = false;
 
     i_t initial_status = initial_point(data);
@@ -4909,6 +4927,14 @@ lp_status_t barrier_solver_t<i_t, f_t>::barrier_advanced_solve(f_t start_time,
                          data.cusparse_view_,
                          solution);
         return lp_status_t::OPTIMAL;
+      }
+
+      if (data.dynamic_iterative_refinement()) {
+        data.dynamic_ir.update(settings,
+                               relative_primal_residual,
+                               relative_dual_residual,
+                               relative_complementarity_residual,
+                               std::min(step_primal, step_dual));
       }
 
       // Check if the solution is getting worse
