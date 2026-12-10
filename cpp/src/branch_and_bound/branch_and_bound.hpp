@@ -35,7 +35,7 @@
 
 #include <cuopt/mathematical_optimization/pdlp/solver_settings.hpp>
 
-#include <mip_heuristics/root_heuristics.hpp>
+#include <branch_and_bound/root_heuristics.hpp>
 #include <presolve/third_party_presolve.hpp>
 
 #include <omp.h>
@@ -143,6 +143,14 @@ class branch_and_bound_t {
 
   // Set a solution based on the user problem during the course of the solve
   bool set_solution_from_heuristics(const std::vector<f_t>& solution, char symbol);
+
+  // Update the incumbent solution with the new feasible solution
+  // found during branch and bound.
+  void set_solution_from_worker(const simplex::lp_problem_t<i_t, f_t>& lp,
+                                f_t leaf_objective,
+                                const std::vector<f_t>& leaf_solution,
+                                i_t leaf_depth,
+                                search_strategy_t thread_type);
 
   // Apply a solution found by a CPU FJ worker.
   void set_solution_from_cpu_fj(f_t obj, const std::vector<f_t>& assignment, double work_units);
@@ -344,29 +352,12 @@ class branch_and_bound_t {
   // Set the final solution.
   void set_final_solution(simplex::mip_solution_t<i_t, f_t>& solution, f_t lower_bound);
 
-  // Update the incumbent solution with the new feasible solution
-  // found during branch and bound.
-  void add_feasible_solution(const simplex::lp_problem_t<i_t, f_t>& lp,
-                             f_t leaf_objective,
-                             const std::vector<f_t>& leaf_solution,
-                             i_t leaf_depth,
-                             search_strategy_t thread_type);
-
-  omp_atomic_t<i_t> integer_pivots_{0};
-
   // Repairs low-quality solutions from the heuristics, if it is applicable.
   void repair_heuristic_solutions();
 
   // Launch a new diving worker from a given best-first worker.
   bool launch_diving_worker(bfs_worker_t<i_t, f_t>* bfs_worker);
 
-  void snap_to_lattice(const simplex::lp_problem_t<i_t, f_t>& lp,
-                       mip_node_t<i_t, f_t>* node_ptr,
-                       f_t leaf_obj);
-
-  // Largest objective value of a solution that improves on upper_bound. This is the value just
-  // below upper_bound on the objective lattice if the objective is integral or moves in steps.
-  f_t compute_node_cutoff(const simplex::lp_problem_t<i_t, f_t>& lp, f_t upper_bound) const;
   bool accept_new_incumbent(f_t obj);
 
   // Launch a new best-first worker from a given bfs worker.

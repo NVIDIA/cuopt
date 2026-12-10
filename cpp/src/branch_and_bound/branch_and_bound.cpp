@@ -159,93 +159,10 @@ void set_uninitialized_steepest_edge_norms(const lp_problem_t<i_t, f_t>& lp,
   }
 }
 
-dual_status_t convert_lp_status_to_dual_status(lp_status_t status)
-{
-  if (status == lp_status_t::OPTIMAL) {
-    return dual_status_t::OPTIMAL;
-  } else if (status == lp_status_t::INFEASIBLE) {
-    return dual_status_t::DUAL_UNBOUNDED;
-  } else if (status == lp_status_t::ITERATION_LIMIT) {
-    return dual_status_t::ITERATION_LIMIT;
-  } else if (status == lp_status_t::TIME_LIMIT) {
-    return dual_status_t::TIME_LIMIT;
-  } else if (status == lp_status_t::WORK_LIMIT) {
-    return dual_status_t::WORK_LIMIT;
-  } else if (status == lp_status_t::NUMERICAL_ISSUES) {
-    return dual_status_t::NUMERICAL;
-  } else if (status == lp_status_t::CUTOFF) {
-    return dual_status_t::CUTOFF;
-  } else if (status == lp_status_t::CONCURRENT_LIMIT) {
-    return dual_status_t::CONCURRENT_LIMIT;
-  } else if (status == lp_status_t::UNSET) {
-    return dual_status_t::UNSET;
-  } else {
-    return dual_status_t::NUMERICAL;
-  }
-}
-
-// When `show_diving` is true, each diving and sub-MIP strategy gets its own letter;
-// otherwise every dive collapses to 'D' and every sub-MIP to 'S'.
-inline char feasible_solution_symbol(search_strategy_t strategy, bool show_diving)
-{
-  if (strategy == search_strategy_t::BEST_FIRST) return 'B';
-
-  if (!show_diving) {
-    if (strategy == search_strategy_t::RINS || strategy == search_strategy_t::RENS ||
-        strategy == search_strategy_t::MUTATION) {
-      return 'S';
-    }
-    return 'D';
-  }
-
-  switch (strategy) {
-    case search_strategy_t::BEST_FIRST: return 'B';
-    case search_strategy_t::COEFFICIENT_DIVING: return 'C';
-    case search_strategy_t::LINE_SEARCH_DIVING: return 'L';
-    case search_strategy_t::PSEUDOCOST_DIVING: return 'P';
-    case search_strategy_t::GUIDED_DIVING: return 'G';
-    case search_strategy_t::FARKAS_DIVING: return 'F';
-    case search_strategy_t::VECTOR_LENGTH_DIVING: return 'V';
-    case search_strategy_t::RINS: return 'I';
-    case search_strategy_t::RENS: return 'E';
-    case search_strategy_t::MUTATION: return 'M';
-  }
-
-  return 'U';
-}
-
 template <typename f_t>
 f_t sgn(f_t x)
 {
   return x < 0 ? -1 : 1;
-}
-
-template <typename i_t, typename f_t>
-f_t compute_user_abs_gap(const lp_problem_t<i_t, f_t>& lp, f_t obj_value, f_t lower_bound)
-{
-  // abs_gap = |user_obj - user_lower| = |obj_scale| * |obj_value - lower_bound|
-  // obj_constant cancels out in the subtraction; obj_scale sign must be removed via abs
-  f_t gap = std::abs(lp.obj_scale) * (obj_value - lower_bound);
-  if (gap < -1e-4) { CUOPT_LOG_DEBUG("Gap is negative %e", gap); }
-  return gap;
-}
-
-template <typename f_t>
-f_t user_relative_gap(f_t user_obj, f_t user_lower_bound)
-{
-  f_t user_mip_gap = user_obj == 0.0
-                       ? (user_lower_bound == 0.0 ? 0.0 : std::numeric_limits<f_t>::infinity())
-                       : std::abs(user_obj - user_lower_bound) / std::abs(user_obj);
-  if (std::isnan(user_mip_gap)) { return std::numeric_limits<f_t>::infinity(); }
-  return user_mip_gap;
-}
-
-template <typename f_t>
-std::string to_percentage(f_t value)
-{
-  if (value == std::numeric_limits<f_t>::infinity()) return "-";
-  if (value > 1e-3) { return std::format("{:5.1f}%", value * 100); }
-  return std::format("{:5.2f}%", value * 100);
 }
 
 }  // namespace
@@ -496,43 +413,6 @@ void branch_and_bound_t<i_t, f_t>::update_user_bound(const lp_problem_t<i_t, f_t
   user_bound_callback_(user_lower);
 }
 
-// If the objective is integral or must move in steps than
-// the lower bound will be different from the leaf objective.
-// We use the leaf objective for RINS (on_optimal_callback)
-// and if we are integer feasible (handle_integer_solution).
-// We use the lower bound to decide if we should fathom the
-// node or branch.
-template <typename i_t, typename f_t>
-void branch_and_bound_t<i_t, f_t>::snap_to_lattice(const lp_problem_t<i_t, f_t>& lp,
-                                                   mip_node_t<i_t, f_t>* node_ptr,
-                                                   f_t leaf_obj)
-{
-  if (lp.objective_step.has_step()) {
-    f_t step = lp.objective_step.step_size;
-    f_t bias = lp.objective_step.bias;
-    // Round up to next value on the lattice: k * step + bias >= leaf_obj
-    f_t k                 = std::ceil((leaf_obj - bias) / step - settings_.integer_tol);
-    node_ptr->lower_bound = k * step + bias;
-  } else if (lp.objective_is_integral) {
-    node_ptr->lower_bound = std::ceil(leaf_obj - settings_.integer_tol);
-  }
-}
-
-template <typename i_t, typename f_t>
-f_t branch_and_bound_t<i_t, f_t>::compute_node_cutoff(const lp_problem_t<i_t, f_t>& lp,
-                                                      f_t upper_bound) const
-{
-  if (lp.objective_step.has_step()) {
-    f_t step = lp.objective_step.step_size;
-    f_t bias = lp.objective_step.bias;
-    f_t k    = std::ceil((upper_bound - bias) / step - settings_.integer_tol);
-    return (k - 1) * step + bias + settings_.dual_tol;
-  } else if (lp.objective_is_integral) {
-    return std::ceil(upper_bound - settings_.integer_tol) - 1 + settings_.dual_tol;
-  }
-  return upper_bound + settings_.dual_tol;
-}
-
 template <typename i_t, typename f_t>
 bool branch_and_bound_t<i_t, f_t>::accept_new_incumbent(f_t obj)
 {
@@ -553,8 +433,9 @@ bool branch_and_bound_t<i_t, f_t>::accept_new_incumbent(f_t obj)
   }
   if (step > 0.0) {
     // Half a step above the greatest lattice value strictly below the upper bound.
-    const f_t lattice_below = compute_node_cutoff(original_lp_, upper_bound) - settings_.dual_tol;
-    threshold               = std::min(threshold, lattice_below + 0.5 * step);
+    const f_t lattice_below =
+      compute_node_cutoff(original_lp_, settings_, upper_bound) - settings_.dual_tol;
+    threshold = std::min(threshold, lattice_below + 0.5 * step);
   }
   return obj < threshold;
 }
@@ -971,9 +852,9 @@ void branch_and_bound_t<i_t, f_t>::set_final_solution(mip_solution_t<i_t, f_t>& 
       exploration_stats_.lexical_reduction_fixings_applied.load(std::memory_order::relaxed),
       exploration_stats_.lexical_reduction_pruned_nodes.load(std::memory_order::relaxed));
   }
-  if (integer_pivots_.load(std::memory_order::relaxed) > 0) {
+  if (exploration_stats_.integer_pivots.load(std::memory_order::relaxed) > 0) {
     settings_.log.print_format("Number of integer pivots: {}\n",
-                               integer_pivots_.load(std::memory_order::relaxed));
+                               exploration_stats_.integer_pivots.load(std::memory_order::relaxed));
   }
 
   if (gap <= settings_.absolute_mip_gap_tol || gap_rel <= settings_.relative_mip_gap_tol) {
@@ -1013,11 +894,11 @@ void branch_and_bound_t<i_t, f_t>::set_final_solution(mip_solution_t<i_t, f_t>& 
 }
 
 template <typename i_t, typename f_t>
-void branch_and_bound_t<i_t, f_t>::add_feasible_solution(const lp_problem_t<i_t, f_t>& lp,
-                                                         f_t leaf_objective,
-                                                         const std::vector<f_t>& leaf_solution,
-                                                         i_t leaf_depth,
-                                                         search_strategy_t thread_type)
+void branch_and_bound_t<i_t, f_t>::set_solution_from_worker(const lp_problem_t<i_t, f_t>& lp,
+                                                            f_t leaf_objective,
+                                                            const std::vector<f_t>& leaf_solution,
+                                                            i_t leaf_depth,
+                                                            search_strategy_t thread_type)
 {
   // The root diving uses a frozen problem for the cut pass that it was
   // launched from. Later cut passes may modify the problem, causing a dimension mismatch
@@ -1066,27 +947,6 @@ void branch_and_bound_t<i_t, f_t>::add_feasible_solution(const lp_problem_t<i_t,
       solver_status_        = mip_status_t::OPTIMAL;
       node_concurrent_halt_ = true;
     }
-  }
-}
-
-// Martin's criteria for the preferred rounding direction (see [1])
-// [1] A. Martin, “Integer Programs with Block Structure,”
-// Technische Universit¨at Berlin, Berlin, 1999. Accessed: Aug. 08, 2025.
-// [Online]. Available: https://opus4.kobv.de/opus4-zib/frontdoor/index/index/docId/391
-template <typename f_t>
-branch_direction_t martin_criteria(f_t val, f_t root_val)
-{
-  const f_t down_val  = std::floor(root_val);
-  const f_t up_val    = std::ceil(root_val);
-  const f_t down_dist = val - down_val;
-  const f_t up_dist   = up_val - val;
-  constexpr f_t eps   = 1e-6;
-
-  if (down_dist < up_dist + eps) {
-    return branch_direction_t::DOWN;
-
-  } else {
-    return branch_direction_t::UP;
   }
 }
 
@@ -1218,7 +1078,8 @@ struct nondeterministic_policy_t : tree_update_policy_t<i_t, f_t> {
                                f_t obj,
                                const std::vector<f_t>& x) override
   {
-    bnb.add_feasible_solution(worker->leaf_problem, obj, x, node->depth, worker->search_strategy);
+    bnb.set_solution_from_worker(
+      worker->leaf_problem, obj, x, node->depth, worker->search_strategy);
   }
 
   branch_variable_t<i_t> select_branch_variable(mip_node_t<i_t, f_t>* node,
@@ -1516,7 +1377,7 @@ std::pair<node_status_t, branch_direction_t> branch_and_bound_t<i_t, f_t>::updat
     policy.graphviz(search_tree, node_ptr, "lower bound", leaf_obj);
     policy.update_pseudo_costs(node_ptr, leaf_obj);
     node_ptr->lower_bound = leaf_obj;
-    snap_to_lattice(leaf_problem, node_ptr, leaf_obj);
+    snap_to_lattice(leaf_problem, settings_, node_ptr, leaf_obj);
 
     if (num_frac == 0) {
       policy.handle_integer_solution(node_ptr, leaf_obj, leaf_solution.x);
@@ -1678,8 +1539,8 @@ dual_status_t branch_and_bound_t<i_t, f_t>::solve_node_lp(
     lp_settings.concurrent_halt = &node_concurrent_halt_;
   }
   lp_settings.set_log(false);
-  lp_settings.cut_off =
-    compute_node_cutoff(worker->leaf_problem, upper_bound_.load(std::memory_order::relaxed));
+  lp_settings.cut_off = compute_node_cutoff(
+    worker->leaf_problem, settings_, upper_bound_.load(std::memory_order::relaxed));
   lp_settings.inside_mip = 2;
   lp_settings.time_limit = settings_.time_limit - toc(exploration_stats_.start_time);
   if (lp_settings.time_limit <= 0.0) { return dual_status_t::TIME_LIMIT; }
@@ -1797,7 +1658,8 @@ dual_status_t branch_and_bound_t<i_t, f_t>::solve_node_lp(
                                         fractional,
                                         integer_pivot_work);
           if (num_integer_increased > 0) {
-            integer_pivots_.fetch_add(num_integer_increased, std::memory_order::relaxed);
+            exploration_stats_.integer_pivots.fetch_add(num_integer_increased,
+                                                        std::memory_order::relaxed);
           }
         }
       }
@@ -3262,7 +3124,7 @@ void branch_and_bound_t<i_t, f_t>::recursive_submip(
     f_t leaf_obj     = compute_objective(worker->leaf_problem, current_sol);
     node.lower_bound = leaf_obj;
 
-    snap_to_lattice(worker->leaf_problem, &node, leaf_obj);
+    snap_to_lattice(worker->leaf_problem, settings_, &node, leaf_obj);
     if (leaf_obj > upper_bound_.load(std::memory_order::relaxed)) {
       DEBUG_SUBMIP("{}Round {}: reached cutoff point. obj={:.4g}. upper_bound={:.4g}",
                    submip_settings.log.log_prefix,
@@ -3274,7 +3136,7 @@ void branch_and_bound_t<i_t, f_t>::recursive_submip(
 
     if (num_frac == 0) {
       // We found a feasible solution when fixing the variables in RINS/RENS.
-      add_feasible_solution(
+      set_solution_from_worker(
         worker->leaf_problem, leaf_obj, current_sol, -1, worker->search_strategy);
       DEBUG_SUBMIP("{}Round {}: found a solution with obj={:.4g}. upper_bound={:.4g}",
                    submip_settings.log.log_prefix,
@@ -3783,7 +3645,8 @@ typename branch_and_bound_t<i_t, f_t>::cut_pass_action_t branch_and_bound_t<i_t,
                                   integer_pivot_work);
     root_integer_pivot_work_ += integer_pivot_work;
     if (num_integer_increased > 0) {
-      integer_pivots_.fetch_add(num_integer_increased, std::memory_order::relaxed);
+      exploration_stats_.integer_pivots.fetch_add(num_integer_increased,
+                                                  std::memory_order::relaxed);
     }
   }
   if (num_integer_increased > 0) {
@@ -4448,7 +4311,8 @@ mip_status_t branch_and_bound_t<i_t, f_t>::solve(mip_solution_t<i_t, f_t>& solut
                                   integer_pivot_work);
     root_integer_pivot_work_ += integer_pivot_work;
     if (num_integer_increased > 0) {
-      integer_pivots_.fetch_add(num_integer_increased, std::memory_order::relaxed);
+      exploration_stats_.integer_pivots.fetch_add(num_integer_increased,
+                                                  std::memory_order::relaxed);
     }
   }
   if (num_integer_increased > 0) {
@@ -5434,7 +5298,7 @@ node_status_t branch_and_bound_t<i_t, f_t>::solve_node_deterministic(
   simplex_solver_settings_t<i_t, f_t> lp_settings = settings_;
   lp_settings.set_log(false);
 
-  const f_t cutoff          = compute_node_cutoff(worker.leaf_problem, worker.local_upper_bound);
+  const f_t cutoff = compute_node_cutoff(worker.leaf_problem, settings_, worker.local_upper_bound);
   lp_settings.cut_off       = cutoff + settings_.dual_tol;
   lp_settings.inside_mip    = 2;
   lp_settings.time_limit    = remaining_time;
@@ -6074,7 +5938,8 @@ void branch_and_bound_t<i_t, f_t>::deterministic_dive(
     // Setup LP settings
     simplex_solver_settings_t<i_t, f_t> lp_settings = settings_;
     lp_settings.set_log(false);
-    const f_t cutoff          = compute_node_cutoff(worker.leaf_problem, worker.local_upper_bound);
+    const f_t cutoff =
+      compute_node_cutoff(worker.leaf_problem, settings_, worker.local_upper_bound);
     lp_settings.cut_off       = cutoff + settings_.dual_tol;
     lp_settings.inside_mip    = 2;
     lp_settings.time_limit    = remaining_time;
