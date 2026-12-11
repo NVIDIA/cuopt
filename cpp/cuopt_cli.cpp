@@ -14,6 +14,8 @@
 #include <cuopt/mathematical_optimization/optimization_problem_utils.hpp>
 #include <cuopt/mathematical_optimization/solve.hpp>
 #include <cuopt/mathematical_optimization/solve_remote.hpp>
+#include <pdlp/distributed_pdlp/mp_solver.hpp>
+#include <pdlp/distributed_pdlp/mpi_helpers.hpp>
 #include <utilities/logger.hpp>
 #include <utilities/timer.hpp>
 
@@ -26,6 +28,7 @@
 #include <argparse/argparse.hpp>
 #include <cstdint>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <variant>
@@ -88,6 +91,7 @@ inline cuopt::init_logger_t dummy_logger(
 }
 
 /**
+/**
  * @brief A parsed problem held with either 32-bit or 64-bit matrix indices.
  *
  * The 64-bit alternative exists for problems whose nonzero count exceeds INT_MAX.
@@ -112,6 +116,40 @@ problem_variant_t read_problem(const std::string& file_path,
   namespace io = cuopt::mathematical_optimization::io;
   if (index_64bit) { return io::read<int64_t, double>(file_path, mps_reader); }
   return io::read<int, double>(file_path, mps_reader);
+}
+
+/**
+ * @brief read_problem() plus logging of the outcome.
+ *
+ * On success returns the parsed problem. On failure logs the parser exception and the
+ * "Parsing input file failed" message via the already-initialized logger (caller must
+ * open it first), then returns std::nullopt so the caller can propagate a clean -1.
+ * Shared by the single-process path and the MPI path (where only the master parses).
+ *
+ * @param file_path   Path to the input file (same dispatch rules as run_single_file).
+ * @param mps_reader  MPS reader implementation selected by the CLI.
+ * @param index_64bit If true, parse into a 64-bit index model.
+ * @param settings    Solver settings (used only to read CUOPT_TIME_LIMIT for the parse timer).
+ */
+std::optional<problem_variant_t> read_problem_or_fail(
+  const std::string& file_path,
+  cuopt::mathematical_optimization::io::mps_reader_type_t mps_reader,
+  bool index_64bit,
+  const cuopt::mathematical_optimization::solver_settings_t<int, double>& settings)
+{
+  const std::string base_filename = file_path.substr(file_path.find_last_of("/\\") + 1);
+  auto timer = cuopt::timer_t(settings.get_parameter<double>(CUOPT_TIME_LIMIT));
+
+  CUOPT_LOG_INFO("Reading file %s", base_filename.c_str());
+  try {
+    auto problem = read_problem(file_path, mps_reader, index_64bit);
+    CUOPT_LOG_INFO("Read file %s in %.2f seconds", base_filename.c_str(), timer.elapsed_time());
+    return problem;
+  } catch (const std::logic_error& e) {
+    CUOPT_LOG_ERROR("Parser exception: %s", e.what());
+    CUOPT_LOG_ERROR("Parsing input file failed. Exiting!");
+    return std::nullopt;
+  }
 }
 
 /**
@@ -141,26 +179,9 @@ int run_single_file(const std::string& file_path,
     cuopt::mathematical_optimization::configure_logging(log_file, log_console, true);
   cuopt::init_logger_t log(log_file, log_console, /*truncate=*/false);
 
-  std::string base_filename = file_path.substr(file_path.find_last_of("/\\") + 1);
-
-  problem_variant_t problem;
-  bool parsing_failed = false;
-  auto timer          = cuopt::timer_t(settings.get_parameter<double>(CUOPT_TIME_LIMIT));
-  {
-    CUOPT_LOG_INFO("Reading file %s", base_filename.c_str());
-    try {
-      problem = read_problem(file_path, mps_reader, index_64bit);
-    } catch (const std::logic_error& e) {
-      CUOPT_LOG_ERROR("Parser exception: %s", e.what());
-      parsing_failed = true;
-    }
-  }
-  if (parsing_failed) {
-    auto log = dummy_logger(settings);
-    CUOPT_LOG_ERROR("Parsing input file failed. Exiting!");
-    return -1;
-  }
-  CUOPT_LOG_INFO("Read file %s in %.2f seconds", base_filename.c_str(), timer.elapsed_time());
+  auto maybe_problem = read_problem_or_fail(file_path, mps_reader, index_64bit, settings);
+  if (!maybe_problem) { return -1; }
+  problem_variant_t problem = std::move(*maybe_problem);
 
   // Determine memory backend and create problem using interface
   // Create handle only for GPU memory backend (avoid CUDA init on CPU-only hosts)
@@ -358,22 +379,27 @@ int set_cuda_module_loading(int argc, char* argv[])
  */
 int main(int argc, char* argv[])
 {
-  // Handle dump flags before argparse so no other args are required
+  // This needs to be done before ANY cuda call and the mpi_context calls cudaSetDevics
+  if (set_cuda_module_loading(argc, argv) != 0) { return 1; }
+
+  cuopt::mathematical_optimization::pdlp::mp_context_t mp(argc, argv);
+
+  if (mp.is_root()) {
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg == "--dump-hyper-params") {
-      cuopt::mathematical_optimization::solver_settings_t<int, double> settings;
-      settings.dump_parameters_to_file("/dev/stdout", true);
+      
+        cuopt::mathematical_optimization::solver_settings_t<int, double> settings;
+        settings.dump_parameters_to_file("/dev/stdout", true);
       return 0;
     }
     if (arg == "--dump-params") {
-      cuopt::mathematical_optimization::solver_settings_t<int, double> settings;
-      settings.dump_parameters_to_file("/dev/stdout", false);
+        cuopt::mathematical_optimization::solver_settings_t<int, double> settings;
+        settings.dump_parameters_to_file("/dev/stdout", false);
       return 0;
     }
   }
-
-  if (set_cuda_module_loading(argc, argv) != 0) { return 1; }
+}
 
   // Get the version string from the version_config.hpp file
   const std::string version_string = std::string("cuOpt ") + std::to_string(CUOPT_VERSION_MAJOR) +
@@ -494,8 +520,10 @@ int main(int argc, char* argv[])
   try {
     program.parse_args(argc, argv);
   } catch (const std::runtime_error& err) {
-    std::cerr << err.what() << std::endl;
-    std::cerr << program;
+    if (mp.is_root()) {
+      std::cerr << err.what() << std::endl;
+      std::cerr << program;
+    }
     return 1;
   }
 
@@ -542,24 +570,6 @@ int main(int argc, char* argv[])
     return -1;
   }
 
-  // --method 1 --num-gpus N (N>1 or -1 for all visible GPUs) selects multi-GPU PDLP.
-  // Default / concurrent requires 1–2 GPUs.
-  {
-    auto& pdlp_settings = settings.get_pdlp_settings();
-    const int num_gpus  = pdlp_settings.num_gpus;
-    const bool is_mpdlp =
-      pdlp_settings.method == cuopt::mathematical_optimization::method_t::PDLP &&
-      (num_gpus == -1 || num_gpus > 1);
-    if (!is_mpdlp && (num_gpus < 1 || num_gpus > 2)) {
-      auto log = dummy_logger(settings);
-      CUOPT_LOG_ERROR(
-        "num_gpus=%d is only supported with --method 1 (multi-GPU PDLP, where -1 selects "
-        "all visible GPUs). Concurrent / default mode requires 1 or 2 GPUs.",
-        num_gpus);
-      return -1;
-    }
-  }
-
   // Only initialize CUDA resources if using GPU memory backend (not remote execution)
   auto memory_backend = cuopt::mathematical_optimization::get_memory_backend_type();
   std::vector<rmm::mr::cuda_async_memory_resource> memory_resources;
@@ -567,10 +577,6 @@ int main(int argc, char* argv[])
   if (memory_backend == cuopt::mathematical_optimization::memory_backend_t::GPU) {
     int device_count   = raft::device_setter::get_device_count();
     int requested_gpus = settings.get_parameter<int>(CUOPT_NUM_GPUS);
-    if (requested_gpus == -1) {
-      requested_gpus                        = device_count;
-      settings.get_pdlp_settings().num_gpus = requested_gpus;
-    }
     if (requested_gpus > device_count) {
       auto log = dummy_logger(settings);
       CUOPT_LOG_ERROR("num-gpus=%d exceeds the number of visible CUDA devices: %d. Aborting solve.",
@@ -578,14 +584,40 @@ int main(int argc, char* argv[])
                       device_count);
       return -1;
     }
-    memory_resources.reserve(requested_gpus);
-    for (int i = 0; i < requested_gpus; ++i) {
-      raft::device_setter guard(i);
+    if (mp.is_mpi()) {
+      memory_resources.reserve(1);
       memory_resources.emplace_back();
-      rmm::mr::set_per_device_resource(rmm::cuda_device_id{i}, memory_resources.back());
+      rmm::mr::set_current_device_resource(memory_resources.back());
+    } else {
+      memory_resources.reserve(requested_gpus);
+      for (int i = 0; i < requested_gpus; ++i) {
+        raft::device_setter guard(i);
+        memory_resources.emplace_back();
+        rmm::mr::set_per_device_resource(rmm::cuda_device_id{i}, memory_resources.back());
+      }
     }
   }
 
+  if (mp.is_mpi()) {
+    // The MP solver only takes a 32-bit index model for now.
+    if (index_64bit) {
+      auto log = dummy_logger(settings);
+      CUOPT_LOG_ERROR("--mps-index-64bit is not supported with MPI yet.");
+      return -1;
+    }
+    cuopt::mathematical_optimization::io::mps_data_model_t<int, double> mps_data_model;
+    if (mp.is_master()) {
+      // Logger only for the read: run_mp_solve opens its own right after.
+      auto log           = dummy_logger(settings);
+      auto maybe_problem = read_problem_or_fail(
+        file_name, mps_reader, /*index_64bit=*/false, settings);
+      if (!maybe_problem) { return -1; }
+      mps_data_model =
+        std::move(std::get<cuopt::mathematical_optimization::io::mps_data_model_t<int, double>>(
+          *maybe_problem));
+    }
+    return run_mp_solve(mps_data_model, settings, mp);
+  }
   return run_single_file(
     file_name, initial_solution_file, solve_relaxation, mps_reader, settings, index_64bit);
 }

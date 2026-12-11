@@ -22,6 +22,7 @@
 #include <linear_algebra/sparse_matrix.hpp>
 #include <mip_heuristics/mip_constants.hpp>
 #include "cuopt/mathematical_optimization/pdlp/solver_solution.hpp"
+#include "distributed_pdlp/mp_algorithms.hpp"
 #include "distributed_pdlp/multi_gpu_engine.hpp"
 
 #include <utilities/copy_helpers.hpp>
@@ -171,7 +172,8 @@ template <typename i_t, typename f_t>
 pdlp_solver_t<i_t, f_t>::pdlp_solver_t(mip::problem_t<i_t, f_t>& op_problem,
                                        pdlp_solver_settings_t<i_t, f_t> const& settings,
                                        bool is_legacy_batch_mode,
-                                       bool is_distributed_sub_pdlp)
+                                       bool is_distributed_sub_pdlp,
+                                       std::optional<distributed_state_t<i_t, f_t>> dist)
   : original_batch_size_(batch_size_handler(settings)),
     climber_strategies_(original_batch_size_),
     batch_mode_(climber_strategies_.size() > 1),
@@ -198,6 +200,7 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(mip::problem_t<i_t, f_t>& op_problem,
                         op_problem.n_constraints,
                         climber_strategies_,
                         settings_.hyper_params},
+    dist_(std::move(dist)),
     pdhg_solver_{handle_ptr_,
                  op_problem_scaled_,
                  is_legacy_batch_mode,
@@ -285,6 +288,16 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(mip::problem_t<i_t, f_t>& op_problem,
   cuopt_expects(!(settings_.first_primal_feasible && settings_.all_primal_feasible),
                 error_type_t::ValidationError,
                 "first_primal_feasible and all_primal_feasible are mutually exclusive");
+
+  // Multi-process: let the pdhg halo-exchange before its SpMVs. Points into dist_, which has
+  // the same lifetime as this solver (same pattern as set_multi_gpu_engine).
+  if (dist_) {
+    pdhg_solver_.set_distributed_state(&dist_.value());
+    // The ctor above computed the RHS / objective norms from this rank's shard only (and
+    // before scaling). Replace them with the global ones, same as the SP master does.
+    current_termination_strategy_.get_convergence_information().distributed_init_l2_norms(*dist_);
+  }
+
   cuopt_expects(batch_mode_ || !settings_.all_primal_feasible,
                 error_type_t::ValidationError,
                 "all_primal_feasible only applies in batch mode");
@@ -651,7 +664,19 @@ std::optional<optimization_problem_solution_t<i_t, f_t>> pdlp_solver_t<i_t, f_t>
   const timer_t& timer)
 {
   // Check for time limit
-  if (time_limit_reached(timer)) {
+  bool timed_out = time_limit_reached(timer);
+  if (dist_) {
+    // Every rank has its own clock, but all ranks must stop at the same iteration (otherwise
+    // their collectives no longer match and the solve hangs): only rank 0's clock counts, the
+    // allreduce (sum of 0s + rank 0's flag) broadcasts its decision.
+    // (device_scalar's ctor takes an lvalue: a temporary value is a deleted overload)
+    const f_t local_flag = (dist_->rank == 0 && timed_out) ? f_t(1) : f_t(0);
+    rmm::device_scalar<f_t> d_timed_out(local_flag, stream_view_);
+    dist_->allreduce_sum_inplace(raft::make_device_scalar_view<f_t>(d_timed_out.data()),
+                                 stream_view_);
+    timed_out = d_timed_out.value(stream_view_) > f_t(0);
+  }
+  if (timed_out) {
     if (settings_.save_best_primal_so_far) {
 #ifdef PDLP_VERBOSE_MODE
       RAFT_CUDA_TRY(cudaDeviceSynchronize());
@@ -2338,6 +2363,39 @@ void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarte
     });
     multi_gpu_engine->allreduce_sum_inplace_to_master(
       [](auto& sp) -> f_t* { return sp.step_size_strategy_.get_norm_squared_delta_dual().data(); });
+  } else if (dist_) {
+    // Multi-process counterpart of the master branch above, run on this rank only.
+    // SpMV is the first operation in compute_interaction_and_movement (its input is the
+    // reflected dual, which the descriptor is redirected to), so halo-exchange it first.
+    // The three local dot products are restricted to the owned slices, then summed across
+    // ranks: every rank ends up with the global values in its own step_size_strategy_.
+    cuopt_assert(!batch_mode_, "multi-process PDLP does not support batch mode");
+
+    // Make sure all previous cuSparse operations are finished before setting the
+    // potential_next_dual_solution descriptor
+    stream_view_.sync();
+
+    dist_->halo_exchange_cstr(pdhg_solver_.get_reflected_dual(), stream_view_);
+
+    RAFT_CUSPARSE_TRY(cusparseDnVecSetValues(cusparse_view.potential_next_dual_solution.get(),
+                                             (void*)pdhg_solver_.get_reflected_dual().data()));
+
+    step_size_strategy_.compute_interaction_and_movement(pdhg_solver_.get_primal_tmp_resource(),
+                                                         cusparse_view,
+                                                         pdhg_solver_.get_saddle_point_state(),
+                                                         dist_->rank_data.owned_var_size,
+                                                         dist_->rank_data.owned_cstr_size);
+
+    dist_->allreduce_sum_inplace(
+      raft::make_device_scalar_view<f_t>(step_size_strategy_.get_interaction().data()),
+      stream_view_);
+    dist_->allreduce_sum_inplace(
+      raft::make_device_scalar_view<f_t>(step_size_strategy_.get_norm_squared_delta_primal().data()),
+      stream_view_);
+    dist_->allreduce_sum_inplace(
+      raft::make_device_scalar_view<f_t>(step_size_strategy_.get_norm_squared_delta_dual().data()),
+      stream_view_);
+    // The descriptor is put back after the sync below, like the single-GPU path.
   } else {
     // Sync to make sure all previous cuSparse operations are finished before setting the
     // potential_next_dual_solution
@@ -2845,8 +2903,9 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
   scale_problem();
 
   // mixed precision and cusparse structure redirection are not supported in multi-GPU
+  // (neither single-process master/shards nor multi-process ranks, i.e. dist_)
   // as memory footprint is not currently a bottleneck in multi-GPU
-  if (!is_distributed_master()) {
+  if (!is_distributed_master() && !dist_) {
     // Update FP32 matrix copies for mixed precision SpMV after scaling
     pdhg_solver_.get_cusparse_view().update_mixed_precision_matrices();
     pdhg_solver_.redirect_reduced_csr_structure(*problem_ptr);
@@ -3326,6 +3385,11 @@ void pdlp_solver_t<i_t, f_t>::scale_problem()
     multi_gpu_engine->for_each_shard([](auto& shard) {
       shard.sub_pdlp->get_initial_scaling_strategy().release_iteration_scratch();
     });
+  } else if (dist_) {
+    // Multi-process: this rank scales its own slice, collectives keep the halos / global
+    // rescaling consistent across ranks.
+    distributed_scaling(*dist_, *this, settings_.hyper_params, inside_mip_);
+    initial_scaling_strategy_.release_iteration_scratch();
   } else {
     initial_scaling_strategy_.scale_problem();
 
@@ -3374,6 +3438,14 @@ void pdlp_solver_t<i_t, f_t>::compute_initial_step_size()
     // all shards, syncs) lives inside distributed_compute_initial_step_size.
     multi_gpu_engine->distributed_compute_initial_step_size(
       settings_.hyper_params, dual_size_h_, scaling_factor, max_iterations, tolerance);
+    return;
+  }
+
+  if (dist_) {
+    // Multi-process dispatch: power iteration across ranks (global sizes live in dist_),
+    // the resulting step size is written to this rank's step_size_.
+    distributed_compute_initial_step_size(
+      *dist_, *this, settings_.hyper_params, scaling_factor, max_iterations, tolerance);
     return;
   }
 
@@ -3558,6 +3630,12 @@ void pdlp_solver_t<i_t, f_t>::compute_initial_primal_weight()
     // - primal/dual step sizes from master's current step_size_, seeding
     // master + all shards, syncs)
     multi_gpu_engine->distributed_compute_initial_primal_weight(settings_.hyper_params);
+    return;
+  }
+
+  if (dist_) {
+    // Multi-process dispatch: short-circuit -> 1, set locally on this rank.
+    distributed_compute_initial_primal_weight(*dist_, *this, settings_.hyper_params);
     return;
   }
 
