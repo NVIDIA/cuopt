@@ -5,6 +5,7 @@
  */
 /* clang-format on */
 #include <pdlp/distributed_pdlp/multi_gpu_engine.hpp>
+#include <pdlp/halpern_weights.cuh>
 #include <pdlp/pdhg.hpp>
 #include <pdlp/pdlp.cuh>
 #include <pdlp/pdlp_climber_strategy.hpp>
@@ -40,6 +41,7 @@
 
 #include <cstdint>
 #include <set>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -1348,11 +1350,6 @@ void pdhg_solver_t<i_t, f_t>::save_new_bounds_primal()
 }
 
 template <typename i_t, typename f_t>
-struct halpern_weight_from_iteration {
-  __device__ __forceinline__ f_t operator()(i_t k) const { return f_t(k + 1) / f_t(k + 2); }
-};
-
-template <typename i_t, typename f_t>
 void pdhg_solver_t<i_t, f_t>::refresh_halpern_weight(const i_t* d_iterations_since_last_restart)
 {
   if (is_distributed_master()) {
@@ -1688,6 +1685,87 @@ void pdhg_solver_t<i_t, f_t>::take_step(rmm::device_uvector<f_t>& primal_step_si
     reset_iteration_graphs();
   }
   total_pdhg_iterations_ += 1;
+}
+
+template <typename i_t, typename f_t>
+void pdhg_solver_t<i_t, f_t>::run_iteration_graph(manual_cuda_graph_t& graph,
+                                                  i_t iterations_per_graph,
+                                                  rmm::device_uvector<f_t>& primal_step_size,
+                                                  rmm::device_uvector<f_t>& dual_step_size,
+                                                  rmm::device_uvector<f_t>& initial_primal,
+                                                  rmm::device_uvector<f_t>& initial_dual,
+                                                  i_t* d_iterations_since_last_restart,
+                                                  rmm::device_uvector<f_t>& graph_halpern_weights)
+{
+  cuopt_assert(!batch_mode_ && !is_distributed_master() && !reduced_matrix_.active() &&
+                 new_bounds_idx_.is_empty(),
+               "Ordinary iteration graphs require the unchanged full single-problem operator");
+  cuopt_assert(iterations_per_graph > 0 &&
+                 graph_halpern_weights.size() >= static_cast<size_t>(iterations_per_graph),
+               "Iteration graph requires one persistent Halpern weight per step");
+  graph.run(stream_view_, [&]() {
+    enqueue_ordinary_iteration_graph(iterations_per_graph,
+                                     primal_step_size,
+                                     dual_step_size,
+                                     initial_primal,
+                                     initial_dual,
+                                     d_iterations_since_last_restart,
+                                     graph_halpern_weights);
+  });
+  total_pdhg_iterations_ += iterations_per_graph;
+}
+
+template <typename i_t, typename f_t>
+void pdhg_solver_t<i_t, f_t>::enqueue_ordinary_iteration_graph(
+  i_t iterations_per_graph,
+  rmm::device_uvector<f_t>& primal_step_size,
+  rmm::device_uvector<f_t>& dual_step_size,
+  rmm::device_uvector<f_t>& initial_primal,
+  rmm::device_uvector<f_t>& initial_dual,
+  i_t* d_iterations_since_last_restart,
+  rmm::device_uvector<f_t>& graph_halpern_weights)
+{
+  // No restart or checkpoint occurs within this graph. Preserve the original
+  // device weight expression and keep all host bookkeeping outside capture.
+  detail::prepare_graph_halpern_weights(d_iterations_since_last_restart,
+                                        graph_halpern_weights.data(),
+                                        iterations_per_graph,
+                                        stream_view_);
+  for (i_t step = 0; step < iterations_per_graph; ++step) {
+    compute_At_y();
+    cub::DeviceTransform::Transform(
+      cuda::std::make_tuple(current_saddle_point_state_.get_primal_solution().data(),
+                            initial_primal.data(),
+                            problem_ptr->objective_coefficients.data(),
+                            current_saddle_point_state_.get_current_AtY().data(),
+                            problem_ptr->variable_bounds.data()),
+      thrust::make_zip_iterator(reflected_primal_.data(),
+                                current_saddle_point_state_.get_primal_solution().data()),
+      primal_size_h_,
+      primal_reflected_projection<f_t>(primal_step_size.data(),
+                                       graph_halpern_weights.data() + step,
+                                       hyper_params_.reflection_coefficient),
+      stream_view_.get());
+    compute_A_x();
+    cub::DeviceTransform::Transform(
+      cuda::std::make_tuple(current_saddle_point_state_.get_dual_solution().data(),
+                            initial_dual.data(),
+                            current_saddle_point_state_.get_dual_gradient().data(),
+                            problem_ptr->constraint_lower_bounds.data(),
+                            problem_ptr->constraint_upper_bounds.data()),
+      thrust::make_zip_iterator(reflected_dual_.data(),
+                                current_saddle_point_state_.get_dual_solution().data()),
+      dual_size_h_,
+      dual_reflected_projection<f_t>(dual_step_size.data(),
+                                     graph_halpern_weights.data() + step,
+                                     hyper_params_.reflection_coefficient),
+      stream_view_.get());
+  }
+  detail::finish_graph_halpern(d_iterations_since_last_restart,
+                               d_halpern_weight_.data(),
+                               graph_halpern_weights.data(),
+                               iterations_per_graph,
+                               stream_view_);
 }
 
 template <typename i_t, typename f_t>
