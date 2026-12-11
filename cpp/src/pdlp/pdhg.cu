@@ -1348,6 +1348,183 @@ void pdhg_solver_t<i_t, f_t>::save_new_bounds_primal()
 }
 
 template <typename i_t, typename f_t>
+void pdhg_solver_t<i_t, f_t>::primal_reflected_major_projection_bulk(
+  rmm::device_uvector<f_t>& primal_step_size,
+  const rmm::device_uvector<f_t>& bound_rescaling,
+  rmm::device_uvector<f_t>& initial_primal)
+{
+  cub::DeviceFor::Bulk(
+    potential_next_primal_solution_.size(),
+    primal_reflected_major_projection_bulk_op<f_t>{
+      current_saddle_point_state_.get_primal_solution().data(),
+      initial_primal.data(),
+      problem_ptr->objective_coefficients.data(),
+      current_saddle_point_state_.get_current_AtY().data(),
+      problem_ptr->variable_bounds.data(),
+      primal_step_size.data(),
+      bound_rescaling.data(),
+      d_halpern_weight_.data(),
+      static_cast<f_t>(hyper_params_.reflection_coefficient),
+      potential_next_primal_solution_.data(),
+      dual_slack_.data(),
+      reflected_primal_.data(),
+      batch_size_divisor_,
+      problem_ptr->objective_coefficients.size() > static_cast<size_t>(primal_size_h_)},
+    stream_view_.get());
+}
+
+template <typename i_t, typename f_t>
+void pdhg_solver_t<i_t, f_t>::dual_reflected_major_projection_bulk(
+  rmm::device_uvector<f_t>& dual_step_size, rmm::device_uvector<f_t>& initial_dual)
+{
+  cub::DeviceFor::Bulk(
+    potential_next_dual_solution_.size(),
+    dual_reflected_major_projection_bulk_op<f_t>{
+      current_saddle_point_state_.get_dual_solution().data(),
+      initial_dual.data(),
+      current_saddle_point_state_.get_dual_gradient().data(),
+      problem_ptr->constraint_lower_bounds.data(),
+      problem_ptr->constraint_upper_bounds.data(),
+      dual_step_size.data(),
+      d_halpern_weight_.data(),
+      static_cast<f_t>(hyper_params_.reflection_coefficient),
+      potential_next_dual_solution_.data(),
+      reflected_dual_.data(),
+      batch_size_divisor_,
+      problem_ptr->constraint_lower_bounds.size() > static_cast<size_t>(dual_size_h_)},
+    stream_view_.get());
+}
+
+template <typename i_t, typename f_t>
+void pdhg_solver_t<i_t, f_t>::primal_reflected_projection_bulk(
+  rmm::device_uvector<f_t>& primal_step_size,
+  const rmm::device_uvector<f_t>& bound_rescaling,
+  rmm::device_uvector<f_t>& initial_primal)
+{
+  cub::DeviceFor::Bulk(
+    reflected_primal_.size(),
+    primal_reflected_projection_bulk_op<f_t>{
+      current_saddle_point_state_.get_primal_solution().data(),
+      initial_primal.data(),
+      problem_ptr->objective_coefficients.data(),
+      current_saddle_point_state_.get_current_AtY().data(),
+      problem_ptr->variable_bounds.data(),
+      primal_step_size.data(),
+      bound_rescaling.data(),
+      d_halpern_weight_.data(),
+      static_cast<f_t>(hyper_params_.reflection_coefficient),
+      reflected_primal_.data(),
+      (int)climber_strategies_.size(),
+      problem_ptr->objective_coefficients.size() > static_cast<size_t>(primal_size_h_)},
+    stream_view_.get());
+}
+
+template <typename i_t, typename f_t>
+void pdhg_solver_t<i_t, f_t>::dual_reflected_projection_bulk(
+  rmm::device_uvector<f_t>& dual_step_size, rmm::device_uvector<f_t>& initial_dual)
+{
+  cub::DeviceFor::Bulk(
+    reflected_dual_.size(),
+    dual_reflected_projection_bulk_op<f_t>{
+      current_saddle_point_state_.get_dual_solution().data(),
+      initial_dual.data(),
+      current_saddle_point_state_.get_dual_gradient().data(),
+      problem_ptr->constraint_lower_bounds.data(),
+      problem_ptr->constraint_upper_bounds.data(),
+      dual_step_size.data(),
+      d_halpern_weight_.data(),
+      static_cast<f_t>(hyper_params_.reflection_coefficient),
+      reflected_dual_.data(),
+      (int)climber_strategies_.size(),
+      problem_ptr->constraint_lower_bounds.size() > static_cast<size_t>(dual_size_h_)},
+    stream_view_.get());
+}
+
+template <typename i_t, typename f_t>
+void pdhg_solver_t<i_t, f_t>::refine_primal_projection_major_bulk(
+  rmm::device_uvector<f_t>& primal_step_size,
+  const rmm::device_uvector<f_t>& bound_rescaling,
+  rmm::device_uvector<f_t>& initial_primal)
+{
+  cuopt_assert(new_bounds_idx_.size() != 0,
+               "refine_primal_projection_major_bulk called with no new_bounds entries; caller "
+               "must gate on new_bounds_idx_.size() != 0");
+  PDLP_DEBUG_LOG("new_bounds_climber_id_", new_bounds_climber_id_);
+  PDLP_DEBUG_LOG("new_bounds_idx_", new_bounds_idx_);
+  PDLP_DEBUG_LOG("new_bounds_lower_", new_bounds_lower_);
+  PDLP_DEBUG_LOG("new_bounds_upper_", new_bounds_upper_);
+  cuopt_assert(new_bounds_climber_id_.size() == new_bounds_idx_.size(),
+               "New bounds climber id and index sizes must match");
+  cuopt_assert(new_bounds_lower_.size() == new_bounds_idx_.size(),
+               "New bounds lower and index sizes must match");
+  cuopt_assert(new_bounds_upper_.size() == new_bounds_idx_.size(),
+               "New bounds upper and index sizes must match");
+  cub::DeviceFor::Bulk(
+    new_bounds_idx_.size(),
+    refine_primal_projection_major_bulk_op<i_t, f_t>{
+      make_span(new_bounds_climber_id_),
+      make_span(new_bounds_idx_),
+      make_span(new_bounds_lower_),
+      make_span(new_bounds_upper_),
+      make_span(current_saddle_point_state_.get_primal_solution()),
+      make_span(new_bounds_primal_),
+      make_span(initial_primal),
+      make_span(problem_ptr->objective_coefficients),
+      make_span(current_saddle_point_state_.get_current_AtY()),
+      make_span(primal_step_size),
+      make_span(bound_rescaling),
+      d_halpern_weight_.data(),
+      static_cast<f_t>(hyper_params_.reflection_coefficient),
+      make_span(potential_next_primal_solution_),
+      make_span(dual_slack_),
+      make_span(reflected_primal_),
+      (int)climber_strategies_.size(),
+      problem_ptr->objective_coefficients.size() > static_cast<size_t>(primal_size_h_)},
+    stream_view_.get());
+}
+
+template <typename i_t, typename f_t>
+void pdhg_solver_t<i_t, f_t>::refine_primal_projection_bulk(
+  rmm::device_uvector<f_t>& primal_step_size,
+  const rmm::device_uvector<f_t>& bound_rescaling,
+  rmm::device_uvector<f_t>& initial_primal)
+{
+  cuopt_assert(new_bounds_idx_.size() != 0,
+               "refine_primal_projection_bulk called with no new_bounds entries; caller "
+               "must gate on new_bounds_idx_.size() != 0");
+  PDLP_DEBUG_LOG("new_bounds_climber_id_", new_bounds_climber_id_);
+  PDLP_DEBUG_LOG("new_bounds_idx_", new_bounds_idx_);
+  PDLP_DEBUG_LOG("new_bounds_lower_", new_bounds_lower_);
+  PDLP_DEBUG_LOG("new_bounds_upper_", new_bounds_upper_);
+  cuopt_assert(new_bounds_climber_id_.size() == new_bounds_idx_.size(),
+               "New bounds climber id and index sizes must match");
+  cuopt_assert(new_bounds_lower_.size() == new_bounds_idx_.size(),
+               "New bounds lower and index sizes must match");
+  cuopt_assert(new_bounds_upper_.size() == new_bounds_idx_.size(),
+               "New bounds upper and index sizes must match");
+  cub::DeviceFor::Bulk(
+    new_bounds_idx_.size(),
+    refine_primal_projection_bulk_op<i_t, f_t>{
+      make_span(new_bounds_climber_id_),
+      make_span(new_bounds_idx_),
+      make_span(new_bounds_lower_),
+      make_span(new_bounds_upper_),
+      make_span(current_saddle_point_state_.get_primal_solution()),
+      make_span(new_bounds_primal_),
+      make_span(initial_primal),
+      make_span(problem_ptr->objective_coefficients),
+      make_span(current_saddle_point_state_.get_current_AtY()),
+      make_span(primal_step_size),
+      make_span(bound_rescaling),
+      d_halpern_weight_.data(),
+      static_cast<f_t>(hyper_params_.reflection_coefficient),
+      make_span(reflected_primal_),
+      (int)climber_strategies_.size(),
+      problem_ptr->objective_coefficients.size() > static_cast<size_t>(primal_size_h_)},
+    stream_view_.get());
+}
+
+template <typename i_t, typename f_t>
 struct halpern_weight_from_iteration {
   __device__ __forceinline__ f_t operator()(i_t k) const { return f_t(k + 1) / f_t(k + 2); }
 };
@@ -1382,8 +1559,6 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
 {
   raft::common::nvtx::range fun_scope("compute_next_primal_dual_solution_reflected");
 
-  using f_t2 = typename type_2<f_t>::type;
-
   if (is_distributed_master()) { mgpu_engine_->sync_await_shards(stream_view_); }
 
   // Compute next primal solution reflected.
@@ -1409,58 +1584,10 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
       } else if (!batch_mode_) {
         primal_reflected_major_projection_transform(primal_step_size, initial_primal);
       } else {
-        cub::DeviceFor::Bulk(
-          potential_next_primal_solution_.size(),
-          primal_reflected_major_projection_bulk_op<f_t>{
-            current_saddle_point_state_.get_primal_solution().data(),
-            initial_primal.data(),
-            problem_ptr->objective_coefficients.data(),
-            current_saddle_point_state_.get_current_AtY().data(),
-            problem_ptr->variable_bounds.data(),
-            primal_step_size.data(),
-            bound_rescaling.data(),
-            d_halpern_weight_.data(),
-            static_cast<f_t>(hyper_params_.reflection_coefficient),
-            potential_next_primal_solution_.data(),
-            dual_slack_.data(),
-            reflected_primal_.data(),
-            batch_size_divisor_,
-            problem_ptr->objective_coefficients.size() > static_cast<size_t>(primal_size_h_)},
-          stream_view_.get());
+        primal_reflected_major_projection_bulk(primal_step_size, bound_rescaling, initial_primal);
       }
       if (new_bounds_idx_.size() != 0) {
-        PDLP_DEBUG_LOG("new_bounds_climber_id_", new_bounds_climber_id_);
-        PDLP_DEBUG_LOG("new_bounds_idx_", new_bounds_idx_);
-        PDLP_DEBUG_LOG("new_bounds_lower_", new_bounds_lower_);
-        PDLP_DEBUG_LOG("new_bounds_upper_", new_bounds_upper_);
-        cuopt_assert(new_bounds_climber_id_.size() == new_bounds_idx_.size(),
-                     "New bounds climber id and index sizes must match");
-        cuopt_assert(new_bounds_lower_.size() == new_bounds_idx_.size(),
-                     "New bounds lower and index sizes must match");
-        cuopt_assert(new_bounds_upper_.size() == new_bounds_idx_.size(),
-                     "New bounds upper and index sizes must match");
-        cub::DeviceFor::Bulk(
-          new_bounds_idx_.size(),
-          refine_primal_projection_major_bulk_op<i_t, f_t>{
-            make_span(new_bounds_climber_id_),
-            make_span(new_bounds_idx_),
-            make_span(new_bounds_lower_),
-            make_span(new_bounds_upper_),
-            make_span(current_saddle_point_state_.get_primal_solution()),
-            make_span(new_bounds_primal_),
-            make_span(initial_primal),
-            make_span(problem_ptr->objective_coefficients),
-            make_span(current_saddle_point_state_.get_current_AtY()),
-            make_span(primal_step_size),
-            make_span(bound_rescaling),
-            d_halpern_weight_.data(),
-            static_cast<f_t>(hyper_params_.reflection_coefficient),
-            make_span(potential_next_primal_solution_),
-            make_span(dual_slack_),
-            make_span(reflected_primal_),
-            (int)climber_strategies_.size(),
-            problem_ptr->objective_coefficients.size() > static_cast<size_t>(primal_size_h_)},
-          stream_view_.get());
+        refine_primal_projection_major_bulk(primal_step_size, bound_rescaling, initial_primal);
       }
       PDLP_DEBUG_LOG("potential_next_primal_solution_", potential_next_primal_solution_);
       PDLP_DEBUG_LOG("reflected_primal_", reflected_primal_);
@@ -1479,22 +1606,7 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
       } else if (!batch_mode_) {
         dual_reflected_major_projection_transform(dual_step_size, initial_dual);
       } else {
-        cub::DeviceFor::Bulk(
-          potential_next_dual_solution_.size(),
-          dual_reflected_major_projection_bulk_op<f_t>{
-            current_saddle_point_state_.get_dual_solution().data(),
-            initial_dual.data(),
-            current_saddle_point_state_.get_dual_gradient().data(),
-            problem_ptr->constraint_lower_bounds.data(),
-            problem_ptr->constraint_upper_bounds.data(),
-            dual_step_size.data(),
-            d_halpern_weight_.data(),
-            static_cast<f_t>(hyper_params_.reflection_coefficient),
-            potential_next_dual_solution_.data(),
-            reflected_dual_.data(),
-            batch_size_divisor_,
-            problem_ptr->constraint_lower_bounds.size() > static_cast<size_t>(dual_size_h_)},
-          stream_view_.get());
+        dual_reflected_major_projection_bulk(dual_step_size, initial_dual);
       }
 
       PDLP_DEBUG_LOG("potential_next_dual_solution_", potential_next_dual_solution_);
@@ -1536,54 +1648,10 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
       } else if (!batch_mode_) {
         primal_reflected_projection_transform(primal_step_size, initial_primal);
       } else {
-        cub::DeviceFor::Bulk(
-          reflected_primal_.size(),
-          primal_reflected_projection_bulk_op<f_t>{
-            current_saddle_point_state_.get_primal_solution().data(),
-            initial_primal.data(),
-            problem_ptr->objective_coefficients.data(),
-            current_saddle_point_state_.get_current_AtY().data(),
-            problem_ptr->variable_bounds.data(),
-            primal_step_size.data(),
-            bound_rescaling.data(),
-            d_halpern_weight_.data(),
-            static_cast<f_t>(hyper_params_.reflection_coefficient),
-            reflected_primal_.data(),
-            (int)climber_strategies_.size(),
-            problem_ptr->objective_coefficients.size() > static_cast<size_t>(primal_size_h_)},
-          stream_view_.get());
+        primal_reflected_projection_bulk(primal_step_size, bound_rescaling, initial_primal);
       }
       if (new_bounds_idx_.size() != 0) {
-        PDLP_DEBUG_LOG("new_bounds_climber_id_", new_bounds_climber_id_);
-        PDLP_DEBUG_LOG("new_bounds_idx_", new_bounds_idx_);
-        PDLP_DEBUG_LOG("new_bounds_lower_", new_bounds_lower_);
-        PDLP_DEBUG_LOG("new_bounds_upper_", new_bounds_upper_);
-        cuopt_assert(new_bounds_climber_id_.size() == new_bounds_idx_.size(),
-                     "New bounds climber id and index sizes must match");
-        cuopt_assert(new_bounds_lower_.size() == new_bounds_idx_.size(),
-                     "New bounds lower and index sizes must match");
-        cuopt_assert(new_bounds_upper_.size() == new_bounds_idx_.size(),
-                     "New bounds upper and index sizes must match");
-        cub::DeviceFor::Bulk(
-          new_bounds_idx_.size(),
-          refine_primal_projection_bulk_op<i_t, f_t>{
-            make_span(new_bounds_climber_id_),
-            make_span(new_bounds_idx_),
-            make_span(new_bounds_lower_),
-            make_span(new_bounds_upper_),
-            make_span(current_saddle_point_state_.get_primal_solution()),
-            make_span(new_bounds_primal_),
-            make_span(initial_primal),
-            make_span(problem_ptr->objective_coefficients),
-            make_span(current_saddle_point_state_.get_current_AtY()),
-            make_span(primal_step_size),
-            make_span(bound_rescaling),
-            d_halpern_weight_.data(),
-            static_cast<f_t>(hyper_params_.reflection_coefficient),
-            make_span(reflected_primal_),
-            (int)climber_strategies_.size(),
-            problem_ptr->objective_coefficients.size() > static_cast<size_t>(primal_size_h_)},
-          stream_view_.get());
+        refine_primal_projection_bulk(primal_step_size, bound_rescaling, initial_primal);
       }
       PDLP_DEBUG_LOG("reflected_primal_", reflected_primal_);
       PDLP_DEBUG_LOG("current_saddle_point_state_.get_dual_solution()",
@@ -1607,21 +1675,7 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
       } else if (!batch_mode_) {
         dual_reflected_projection_transform(dual_step_size, initial_dual);
       } else {
-        cub::DeviceFor::Bulk(
-          reflected_dual_.size(),
-          dual_reflected_projection_bulk_op<f_t>{
-            current_saddle_point_state_.get_dual_solution().data(),
-            initial_dual.data(),
-            current_saddle_point_state_.get_dual_gradient().data(),
-            problem_ptr->constraint_lower_bounds.data(),
-            problem_ptr->constraint_upper_bounds.data(),
-            dual_step_size.data(),
-            d_halpern_weight_.data(),
-            static_cast<f_t>(hyper_params_.reflection_coefficient),
-            reflected_dual_.data(),
-            (int)climber_strategies_.size(),
-            problem_ptr->constraint_lower_bounds.size() > static_cast<size_t>(dual_size_h_)},
-          stream_view_.get());
+        dual_reflected_projection_bulk(dual_step_size, initial_dual);
       }
       PDLP_DEBUG_LOG("reflected_dual_", reflected_dual_);
 
