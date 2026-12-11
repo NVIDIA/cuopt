@@ -992,74 +992,27 @@ branch_variable_t<i_t> branch_and_bound_t<i_t, f_t>::variable_selection(
   const std::vector<i_t>& fractional,
   branch_and_bound_worker_t<i_t, f_t>* worker)
 {
-  logger_t log;
-  log.log                      = false;
-  i_t branch_var               = -1;
-  branch_direction_t round_dir = branch_direction_t::NONE;
-  std::vector<f_t>& solution   = worker->leaf_solution.x;
+  assert(worker->search_strategy == search_strategy_t::BEST_FIRST);
+  i_t branch_var             = -1;
+  std::vector<f_t>& solution = worker->leaf_solution.x;
 
-  switch (worker->search_strategy) {
-    case search_strategy_t::BEST_FIRST:
-
-      if (settings_.reliability_branching != 0) {
-        branch_var = worker->pseudo_costs.reliable_variable_selection(node_ptr,
-                                                                      fractional,
-                                                                      worker,
-                                                                      var_types_,
-                                                                      exploration_stats_,
-                                                                      upper_bound_,
-                                                                      bfs_worker_pool_.num_idle(),
-                                                                      new_slacks_,
-                                                                      original_lp_);
-      } else {
-        branch_var = worker->pseudo_costs.variable_selection(fractional, solution);
-      }
-
-      round_dir = martin_criteria(solution[branch_var], worker->root_solution[branch_var]);
-
-      return {branch_var, round_dir};
-
-    case search_strategy_t::COEFFICIENT_DIVING:
-      if (worker->var_up_locks.empty()) {
-        calculate_variable_locks(
-          worker->leaf_problem, worker->var_up_locks, worker->var_down_locks);
-      }
-
-      return coefficient_diving(worker->leaf_problem,
-                                fractional,
-                                solution,
-                                worker->var_up_locks,
-                                worker->var_down_locks,
-                                log);
-
-    case search_strategy_t::LINE_SEARCH_DIVING:
-      return line_search_diving(fractional, solution, worker->root_solution, log);
-
-    case search_strategy_t::PSEUDOCOST_DIVING:
-      return pseudocost_diving(
-        worker->pseudo_costs, fractional, solution, worker->root_solution, log);
-
-    case search_strategy_t::GUIDED_DIVING:
-      assert(!worker->current_incumbent.empty());
-      return guided_diving(
-        worker->pseudo_costs, fractional, solution, worker->current_incumbent, log);
-
-    case search_strategy_t::FARKAS_DIVING:
-      return farkas_diving(worker->leaf_problem, fractional, solution, settings_.zero_tol, log);
-
-    case search_strategy_t::VECTOR_LENGTH_DIVING:
-      return vector_length_diving(worker->leaf_problem, fractional, solution, log);
-
-    case search_strategy_t::RINS:  // This is used for solving the DFS of the sub-MIP.
-    case search_strategy_t::RENS:
-    case search_strategy_t::MUTATION:
-      branch_var = worker->pseudo_costs.variable_selection(fractional, solution);
-      round_dir  = martin_criteria(solution[branch_var], worker->root_solution[branch_var]);
-      return {branch_var, round_dir};
+  if (settings_.reliability_branching != 0) {
+    branch_var = worker->pseudo_costs.reliable_variable_selection(node_ptr,
+                                                                  fractional,
+                                                                  worker,
+                                                                  var_types_,
+                                                                  exploration_stats_,
+                                                                  upper_bound_,
+                                                                  bfs_worker_pool_.num_idle(),
+                                                                  new_slacks_,
+                                                                  original_lp_);
+  } else {
+    branch_var = worker->pseudo_costs.variable_selection(fractional, solution);
   }
 
-  log.debug("Unknown variable selection method: %d\n", worker->search_strategy);
-  return {-1, branch_direction_t::NONE};
+  branch_direction_t round_dir =
+    martin_criteria(solution[branch_var], worker->root_solution[branch_var]);
+  return {branch_var, round_dir};
 }
 
 // ============================================================================
@@ -1893,147 +1846,12 @@ void branch_and_bound_t<i_t, f_t>::best_first_search_with(bfs_worker_t<i_t, f_t>
 }
 
 template <typename i_t, typename f_t>
-void branch_and_bound_t<i_t, f_t>::dive_with(diving_worker_t<i_t, f_t>* worker,
-                                             const simplex_solver_settings_t<i_t, f_t>& settings)
-{
-  raft::common::nvtx::range scope("BB::diving_thread");
-  if (worker->orbital_fixing) { worker->orbital_fixing->disable(); }
-  logger_t log;
-  log.log = false;
-
-  const i_t diving_node_limit = settings.mip_hyper_params.diving_node_limit;
-  const i_t backtrack_limit   = settings.mip_hyper_params.diving_backtrack_limit;
-  worker->recompute_basis     = true;
-
-  bool is_start_feasible = worker->rebuild_bounds_from_stack(settings);
-  if (!is_start_feasible) {
-    if (worker->search_strategy != search_strategy_t::RINS &&
-        worker->search_strategy != search_strategy_t::RENS &&
-        worker->search_strategy != search_strategy_t::MUTATION && !settings.inside_root_node) {
-      diving_worker_pool_.return_worker_to_pool(worker);
-    }
-    return;
-  }
-
-  search_tree_t<i_t, f_t> dive_tree(std::move(worker->start_node));
-
-  // Since we are perform a DFS with a limit amount of backtracking, the
-  // stack can hold at most `backtrack_limit` + 2 siblings nodes of the
-  // current level
-  circular_deque_t<mip_node_t<i_t, f_t>*> stack(backtrack_limit + 4);
-  stack.push_front(&dive_tree.root);
-
-  branch_and_bound_stats_t<i_t, f_t> dive_stats;
-  f_t lower_bound = get_lower_bound();
-  f_t upper_bound = upper_bound_;
-  f_t user_obj    = compute_user_objective(worker->leaf_problem, upper_bound);
-  f_t user_lower  = compute_user_objective(worker->leaf_problem, lower_bound);
-  f_t rel_gap     = compute_user_relative_gap(user_obj, user_lower);
-  f_t abs_gap     = compute_user_abs_gap(worker->leaf_problem, upper_bound, lower_bound);
-
-  while (stack.size() > 0 && (solver_status_ == mip_status_t::UNSET && is_running_) &&
-         rel_gap > settings.relative_mip_gap_tol && abs_gap > settings.absolute_mip_gap_tol &&
-         !settings.received_halt_signal()) {
-    mip_node_t<i_t, f_t>* node_ptr = stack.front();
-    stack.pop_front();
-
-    worker->lower_bound = node_ptr->lower_bound;
-
-    if (node_ptr->lower_bound > upper_bound_.load(std::memory_order::relaxed)) {
-      worker->recompute_basis = true;
-      if (stack.size() >= 1) {
-        for (i_t i = 0; i < node_ptr->depth - stack.front()->depth; ++i) {
-          worker->backtrack_bound_changes();
-        }
-      }
-      continue;
-    }
-
-    if (toc(exploration_stats_.start_time) > settings_.time_limit) {
-      node_concurrent_halt_ = 1;
-      solver_status_        = mip_status_t::TIME_LIMIT;
-      break;
-    }
-    if (dive_stats.nodes_explored >= diving_node_limit) { break; }
-
-    int64_t bnb_lp_iters = exploration_stats_.total_simplex_iters;
-    f_t factor           = settings_.mip_hyper_params.diving_iteration_limit_factor;
-    int64_t offset       = settings_.mip_hyper_params.diving_iteration_limit_offset;
-    int64_t max_iter     = offset + factor * bnb_lp_iters - dive_stats.total_simplex_iters;
-    if (max_iter <= 0) { break; }
-
-    decompress_vstatus(
-      node_ptr->packed_vstatus, worker->leaf_problem.num_cols, worker->leaf_vstatus);
-    assert(worker->leaf_vstatus.size() == worker->leaf_problem.num_cols);
-
-    dual_status_t lp_status = solve_node_lp(worker,
-                                            settings,
-                                            node_ptr,
-                                            dive_stats,
-                                            log,
-                                            max_iter,
-                                            exploration_stats_.start_time,
-                                            get_upper_bound());
-    ++dive_stats.nodes_explored;
-
-    if (lp_status == dual_status_t::TIME_LIMIT) {
-      node_concurrent_halt_ = 1;
-      solver_status_        = mip_status_t::TIME_LIMIT;
-      break;
-    }
-    if (lp_status == dual_status_t::CONCURRENT_LIMIT) { break; }
-    if (lp_status == dual_status_t::ITERATION_LIMIT) { break; }
-
-    const i_t depth               = node_ptr->depth;
-    auto [node_status, round_dir] = update_tree(node_ptr, dive_tree, worker, lp_status, log);
-    worker->recompute_basis       = node_status != node_status_t::HAS_CHILDREN;
-
-    if (node_status == node_status_t::HAS_CHILDREN) {
-      if (round_dir == branch_direction_t::UP) {
-        stack.push_front(node_ptr->get_down_child());
-        stack.push_front(node_ptr->get_up_child());
-      } else {
-        stack.push_front(node_ptr->get_up_child());
-        stack.push_front(node_ptr->get_down_child());
-      }
-    } else {
-      if (stack.size() >= 1) {
-        for (i_t i = 0; i < depth - stack.front()->depth + 1; ++i) {
-          worker->backtrack_bound_changes();
-        }
-      }
-    }
-
-    // Remove nodes that we can no longer backtrack to (i.e., from the current node, we can only
-    // backtrack to a node that is has a depth of at most 5 levels lower than the current node).
-    while (stack.size() > 1 && stack.front()->depth - stack.back()->depth > backtrack_limit) {
-      stack.pop_back();
-    }
-
-    lower_bound = get_lower_bound();
-    upper_bound = upper_bound_;
-    user_obj    = compute_user_objective(worker->leaf_problem, upper_bound);
-    user_lower  = compute_user_objective(worker->leaf_problem, lower_bound);
-    rel_gap     = compute_user_relative_gap(user_obj, user_lower);
-    abs_gap     = compute_user_abs_gap(worker->leaf_problem, upper_bound, lower_bound);
-  }
-
-  // This is called from the RINS method which already handle the return to the
-  // pool part. Besides, they do not share the same pool.
-  if (worker->search_strategy != search_strategy_t::RINS &&
-      worker->search_strategy != search_strategy_t::RENS &&
-      worker->search_strategy != search_strategy_t::MUTATION && !settings.inside_root_node) {
-    diving_worker_pool_.return_worker_to_pool(worker);
-  }
-}
-
-template <typename i_t, typename f_t>
 bool branch_and_bound_t<i_t, f_t>::launch_diving_worker(bfs_worker_t<i_t, f_t>* bfs_worker)
 {
   if (!bfs_worker->is_diving_enabled()) return false;
 
   // Get an idle worker.
-  diving_worker_t<i_t, f_t>* diving_worker = diving_worker_pool_.pop_idle_worker();
+  heuristic_worker_t<i_t, f_t>* diving_worker = diving_worker_pool_.pop_idle_worker();
   if (diving_worker == nullptr) { return false; }
 
   bool success = bfs_worker->node_queue.diving_init(diving_worker->start_node,
@@ -2072,7 +1890,10 @@ bool branch_and_bound_t<i_t, f_t>::launch_diving_worker(bfs_worker_t<i_t, f_t>* 
 
 #pragma omp task affinity(*diving_worker) priority(CUOPT_DEFAULT_TASK_PRIORITY) default(none) \
   firstprivate(diving_worker)
-  dive_with(diving_worker, settings_);
+  {
+    diving_worker->dive(settings_, exploration_stats_);
+    diving_worker_pool_.return_worker_to_pool(diving_worker);
+  }
 
   return true;
 }
@@ -2091,7 +1912,7 @@ bool branch_and_bound_t<i_t, f_t>::launch_submip_worker(const std::vector<f_t>& 
   if (!enable_rens && !incumbent_.has_incumbent) return false;
   if (submip_worker_pool_.num_idle() == 0) return false;
 
-  diving_worker_t<i_t, f_t>* worker = submip_worker_pool_.pop_idle_worker();
+  heuristic_worker_t<i_t, f_t>* worker = submip_worker_pool_.pop_idle_worker();
   if (!worker) return false;
 
   mutex_upper_.lock();
@@ -2139,7 +1960,7 @@ bool branch_and_bound_t<i_t, f_t>::launch_submip_worker(const std::vector<f_t>& 
 }
 
 template <typename i_t, typename f_t>
-void branch_and_bound_t<i_t, f_t>::solve_submip(diving_worker_t<i_t, f_t>* worker,
+void branch_and_bound_t<i_t, f_t>::solve_submip(heuristic_worker_t<i_t, f_t>* worker,
                                                 submip_stats_t& submip_stats,
                                                 f_t fixrate,
                                                 i_t simplex_iter_used,
@@ -2180,7 +2001,7 @@ void branch_and_bound_t<i_t, f_t>::solve_submip(diving_worker_t<i_t, f_t>* worke
     dfs_settings.mip_hyper_params.diving_backtrack_limit =
       settings_.mip_hyper_params.submip_dfs_max_backtrack;
     worker->domain_propagation.clear();
-    dive_with(worker, dfs_settings);
+    worker->dive(dfs_settings, exploration_stats_);
     return;
   }
 
@@ -2645,7 +2466,7 @@ i_t extend_variable_fixings(const csr_matrix_t<i_t, f_t>& Arow,
 }
 
 template <typename i_t, typename f_t>
-void branch_and_bound_t<i_t, f_t>::mutation(diving_worker_t<i_t, f_t>* worker,
+void branch_and_bound_t<i_t, f_t>::mutation(heuristic_worker_t<i_t, f_t>* worker,
                                             simplex_solver_settings_t<i_t, f_t> submip_settings)
 {
   raft::common::nvtx::range scope("BB::mutation_thread");
@@ -2728,7 +2549,7 @@ void branch_and_bound_t<i_t, f_t>::mutation(diving_worker_t<i_t, f_t>* worker,
 
 template <typename i_t, typename f_t>
 void branch_and_bound_t<i_t, f_t>::recursive_submip(
-  diving_worker_t<i_t, f_t>* worker, simplex_solver_settings_t<i_t, f_t> submip_settings)
+  heuristic_worker_t<i_t, f_t>* worker, simplex_solver_settings_t<i_t, f_t> submip_settings)
 {
   raft::common::nvtx::range scope("BB::submip_thread");
   if (worker->orbital_fixing) { worker->orbital_fixing->disable(); }
@@ -3084,7 +2905,7 @@ void branch_and_bound_t<i_t, f_t>::launch_root_heuristics(
     root_heuristics.stop_old_workers(cut_pass, 1);
 
     search_strategy_t strategy = use_rins ? search_strategy_t::RINS : search_strategy_t::RENS;
-    diving_worker_t<i_t, f_t>* worker =
+    heuristic_worker_t<i_t, f_t>* worker =
       current_heuristic->create_submip_worker(cut_pass,
                                               lp,
                                               settings_,
@@ -3128,7 +2949,7 @@ void branch_and_bound_t<i_t, f_t>::launch_root_heuristics(
 
   if (has_incumbent && settings_.mip_hyper_params.submip_mutation != 0) {
     root_heuristics.stop_old_workers(cut_pass, 1);
-    diving_worker_t<i_t, f_t>* worker =
+    heuristic_worker_t<i_t, f_t>* worker =
       current_heuristic->create_mutation_worker(cut_pass,
                                                 lp,
                                                 settings_,
@@ -3203,7 +3024,7 @@ void branch_and_bound_t<i_t, f_t>::launch_root_heuristics(
       root_heuristics.next_diving_type_ = j + 1 % diving_heuristics.size();
       search_strategy_t strategy        = diving_heuristics[j];
 
-      diving_worker_t<i_t, f_t>* worker = current_heuristic->create_diving_worker(
+      heuristic_worker_t<i_t, f_t>* worker = current_heuristic->create_diving_worker(
         cut_pass, lp, settings_, root_node, strategy, this, root_heuristics.seed_rng_);
       worker->domain_propagation.implied_bounds = &probing_implied_bound_;
       worker->domain_propagation.clique_table   = clique_table_.get();
@@ -3225,7 +3046,7 @@ void branch_and_bound_t<i_t, f_t>::launch_root_heuristics(
         dive_settings.concurrent_halt                         = &current_heuristic->halt_;
         dive_settings.inside_root_node                        = true;
         dive_settings.mip_hyper_params.diving_backtrack_limit = 1;
-        dive_with(worker, dive_settings);
+        worker->dive(dive_settings, exploration_stats_);
         --(*worker_count);
         --current_heuristic->active_workers_;
       }
