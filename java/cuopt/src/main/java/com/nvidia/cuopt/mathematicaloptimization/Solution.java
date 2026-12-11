@@ -53,7 +53,7 @@ public final class Solution implements AutoCloseable {
    * Primal values in variable-index order. Empty when the problem was found infeasible, since
    * there is then no solution to report.
    */
-  public double[] getPrimalSolution() {
+  double[] getPrimalSolution() {
     try {
       if (getTerminationStatus() == TerminationStatus.INFEASIBLE) {
         return new double[0];
@@ -65,7 +65,7 @@ public final class Solution implements AutoCloseable {
   }
 
   /** Dual values per constraint row (LP only). */
-  public double[] getDualSolution() {
+  double[] getDualSolution() {
     requireLP("getDualSolution");
     try {
       return NativeCuOpt.getDualSolution(handle(), NativeCuOpt.getDualSolutionSize(handle()));
@@ -75,7 +75,7 @@ public final class Solution implements AutoCloseable {
   }
 
   /** Reduced costs per variable (LP only). */
-  public double[] getReducedCost() {
+  double[] getReducedCost() {
     requireLP("getReducedCost");
     try {
       return NativeCuOpt.getReducedCosts(handle(), numVariables);

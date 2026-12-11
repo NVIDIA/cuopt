@@ -61,8 +61,8 @@ public class BulkTransportation {
       try (Solution solution = problem.solve()) {
         System.out.println("Status: " + solution.getTerminationStatus());
         System.out.println("Total cost = " + solution.getPrimalObjective());
-        // Results are available as arrays, in variable-index order.
-        double[] quantity = solution.getPrimalSolution();
+        // Values come back in the order of the variables passed in.
+        double[] quantity = solution.getPrimalSolution(ship);
         for (int i = 0; i < n; i++) {
           if (quantity[i] > 1e-6) {
             System.out.println(names[i] + " = " + quantity[i]);

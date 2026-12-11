@@ -267,13 +267,11 @@ the ``Variable`` and ``Constraint`` objects after a solve.
 
 .. code-block:: java
 
-   double[] getPrimalSolution()
    double[] getPrimalSolution(Variable[] variables)
 
-Returns the variable values. With no argument, values are in variable-index
-order. With ``variables``, the result holds the value of each given variable in
-the order given, so you do not need to know the index order. Returns an empty
-array when the problem is infeasible. Throws ``IllegalArgumentException`` if an
+Returns the value of each given variable, in the order given, so you do not need
+to know the order in which variables were created. Returns an empty array when
+the problem is infeasible. Throws ``IllegalArgumentException`` if an
 entry is null or is not a variable of the solved problem.
 
 Example:
@@ -281,8 +279,7 @@ Example:
 .. code-block:: java
 
    try (Solution solution = problem.solve()) {
-     double[] values = solution.getPrimalSolution();   // values[i] is variable i
-   double[] ab = solution.getPrimalSolution(new Variable[] {b, a});   // ab[0] is b, ab[1] is a
+     double[] ab = solution.getPrimalSolution(new Variable[] {b, a});   // ab[0] is b, ab[1] is a
    }
 
 ``getDualSolution``
@@ -290,19 +287,16 @@ Example:
 
 .. code-block:: java
 
-   double[] getDualSolution()
    double[] getDualSolution(Constraint[] constraints)
 
-Returns dual values. With no argument, one per linear constraint in constraint
-order. With ``constraints``, the dual value of each given constraint in the
-order given. For LP solutions only; throws ``IllegalStateException`` for a MIP
+Returns the dual value of each given constraint, in the order given. For LP
+solutions only; throws ``IllegalStateException`` for a MIP
 solution and ``IllegalArgumentException`` for a null or foreign entry.
 
 Example:
 
 .. code-block:: java
 
-   double[] duals = solution.getDualSolution();   // duals[i] is linear constraint i
    double[] mine = solution.getDualSolution(new Constraint[] {capacity, demand});
 
 ``getReducedCost``
@@ -310,19 +304,16 @@ Example:
 
 .. code-block:: java
 
-   double[] getReducedCost()
    double[] getReducedCost(Variable[] variables)
 
-Returns reduced costs. With no argument, one per variable in variable-index
-order. With ``variables``, the reduced cost of each given variable in the order
-given. For LP solutions only; throws ``IllegalStateException`` for a MIP
+Returns the reduced cost of each given variable, in the order given. For LP
+solutions only; throws ``IllegalStateException`` for a MIP
 solution and ``IllegalArgumentException`` for a null or foreign entry.
 
 Example:
 
 .. code-block:: java
 
-   double[] reducedCosts = solution.getReducedCost();   // reducedCosts[i] is variable i
    double[] forTheseVars = solution.getReducedCost(new Variable[] {b, a});
 
 Objective coefficients

@@ -80,7 +80,7 @@ Example Response:
    ship_1_1 = 35.0
    ship_1_2 = 25.0
 
-``getPrimalSolution`` returns the values in variable-index order.
+``getPrimalSolution`` takes the variables you want and returns their values in that order.
 ``getDualSolution`` and ``getReducedCost`` are available for LP solutions and
 throw ``IllegalStateException`` for MIP solutions.
 
