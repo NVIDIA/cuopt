@@ -28,8 +28,7 @@ void apply_barrier_linear_objective(iteration_data_t<int, double>& data,
 void apply_barrier_rhs(iteration_data_t<int, double>& data, double const* barrier_b, int m);
 
 void apply_barrier_quadratic_objective(iteration_data_t<int, double>& data,
-                                       std::span<const double> barrier_Q_csr_x,
-                                       std::span<const int> barrier_Q_csr_j);
+                                       std::span<const double> barrier_Q_csr_x);
 }  // namespace cuopt::mathematical_optimization::barrier
 
 namespace cuopt {

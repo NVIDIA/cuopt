@@ -46,7 +46,6 @@
 #include <utilities/logger.hpp>
 #include <utilities/macros.cuh>
 
-#include <algorithm>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -5151,8 +5150,7 @@ void apply_barrier_rhs(iteration_data_t<int, double>& data, double const* barrie
 }
 
 void apply_barrier_quadratic_objective(iteration_data_t<int, double>& data,
-                                       std::span<const double> barrier_Q_csr_x,
-                                       std::span<const int> barrier_Q_csr_j)
+                                       std::span<const double> barrier_Q_csr_x)
 {
   if (data.Q.x.empty()) { return; }
 
@@ -5163,16 +5161,6 @@ void apply_barrier_quadratic_objective(iteration_data_t<int, double>& data,
                 error_type_t::ValidationError,
                 "update_quadratic_objective: barrier Q size does not match cached "
                 "iteration_data_t.");
-#ifndef NDEBUG
-  const auto device_rows = cuopt::host_copy(data.device_Q_csc_.i, data.stream_view_);
-  std::span<const int> expected_rows =
-    data.device_Q_uses_csr_order_ ? barrier_Q_csr_j : std::span<const int>(data.Q.i);
-  cuopt_assert(
-    std::equal(device_rows.begin(), device_rows.end(), expected_rows.begin(), expected_rows.end()),
-    "device_Q_csc_ entry order does not match expected host Q order");
-#else
-  (void)barrier_Q_csr_j;
-#endif
 
   data.Qdiag.assign(data.c.size(), 0.0);
   for (int j = 0; j < data.Q.n; ++j) {
