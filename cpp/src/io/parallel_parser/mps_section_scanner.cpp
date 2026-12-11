@@ -3,6 +3,8 @@
 
 #include "mps_section_scanner.hpp"
 
+#include "file_reader.hpp"
+
 #include <utilities/error.hpp>
 #include <utilities/macros.cuh>
 
@@ -456,7 +458,13 @@ void mps_section_block_scanner_t::notify_ready_phases()
     section_hits_[section_hit_index(mps_section_kind::endata)].load(std::memory_order_acquire);
   const char* lazycons =
     section_hits_[section_hit_index(mps_section_kind::lazycons)].load(std::memory_order_acquire);
-  auto available = [&](const char* p) { return p != nullptr && p <= ready_ptr; };
+  // Dense name/SIMD lookups may load 16 bytes from inside a token
+  // wait until some forward progress is made to avoid page faults or c++ model races
+  const bool final_ready = is_final_frontier(ready_ptr);
+  auto available         = [&](const char* p) {
+    return p != nullptr && p <= ready_ptr &&
+           (final_ready || (std::size_t)(ready_ptr - p) >= input_buffer_padding_bytes);
+  };
   for (const section_record_t& a : section_records) {
     const char* pa = section_hits_[section_hit_index(a.kind)].load(std::memory_order_acquire);
     if (!available(pa)) { continue; }
@@ -466,7 +474,6 @@ void mps_section_block_scanner_t::notify_ready_phases()
       mps_parser_fail(error_type_t::ValidationError, "%s section must precede %s", b.name, a.name);
     }
   }
-  bool final_ready              = is_final_frontier(ready_ptr);
   const char* final_boundary    = available(endata) ? endata : (final_ready ? ready_ptr : nullptr);
   auto earliest_available_after = [&](const char* after,
                                       std::initializer_list<const char*> candidates) {
