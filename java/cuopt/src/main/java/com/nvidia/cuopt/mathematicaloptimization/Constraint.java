@@ -4,11 +4,10 @@
  */
 package com.nvidia.cuopt.mathematicaloptimization;
 
-import java.util.Map;
 
 public final class Constraint {
   private int index = -1;
-  private LinearExpression linearExpression;
+  private final LinearExpression linearExpression;
   private final QuadraticExpression quadraticExpression;
   private final ConstraintSense sense;
   private double rhs;
@@ -17,14 +16,14 @@ public final class Constraint {
   private double dualValue = Double.NaN;
 
   Constraint(LinearExpression expression, ConstraintSense sense, double rhs) {
-    this.linearExpression = expression;
+    this.linearExpression = expression.copy();
     this.quadraticExpression = null;
     this.sense = sense;
     this.rhs = rhs - expression.getConstant();
   }
 
   Constraint(QuadraticExpression expression, ConstraintSense sense, double rhs) {
-    this.linearExpression = expression.getLinearExpression();
+    this.linearExpression = expression.getLinearExpression().copy();
     this.quadraticExpression = expression;
     this.sense = sense;
     this.rhs = rhs - expression.getLinearExpression().getConstant();
@@ -55,21 +54,24 @@ public final class Constraint {
     return rhs;
   }
 
-  Constraint updateLinearExpression(LinearExpression expression) {
-    this.linearExpression = expression;
-    return this;
-  }
-
   Constraint updateRHS(double rhs) {
     this.rhs = rhs;
     return this;
   }
 
   public double getCoefficient(Variable variable) {
-    return linearExpression.getTerms().getOrDefault(variable, 0.0);
+    return linearExpression.getCoefficient(variable);
   }
 
+  /**
+   * The linear part of this constraint, as an independent copy. Changing the copy does not change
+   * the constraint.
+   */
   public LinearExpression getLinearExpression() {
+    return linearExpression.copy();
+  }
+
+  LinearExpression linearExpressionView() {
     return linearExpression;
   }
 
@@ -83,8 +85,8 @@ public final class Constraint {
 
   double computeSlack() {
     double lhs = 0.0;
-    for (Map.Entry<Variable, Double> entry : linearExpression.getTerms().entrySet()) {
-      lhs += entry.getValue() * entry.getKey().getValue();
+    for (int i = 0; i < linearExpression.termCount(); i++) {
+      lhs += linearExpression.coefficientAt(i) * linearExpression.variableAt(i).getValue();
     }
     if (isQuadratic()) {
       for (QuadraticExpression.QuadraticTerm term : quadraticExpression.getQuadraticTerms()) {

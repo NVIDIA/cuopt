@@ -54,6 +54,93 @@ and variable and constraint values are read from the model through
 ``Variable.getValue``, ``Variable.getReducedCost``, and
 ``Constraint.getDualValue``.
 
+Building Models from Arrays
+---------------------------
+
+When the data is already in array form, create the variables and constraints
+in bulk instead of one object at a time. ``addVariables`` takes optional
+per-variable arrays (``null`` means the default), and ``addConstraints`` takes
+one ``LinearExpression`` per constraint together with its sense and right-hand
+side. Results can be read back as arrays from the ``Solution``. See
+:ref:`java-bulk-building` for the full description of each method.
+
+:download:`BulkTransportation.java <examples/BulkTransportation.java>`
+
+.. literalinclude:: examples/BulkTransportation.java
+   :language: java
+   :linenos:
+
+Example Response:
+
+.. code-block:: text
+
+   Status: OPTIMAL
+   Total cost = 400.0
+   ship_0_0 = 30.0
+   ship_1_1 = 35.0
+   ship_1_2 = 25.0
+
+``getPrimalSolution`` takes the variables you want and returns their values in that order.
+``getDualSolution`` and ``getReducedCost`` are available for LP solutions and
+throw ``IllegalStateException`` for MIP solutions.
+
+Building Large Expressions in Place
+-----------------------------------
+
+``plus`` and ``minus`` return a new expression, so chaining them over many
+terms copies the expression each time. For an expression with many terms, fill
+it with ``addTerm``, ``addTerms``, and ``addConstant``, which update the
+expression in place:
+
+:download:`InPlaceExpressions.java <examples/InPlaceExpressions.java>`
+
+.. literalinclude:: examples/InPlaceExpressions.java
+   :language: java
+   :linenos:
+
+Example Response (build time varies by machine):
+
+.. code-block:: text
+
+   Built 20000 variables in 48 ms
+   Status: OPTIMAL
+   Expected return = 0.058749
+   Constant in objective = 0.0
+
+A constraint or objective stores its own copy of the expression when it is
+added, so changing the expression afterwards does not change the problem.
+
+Re-solving After Changing the Objective
+---------------------------------------
+
+A variable's objective coefficient is the single source of the linear
+objective. Changing it after ``setObjective``, or adding a variable with a
+coefficient after ``setObjective``, takes effect on the next solve:
+
+:download:`ResolveWithNewCosts.java <examples/ResolveWithNewCosts.java>`
+
+.. literalinclude:: examples/ResolveWithNewCosts.java
+   :language: java
+   :linenos:
+
+Example Response:
+
+.. code-block:: text
+
+   First solve:  objective = 200.0
+     a = 0.0
+     b = 40.0
+     c = 0.0
+   After raising a's profit: objective = 426.66666666666663
+     a = 40.0
+     b = 13.333333333333334
+     c = 0.0
+   After adding d: objective = 626.6666666666666
+     a = 40.0
+     b = 13.333333333333334
+     c = 0.0
+     d = 25.0
+
 Quadratic Constraints
 ---------------------
 

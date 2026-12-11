@@ -127,7 +127,7 @@ final class NativeIntegrationTest {
       try (SolverSettings settings = new SolverSettings().setSetting(CuOptConstants.CUOPT_ITERATION_LIMIT, 50);
           Solution solution = problem.solve(settings)) {
         assertFalse(solution.isMIP());
-        assertDoesNotThrow(solution::getPrimalSolution);
+        assertDoesNotThrow(() -> { solution.getPrimalSolution(); });
       }
     }
   }
@@ -342,4 +342,231 @@ final class NativeIntegrationTest {
     return problem;
   }
 
+
+  private static Problem bulkLp() {
+    // maximize x + 2y  s.t.  x + y <= 4,  0 <= x <= 3,  0 <= y
+    Problem problem = new Problem("bulk");
+    Variable[] v =
+        problem.addVariables(
+            2,
+            new double[] {0.0, 0.0},
+            new double[] {3.0, Double.POSITIVE_INFINITY},
+            new double[] {1.0, 2.0},
+            null,
+            null);
+    problem.addConstraints(
+        new LinearExpression[] {new LinearExpression().addTerms(v, new double[] {1.0, 1.0})},
+        new ConstraintSense[] {ConstraintSense.LE},
+        new double[] {4.0},
+        null);
+    problem.setObjective(new LinearExpression().addTerms(v, new double[] {1.0, 2.0}), ObjectiveSense.MAXIMIZE);
+    return problem;
+  }
+
+  @Test
+  void bulkBuildersSolveFromArrays() {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    try (SolverSettings settings = new SolverSettings();
+        Solution solution = bulkLp().solve(settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false))) {
+      assertEquals(TerminationStatus.OPTIMAL, solution.getTerminationStatus());
+      assertEquals(8.0, solution.getPrimalObjective(), 1.0e-4);
+      assertArrayEquals(new double[] {0.0, 4.0}, solution.getPrimalSolution(), 1.0e-4);
+    }
+  }
+
+  @Test
+  void bulkBuildersMatchObjectApi() {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    Problem problem = new Problem("same");
+    Variable x = problem.addVariable(0, 3, 0, VariableType.CONTINUOUS, "x");
+    Variable y = problem.addVariable(0, Double.POSITIVE_INFINITY, 0, VariableType.CONTINUOUS, "y");
+    problem.addConstraint(LinearExpression.of(x).plus(y).le(4), "c");
+    problem.setObjective(LinearExpression.of(x).plus(y, 2), ObjectiveSense.MAXIMIZE);
+    try (SolverSettings settings = new SolverSettings()) {
+      settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false);
+      try (Solution objectSolution = problem.solve(settings);
+          Solution bulkSolution = bulkLp().solve(settings)) {
+        assertEquals(objectSolution.getPrimalObjective(), bulkSolution.getPrimalObjective(), 1.0e-6);
+      }
+    }
+  }
+
+  @Test
+  void lpSolutionExposesDualsAndReducedCosts() {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    try (SolverSettings settings = new SolverSettings();
+        Solution solution =
+            bulkLp().solve(settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false))) {
+      // Row x + y <= 4 is binding with a shadow price of 2; the unused x has reduced cost -1.
+      assertEquals(1, solution.getDualSolution().length);
+      assertEquals(2.0, Math.abs(solution.getDualSolution()[0]), 1.0e-4);
+      assertEquals(2, solution.getReducedCost().length);
+      assertEquals(1.0, Math.abs(solution.getReducedCost()[0]), 1.0e-4);
+      assertEquals(0.0, solution.getReducedCost()[1], 1.0e-4);
+    }
+  }
+
+  @Test
+  void anUnnamedModelIsWrittenWithTheSolversDefaultNames() throws Exception {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    Problem problem = bulkLp();
+    Path file = Files.createTempFile("unnamed", ".mps");
+    try {
+      problem.write(file.toString());
+      String mps = Files.readString(file);
+      assertTrue(mps.contains(" L  R0"), mps);
+      assertTrue(mps.contains("C0 R0 1"), mps);
+      // Written names must read back as the same model.
+      Problem read = Problem.read(file.toString());
+      assertEquals(2, read.getVariables().size());
+      assertEquals(1, read.getConstraints().size());
+    } finally {
+      Files.deleteIfExists(file);
+    }
+  }
+
+  @Test
+  void resultsCanBeReadForTheVariablesAndConstraintsGiven() {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    Problem problem = new Problem("select");
+    Variable x = problem.addVariable(0, 3, 1, VariableType.CONTINUOUS, "x");
+    Variable y = problem.addVariable(0, Double.POSITIVE_INFINITY, 2, VariableType.CONTINUOUS, "y");
+    Constraint c = problem.addConstraint(LinearExpression.of(x).plus(y).le(4), "c");
+    problem.setObjective(LinearExpression.of(x).plus(y, 2), ObjectiveSense.MAXIMIZE);
+    try (SolverSettings settings = new SolverSettings();
+        Solution solution =
+            problem.solve(settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false))) {
+      // Asked for in reverse of creation order; values follow the order given.
+      assertArrayEquals(
+          new double[] {4.0, 0.0}, solution.getPrimalSolution(new Variable[] {y, x}), 1.0e-4);
+      assertArrayEquals(new double[] {4.0}, solution.getPrimalSolution(new Variable[] {y}), 1.0e-4);
+      double[] reduced = solution.getReducedCost(new Variable[] {y, x});
+      assertEquals(0.0, reduced[0], 1.0e-4);
+      assertEquals(1.0, Math.abs(reduced[1]), 1.0e-4);
+      assertEquals(2.0, Math.abs(solution.getDualSolution(new Constraint[] {c})[0]), 1.0e-4);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> solution.getPrimalSolution(new Variable[] {x, null}));
+      assertThrows(
+          IllegalArgumentException.class, () -> solution.getDualSolution(new Constraint[] {null}));
+      Problem bigger = new Problem("bigger");
+      Variable bv = bigger.addVariable(0, 1, 0, VariableType.CONTINUOUS, "bv");
+      Constraint[] extra = new Constraint[3];
+      for (int i = 0; i < 3; i++) {
+        extra[i] = bigger.addConstraint(LinearExpression.of(bv).le(1));
+      }
+      assertThrows(
+          IllegalArgumentException.class, () -> solution.getDualSolution(new Constraint[] {extra[2]}));
+      assertEquals(0, solution.getPrimalSolution(new Variable[0]).length);
+      // An index outside this solution is rejected (a variable has no link to its problem, so a
+      // foreign variable whose index happens to be in range cannot be detected).
+      Variable[] others = new Problem("other").addVariables(6, null, null, null, null, null);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> solution.getPrimalSolution(new Variable[] {others[5]}));
+    }
+  }
+
+  @Test
+  void mipSolutionRejectsDualsAndReducedCosts() {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    Problem mip = new Problem("mip");
+    Variable[] v =
+        mip.addVariables(
+            1, null, new double[] {10.0}, null, new VariableType[] {VariableType.INTEGER}, null);
+    mip.addConstraints(
+        new LinearExpression[] {LinearExpression.of(v[0])},
+        new ConstraintSense[] {ConstraintSense.LE},
+        new double[] {2.5},
+        null);
+    mip.setObjective(LinearExpression.of(v[0]), ObjectiveSense.MAXIMIZE);
+    try (SolverSettings settings = new SolverSettings();
+        Solution solution =
+            mip.solve(settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false))) {
+      assertArrayEquals(new double[] {2.0}, solution.getPrimalSolution(), 1.0e-6);
+      assertThrows(IllegalStateException.class, solution::getDualSolution);
+      assertThrows(IllegalStateException.class, solution::getReducedCost);
+      // The by-object getters follow the same rules: primal works, LP-only ones are rejected.
+      assertArrayEquals(new double[] {2.0}, solution.getPrimalSolution(v), 1.0e-6);
+      assertThrows(IllegalStateException.class, () -> solution.getReducedCost(v));
+      assertThrows(
+          IllegalStateException.class, () -> solution.getDualSolution(new Constraint[0]));
+    }
+  }
+
+  @Test
+  void valuesAreClearedWhenAModelChangesAfterASecondSolve() {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    Problem problem = new Problem("resolve");
+    Variable x = problem.addVariable(0, 3, 0, VariableType.CONTINUOUS, "x");
+    problem.addConstraint(LinearExpression.of(x).le(2), "c");
+    problem.setObjective(LinearExpression.of(x), ObjectiveSense.MAXIMIZE);
+    try (SolverSettings settings = new SolverSettings()) {
+      settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false);
+      problem.solve(settings).close();
+      assertEquals(2.0, x.getValue(), 1.0e-4);
+      problem.solve(settings).close();
+      assertEquals(2.0, x.getValue(), 1.0e-4);
+      problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "y");
+      assertTrue(Double.isNaN(x.getValue()));
+      assertEquals(TerminationStatus.NO_TERMINATION, problem.getStatus());
+    }
+  }
+
+  @Test
+  void anInfeasibleProblemHasNoPrimalSolution() {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    for (SolverMethod method : new SolverMethod[] {SolverMethod.DUAL_SIMPLEX, SolverMethod.PDLP}) {
+      Problem problem = new Problem("infeasible");
+      Variable[] x = problem.addVariables(1, null, new double[] {10}, null, null, null);
+      problem.addConstraint(LinearExpression.of(x[0]).ge(1), "lo");
+      problem.addConstraint(LinearExpression.of(x[0]).le(0), "hi");
+      problem.setObjective(LinearExpression.of(x[0]), ObjectiveSense.MINIMIZE);
+      try (SolverSettings settings = new SolverSettings();
+          Solution solution =
+              problem.solve(
+                  settings
+                      .setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false)
+                      .setSetting(CuOptConstants.CUOPT_METHOD, method.nativeValue()))) {
+        assertEquals(TerminationStatus.INFEASIBLE, solution.getTerminationStatus());
+        assertEquals(0, solution.getPrimalSolution().length, method.toString());
+        assertEquals(0, solution.getPrimalSolution(x).length, method.toString());
+      }
+    }
+  }
+
+  @Test
+  void aSenseSetAfterObjectiveCoefficientsAtCreationIsSolved() {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    Problem problem = new Problem("sense");
+    Variable[] x =
+        problem.addVariables(2, null, new double[] {3, 3}, new double[] {1, 2}, null, null);
+    problem.addConstraints(
+        new LinearExpression[] {LinearExpression.of(x[0]).plus(x[1])},
+        new ConstraintSense[] {ConstraintSense.LE},
+        new double[] {4},
+        null);
+    try (SolverSettings settings = new SolverSettings()) {
+      settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false);
+      try (Solution minimized = problem.solve(settings)) {
+        assertEquals(0.0, minimized.getPrimalObjective(), 1.0e-6);
+      }
+      problem.setObjectiveSense(ObjectiveSense.MAXIMIZE);
+      assertTrue(Double.isNaN(x[0].getValue()));
+      try (Solution maximized = problem.solve(settings)) {
+        // max x0 + 2*x1 with x0 + x1 <= 4 and both <= 3: x1 = 3, x0 = 1, objective 7.
+        assertEquals(7.0, maximized.getPrimalObjective(), 1.0e-4);
+        assertArrayEquals(new double[] {1.0, 3.0}, maximized.getPrimalSolution(x), 1.0e-4);
+      }
+    }
+  }
 }

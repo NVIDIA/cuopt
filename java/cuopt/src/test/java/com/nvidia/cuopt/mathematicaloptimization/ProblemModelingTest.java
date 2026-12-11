@@ -105,12 +105,14 @@ final class ProblemModelingTest {
     Variable x = problem.addVariable();
     Constraint constraint = problem.addConstraint(LinearExpression.of(x).le(1.0));
 
+    problem.solved = true;
     x.setValue(1.0);
     constraint.setSlack(0.0);
     problem.addVariable();
     assertTrue(Double.isNaN(x.getValue()));
     assertTrue(Double.isNaN(constraint.getSlack()));
 
+    problem.solved = true;
     x.setValue(1.0);
     constraint.setSlack(0.0);
     problem.addConstraint(LinearExpression.of(x).ge(0.0));
@@ -189,5 +191,317 @@ final class ProblemModelingTest {
     IllegalArgumentException error =
         assertThrows(IllegalArgumentException.class, () -> problem.write("/tmp/model.lp"));
     assertTrue(error.getMessage().contains(".mps"));
+  }
+
+  @Test
+  void mutableExpressionBuildersAccumulateInPlace() {
+    Problem problem = new Problem("mutable");
+    Variable x = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "x");
+    Variable y = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "y");
+
+    LinearExpression expr = new LinearExpression();
+    expr.addTerm(x, 2).addTerms(new Variable[] {x, y}, new double[] {1, 3}).addConstant(5);
+
+    assertEquals(3.0, expr.getCoefficient(x));
+    assertEquals(3.0, expr.getCoefficient(y));
+    assertEquals(5.0, expr.getConstant());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> expr.addTerms(new Variable[] {x}, new double[] {1, 2}));
+  }
+
+  @Test
+  void immutableOperationsDoNotModifyOperands() {
+    Problem problem = new Problem("immutable");
+    Variable x = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "x");
+    LinearExpression a = LinearExpression.of(x, 1);
+    LinearExpression b = a.plus(x, 2).constant(1);
+    assertEquals(1.0, a.getCoefficient(x));
+    assertEquals(0.0, a.getConstant());
+    assertEquals(3.0, b.getCoefficient(x));
+  }
+
+  @Test
+  void bulkBuildersCreateIndexedVariablesAndConstraints() {
+    Problem problem = new Problem("bulk");
+    Variable[] v =
+        problem.addVariables(
+            3, null, new double[] {1, 2, 3}, new double[] {5, 6, 7}, null, new String[] {"a", "b", "c"});
+    assertEquals(3, problem.getNumVariables());
+    assertEquals(2, v[2].getIndex());
+    assertEquals(0.0, v[0].getLowerBound());
+    assertEquals(3.0, v[2].getUpperBound());
+    assertEquals(6.0, v[1].getObjectiveCoefficient());
+    assertEquals("c", v[2].getVariableName());
+
+    Constraint[] c =
+        problem.addConstraints(
+            new LinearExpression[] {
+              new LinearExpression().addTerm(v[0], 1).addTerm(v[2], 2),
+              new LinearExpression().addTerm(v[1], 3)
+            },
+            new ConstraintSense[] {ConstraintSense.LE, ConstraintSense.GE},
+            new double[] {4, 5},
+            new String[] {"r0", "r1"});
+    assertEquals(2, problem.getNumConstraints());
+    assertEquals(1, c[1].getIndex());
+    assertEquals("r1", c[1].getConstraintName());
+    assertEquals(ConstraintSense.GE, c[1].getSense());
+    assertEquals(5.0, c[1].getRHS());
+    assertArrayEquals(new int[] {0, 2, 3}, problem.getConstraintMatrix().getRowOffsets());
+    assertArrayEquals(new int[] {0, 2, 1}, problem.getConstraintMatrix().getColumnIndices());
+  }
+
+  @Test
+  void bulkConstraintsMoveExpressionConstantsToTheRightHandSide() {
+    Problem problem = new Problem("constants");
+    Variable x = problem.addVariable(0, 10, 0, VariableType.CONTINUOUS, "x");
+    Constraint[] c =
+        problem.addConstraints(
+            new LinearExpression[] {LinearExpression.of(x).constant(3)},
+            new ConstraintSense[] {ConstraintSense.LE},
+            new double[] {10},
+            null);
+    assertEquals(7.0, c[0].getRHS());
+    assertEquals("", c[0].getConstraintName());
+  }
+
+  @Test
+  void bulkBuildersRejectInconsistentArrays() {
+    Problem problem = new Problem("bad");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> problem.addVariables(2, new double[] {0}, null, null, null, null));
+    assertThrows(
+        IllegalArgumentException.class, () -> problem.addVariables(-1, null, null, null, null, null));
+    Variable x = problem.addVariables(1, null, null, null, null, null)[0];
+    LinearExpression[] one = {LinearExpression.of(x)};
+    ConstraintSense[] senses = {ConstraintSense.LE};
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> problem.addConstraints(one, senses, new double[] {1, 2}, null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> problem.addConstraints(one, new ConstraintSense[0], new double[] {1}, null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> problem.addConstraints(one, senses, new double[] {1}, new String[] {"a", "b"}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> problem.addConstraints(new LinearExpression[] {null}, senses, new double[] {1}, null));
+    assertEquals(0, problem.getNumConstraints());
+  }
+
+  @Test
+  void bulkAndPerCallRoutesShareOneIndexSpace() {
+    Problem problem = new Problem("mixed");
+    Variable first = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "first");
+    Variable[] bulk = problem.addVariables(2, null, null, null, null, null);
+    Variable last = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "last");
+    assertEquals(0, first.getIndex());
+    assertEquals(1, bulk[0].getIndex());
+    assertEquals(2, bulk[1].getIndex());
+    assertEquals(3, last.getIndex());
+
+    // A bulk constraint can use variables created by either route, and later per-call
+    // constraints continue the same row numbering.
+    problem.addConstraints(
+        new LinearExpression[] {
+          new LinearExpression().addTerms(new Variable[] {first, bulk[1], last}, new double[] {1, 1, 1})
+        },
+        new ConstraintSense[] {ConstraintSense.LE},
+        new double[] {2},
+        null);
+    Constraint later = problem.addConstraint(LinearExpression.of(bulk[1]).ge(0.5), "later");
+    assertEquals(1, later.getIndex());
+    assertEquals(2, problem.getNumConstraints());
+  }
+
+  @Test
+  void aRejectedBulkCallLeavesTheProblemUnchanged() {
+    Problem problem = new Problem("atomic");
+    Variable mine = problem.addVariables(1, null, null, null, null, null)[0];
+    Problem other = new Problem("other");
+    Variable foreign = other.addVariable(0, 1, 0, VariableType.CONTINUOUS, "foreign");
+
+    // The first row is valid and the second uses a variable from another problem.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            problem.addConstraints(
+                new LinearExpression[] {LinearExpression.of(mine), LinearExpression.of(foreign)},
+                new ConstraintSense[] {ConstraintSense.LE, ConstraintSense.LE},
+                new double[] {1, 1},
+                null));
+    assertEquals(0, problem.getNumConstraints());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> problem.addVariables(2, new double[] {0}, null, null, null, null));
+    assertEquals(1, problem.getNumVariables());
+  }
+
+  @Test
+  void repeatedVariablesInABulkRowAreSummed() {
+    Problem problem = new Problem("dup");
+    Variable x = problem.addVariables(1, null, null, null, null, null)[0];
+    Constraint[] rows =
+        problem.addConstraints(
+            new LinearExpression[] {
+              new LinearExpression().addTerms(new Variable[] {x, x}, new double[] {1, 2})
+            },
+            new ConstraintSense[] {ConstraintSense.LE},
+            new double[] {4},
+            null);
+    assertEquals(3.0, rows[0].getLinearExpression().getCoefficient(x));
+    assertEquals(1, problem.getNumNonZeros());
+  }
+
+  @Test
+  void changingAnExpressionAfterBuildingAConstraintDoesNotChangeTheConstraint() {
+    Problem problem = new Problem("alias-constraint");
+    Variable x = problem.addVariable(0, 10, 0, VariableType.CONTINUOUS, "x");
+    Variable y = problem.addVariable(0, 10, 0, VariableType.CONTINUOUS, "y");
+    LinearExpression row = LinearExpression.of(x);
+    Constraint constraint = problem.addConstraint(row.le(4), "c");
+    row.addTerm(y, 1.0).addConstant(7);
+
+    assertEquals(0.0, constraint.getCoefficient(y));
+    assertEquals(4.0, constraint.getRHS());
+    assertEquals(1, problem.getNumNonZeros());
+
+    // The accessor returns a copy as well.
+    constraint.getLinearExpression().addTerm(y, 5.0);
+    assertEquals(0.0, constraint.getCoefficient(y));
+  }
+
+  @Test
+  void changingAnExpressionAfterSettingTheObjectiveDoesNotChangeTheObjective() {
+    Problem problem = new Problem("alias-objective");
+    Variable x = problem.addVariable(0, 5, 0, VariableType.CONTINUOUS, "x");
+    Variable y = problem.addVariable(0, 5, 0, VariableType.CONTINUOUS, "y");
+    LinearExpression objective = LinearExpression.of(x).constant(3);
+    problem.setObjective(objective, ObjectiveSense.MAXIMIZE);
+    objective.addTerm(y, 1.0).addConstant(100);
+
+    assertEquals(0.0, y.getObjectiveCoefficient());
+    assertEquals(3.0, problem.getObjectiveConstant());
+    assertEquals(1.0, problem.getObjective().getCoefficient(x));
+    assertEquals(0.0, problem.getObjective().getCoefficient(y));
+  }
+
+  @Test
+  void variableObjectiveCoefficientsStayTheSingleSourceOfTheObjective() {
+    Problem problem = new Problem("single-source");
+    Variable x = problem.addVariable(0, 4, 1.0, VariableType.CONTINUOUS, "x");
+    problem.setObjective(LinearExpression.of(x), ObjectiveSense.MINIMIZE);
+    Variable[] late = problem.addVariables(1, null, null, new double[] {-1.0}, null, null);
+    assertEquals(-1.0, problem.getObjective().getCoefficient(late[0]));
+    x.setObjectiveCoefficient(2.5);
+    assertEquals(2.5, problem.getObjective().getCoefficient(x));
+  }
+
+  @Test
+  void aConstraintAddedToAnotherProblemDoesNotCarryItsOldSolvedValues() {
+    Constraint carried = LinearExpression.ofConstant(0.0).le(1.0);
+    carried.setSlack(0.5);
+    carried.setDualValue(2.0);
+    Problem problem = new Problem("fresh");
+    problem.addConstraint(carried, "c");
+    assertTrue(Double.isNaN(carried.getSlack()));
+    assertTrue(Double.isNaN(carried.getDualValue()));
+  }
+
+  @Test
+  void aLargeExpressionKeepsOrderAndMergesRepeatedVariables() {
+    Problem problem = new Problem("large");
+    int n = 1000;
+    Variable[] v = problem.addVariables(n, null, null, null, null, null);
+    LinearExpression e = new LinearExpression();
+    for (int i = 0; i < n; i++) {
+      e.addTerm(v[i], i + 1.0);
+    }
+    // Repeats after the index has been built are merged into the original position.
+    e.addTerm(v[0], 10.0).addTerm(v[n - 1], -1.0).addTerm(v[500], 0.5);
+    assertEquals(n, e.getVariables().size());
+    assertEquals(11.0, e.getCoefficient(v[0]), 0.0);
+    assertEquals(n - 1.0, e.getCoefficient(v[n - 1]), 0.0);
+    assertEquals(501.5, e.getCoefficient(v[500]), 0.0);
+    assertEquals(0.0, e.getCoefficient(new Problem("other").addVariable(0, 1, 0, VariableType.CONTINUOUS, "z")), 0.0);
+    assertEquals(0.0, e.getCoefficient((Variable) null), 0.0);
+    for (int i = 0; i < n; i++) {
+      assertTrue(e.getVariable(i) == v[i]);
+    }
+    assertEquals(11.0, e.getCoefficient(0), 0.0);
+    assertThrows(IndexOutOfBoundsException.class, () -> e.getVariable(n));
+    assertThrows(IndexOutOfBoundsException.class, () -> e.getCoefficient(-1));
+  }
+
+  @Test
+  void expressionOperationsKeepTheirResultsAfterTheIndexIsBuilt() {
+    Problem problem = new Problem("ops");
+    Variable[] v = problem.addVariables(20, null, null, null, null, null);
+    LinearExpression a = new LinearExpression();
+    for (int i = 0; i < 20; i++) {
+      a.addTerm(v[i], 1.0);
+    }
+    LinearExpression doubled = a.times(2.0);
+    LinearExpression sum = a.plus(doubled).plus(v[3], 1.0).plus(5.0);
+    assertEquals(1.0, a.getCoefficient(v[3]), 0.0);
+    assertEquals(2.0, doubled.getCoefficient(v[3]), 0.0);
+    assertEquals(4.0, sum.getCoefficient(v[3]), 0.0);
+    assertEquals(3.0, sum.getCoefficient(v[7]), 0.0);
+    assertEquals(5.0, sum.getConstant(), 0.0);
+    // Edits to a copy do not reach the original, and the copy still merges correctly.
+    LinearExpression copy = a.copy();
+    copy.addTerm(v[0], 4.0);
+    assertEquals(5.0, copy.getCoefficient(v[0]), 0.0);
+    assertEquals(1.0, a.getCoefficient(v[0]), 0.0);
+    assertEquals(20, copy.getVariables().size());
+  }
+
+  @Test
+  void termsReadFromAnExpressionAreASnapshot() {
+    Problem problem = new Problem("snapshot");
+    Variable x = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "x");
+    Variable y = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "y");
+    LinearExpression e = new LinearExpression().addTerm(y, 2.0).addTerm(x, 3.0);
+    Map<Variable, Double> terms = e.getTerms();
+    e.addTerm(x, 1.0);
+    assertEquals(3.0, terms.get(x), 0.0);
+    assertEquals(4.0, e.getTerms().get(x), 0.0);
+    // Insertion order is kept.
+    assertTrue(e.getVariables().get(0) == y);
+    assertThrows(UnsupportedOperationException.class, () -> terms.put(x, 1.0));
+    assertThrows(UnsupportedOperationException.class, () -> e.getVariables().add(x));
+  }
+
+  @Test
+  void theConstraintMatrixSkipsQuadraticRowsAndCountsOnlyLinearTerms() {
+    Problem problem = new Problem("matrix");
+    Variable x = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "x");
+    Variable y = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "y");
+    problem.addConstraint(LinearExpression.of(x, 1.0).plus(y, 2.0).le(4.0));
+    problem.addConstraint(QuadraticExpression.of(x, y, 1.0).plus(x, 5.0).le(3.0));
+    problem.addConstraint(LinearExpression.of(y, 3.0).ge(1.0));
+    CSRMatrix matrix = problem.getConstraintMatrix();
+    assertArrayEquals(new int[] {0, 2, 3}, matrix.getRowOffsets());
+    assertArrayEquals(new int[] {0, 1, 1}, matrix.getColumnIndices());
+    assertArrayEquals(new double[] {1.0, 2.0, 3.0}, matrix.getValues(), 0.0);
+    assertEquals(3, problem.getNumNonZeros());
+    assertEquals(3, problem.getNumConstraints());
+    // The matrix is independent of the problem: changing the returned copy changes nothing.
+    matrix.getValues()[0] = 99.0;
+    assertEquals(1.0, problem.getConstraintMatrix().getValues()[0], 0.0);
+  }
+
+  @Test
+  void theObjectiveSenseCanBeSetWithoutTouchingTheCoefficients() {
+    Problem problem = new Problem("sense");
+    Variable x = problem.addVariable(0, 1, 2.0, VariableType.CONTINUOUS, "x");
+    assertEquals(ObjectiveSense.MINIMIZE, problem.getObjectiveSense());
+    problem.setObjectiveSense(ObjectiveSense.MAXIMIZE);
+    assertEquals(ObjectiveSense.MAXIMIZE, problem.getObjectiveSense());
+    assertEquals(2.0, x.getObjectiveCoefficient(), 0.0);
+    assertThrows(NullPointerException.class, () -> problem.setObjectiveSense(null));
   }
 }

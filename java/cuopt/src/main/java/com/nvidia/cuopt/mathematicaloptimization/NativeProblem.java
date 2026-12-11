@@ -6,7 +6,6 @@ package com.nvidia.cuopt.mathematicaloptimization;
 
 import java.lang.ref.Cleaner;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,15 +39,15 @@ final class NativeProblem implements AutoCloseable {
             numVariables,
             objectiveSense.nativeValue(),
             objectiveOffset,
-            Arrays.copyOf(objectiveCoefficients, objectiveCoefficients.length),
-            constraintMatrix.getRowOffsets(),
-            constraintMatrix.getColumnIndices(),
-            constraintMatrix.getValues(),
-            Arrays.copyOf(constraintSense, constraintSense.length),
-            Arrays.copyOf(rhs, rhs.length),
-            Arrays.copyOf(variableLowerBounds, variableLowerBounds.length),
-            Arrays.copyOf(variableUpperBounds, variableUpperBounds.length),
-            Arrays.copyOf(variableTypes, variableTypes.length));
+            objectiveCoefficients,
+            constraintMatrix.rowOffsetsUnsafe(),
+            constraintMatrix.columnIndicesUnsafe(),
+            constraintMatrix.valuesUnsafe(),
+            constraintSense,
+            rhs,
+            variableLowerBounds,
+            variableUpperBounds,
+            variableTypes);
     return new NativeProblem(handle);
   }
 
@@ -178,14 +177,12 @@ final class NativeProblem implements AutoCloseable {
       throw new IllegalArgumentException("Equality quadratic constraints are not supported");
     }
     QuadraticExpression expression = constraint.getQuadraticExpression();
-    LinearExpression linear = constraint.getLinearExpression();
-    int[] linearIndices = new int[linear.getTerms().size()];
-    double[] linearCoefficients = new double[linear.getTerms().size()];
-    int i = 0;
-    for (var entry : linear.getTerms().entrySet()) {
-      linearIndices[i] = entry.getKey().getIndex();
-      linearCoefficients[i] = entry.getValue();
-      i++;
+    LinearExpression linear = constraint.linearExpressionView();
+    int[] linearIndices = new int[linear.termCount()];
+    double[] linearCoefficients = new double[linear.termCount()];
+    for (int i = 0; i < linear.termCount(); i++) {
+      linearIndices[i] = linear.variableAt(i).getIndex();
+      linearCoefficients[i] = linear.coefficientAt(i);
     }
     int rowIndex = getNumConstraints();
     NativeCuOpt.addQuadraticConstraint(
