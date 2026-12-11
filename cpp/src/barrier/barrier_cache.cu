@@ -64,6 +64,7 @@ struct barrier_cache_t<i_t, f_t>::impl {
   std::unique_ptr<barrier_transform_t<i_t, f_t>> transform;
   iteration_data_ptr iteration_data;
   bool linear_objective_dirty{false};
+  bool quadratic_objective_dirty{false};
   bool rhs_dirty{false};
   bool rhs_infeasible{false};
 };
@@ -149,16 +150,17 @@ barrier_transform_t<i_t, f_t> const* barrier_cache_t<i_t, f_t>::transform() cons
 template <typename i_t, typename f_t>
 bool barrier_cache_t<i_t, f_t>::dirty() const
 {
-  return (impl_->linear_objective_dirty || impl_->rhs_dirty) && impl_->transform != nullptr &&
-         impl_->iteration_data.get() != nullptr;
+  return (impl_->linear_objective_dirty || impl_->quadratic_objective_dirty || impl_->rhs_dirty) &&
+         impl_->transform != nullptr && impl_->iteration_data.get() != nullptr;
 }
 
 template <typename i_t, typename f_t>
 void barrier_cache_t<i_t, f_t>::mark_clean()
 {
-  impl_->linear_objective_dirty = false;
-  impl_->rhs_dirty              = false;
-  impl_->rhs_infeasible         = false;
+  impl_->linear_objective_dirty    = false;
+  impl_->quadratic_objective_dirty = false;
+  impl_->rhs_dirty                 = false;
+  impl_->rhs_infeasible            = false;
 }
 
 template <typename i_t, typename f_t>
@@ -244,6 +246,40 @@ void barrier_cache_t<i_t, f_t>::update_rhs(f_t const* b, i_t m)
   barrier::apply_barrier_rhs(
     *impl_->iteration_data, crushed.data(), static_cast<i_t>(crushed.size()));
   impl_->rhs_dirty = true;
+}
+
+template <typename i_t, typename f_t>
+void barrier_cache_t<i_t, f_t>::update_quadratic_objective(std::span<const f_t> values,
+                                                           std::span<const i_t> indices,
+                                                           std::span<const i_t> offsets)
+{
+  require_cache(impl_->transform.get(), impl_->iteration_data.get(), "update_quadratic_objective");
+  barrier_transform_t<i_t, f_t>& xf = *impl_->transform;
+  crushed_quadratic_objective_t<i_t, f_t> crushed;
+  try {
+    crushed = crush_user_quadratic_objective(xf, values, indices, offsets);
+  } catch (std::invalid_argument const& e) {
+    cuopt_expects(false, error_type_t::ValidationError, "%s", e.what());
+  }
+  simplex::lp_problem_t<i_t, f_t>& barrier_lp = *xf.barrier_lp;
+  barrier_lp.Q.x                              = std::move(crushed.values);
+  // barrier_Q was built from barrier_lp.Q by the same conversion, so the entry order matches.
+  csc_matrix_t<i_t, f_t> Q_csc(barrier_lp.Q.m, barrier_lp.Q.n, 0);
+  barrier_lp.Q.to_compressed_col(Q_csc);
+  xf.barrier_Q->x = std::move(Q_csc.x);
+  barrier::apply_barrier_quadratic_objective(*impl_->iteration_data, barrier_lp.Q.x);
+  if (!crushed.objective_delta.empty()) {
+    // update_linear_objective reads linear_obj_shift as barrier objective minus crush(user c).
+    for (std::size_t j = 0; j < barrier_lp.objective.size(); ++j) {
+      barrier_lp.objective[j] += crushed.objective_delta[j];
+      xf.linear_obj_shift[j] += crushed.objective_delta[j];
+    }
+    barrier_lp.obj_constant += crushed.obj_constant_delta;
+    barrier::apply_barrier_linear_objective(*impl_->iteration_data,
+                                            barrier_lp.objective.data(),
+                                            static_cast<i_t>(barrier_lp.objective.size()));
+  }
+  impl_->quadratic_objective_dirty = true;
 }
 
 #ifdef DUAL_SIMPLEX_INSTANTIATE_DOUBLE

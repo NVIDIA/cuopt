@@ -291,6 +291,48 @@ class DataModel(data_model_wrapper.DataModel):
         super().update_rhs(b)
 
     @catch_cuopt_exception
+    def update_quadratic_objective(self, Q_values, Q_indices, Q_offsets):
+        """
+        Update the quadratic objective matrix (Q) for a sequence re-solve.
+
+        Writes Q onto this DataModel. If a barrier cache is present, also
+        maps Q into the presolved space and marks it dirty (``A``, row
+        senses, and bounds must stay unchanged).
+
+        Q is given in CSR format, as for ``set_quadratic_objective_matrix``.
+        Only values may change: Q + Q^T must keep the sparsity pattern it
+        had on the first ``sequence_solve``. Models with quadratic
+        constraints are not supported.
+
+        Parameters
+        ----------
+        Q_values : np.array dtype - float64
+            Values of the CSR representation of the quadratic objective
+            matrix.
+        Q_indices : np.array dtype - int32
+            Indices of the CSR representation of the quadratic objective
+            matrix.
+        Q_offsets : np.array dtype - int32
+            Offsets of the CSR representation of the quadratic objective
+            matrix. (size: n_variables + 1)
+
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        ValueError
+            If ``Q_indices`` and ``Q_values`` differ in length, or this
+            DataModel holds an invalid barrier-cache capsule.
+        InputValidationError
+            If Q has the wrong size, a different sparsity pattern, or a
+            negative entry on a diagonal Q, or if the model has quadratic
+            constraints.
+        """
+        super().update_quadratic_objective(Q_values, Q_indices, Q_offsets)
+
+    @catch_cuopt_exception
     def set_objective_scaling_factor(self, objective_scaling_factor):
         """
         Set the scaling factor of the objective function
