@@ -234,9 +234,8 @@ Example:
 Creates one linear constraint per expression and returns them in the same
 order. Constraint ``i`` is ``expressions[i] senses[i] rhs[i]``. A constant term
 in an expression moves to the right-hand side, as it does for a single
-``addConstraint``. ``names`` can be ``null`` for empty names. The constraints
-refer to the expressions without copying them, so do not change an expression
-after passing it here: the next solve throws ``IllegalStateException``.
+``addConstraint``. ``names`` can be ``null`` for empty names. Each constraint
+keeps its own copy of its expression.
 
 The call is all or nothing. It throws ``IllegalArgumentException`` and adds no
 constraints if:

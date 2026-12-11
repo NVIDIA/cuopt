@@ -8,7 +8,6 @@ package com.nvidia.cuopt.mathematicaloptimization;
 public final class Constraint {
   private int index = -1;
   private final LinearExpression linearExpression;
-  private final int expressionVersion;
   private final QuadraticExpression quadraticExpression;
   private final ConstraintSense sense;
   private double rhs;
@@ -17,10 +16,7 @@ public final class Constraint {
   private double dualValue = Double.NaN;
 
   Constraint(LinearExpression expression, ConstraintSense sense, double rhs) {
-    // Held by reference, not copied: a copy per row costs memory. A change made to the expression
-    // after this point is detected by requireExpressionUnchanged and reported at solve time.
-    this.linearExpression = expression;
-    this.expressionVersion = expression.version();
+    this.linearExpression = expression.copy();
     this.quadraticExpression = null;
     this.sense = sense;
     this.rhs = rhs - expression.getConstant();
@@ -28,7 +24,6 @@ public final class Constraint {
 
   Constraint(QuadraticExpression expression, ConstraintSense sense, double rhs) {
     this.linearExpression = expression.getLinearExpression().copy();
-    this.expressionVersion = this.linearExpression.version();
     this.quadraticExpression = expression;
     this.sense = sense;
     this.rhs = rhs - expression.getLinearExpression().getConstant();
@@ -74,20 +69,6 @@ public final class Constraint {
    */
   public LinearExpression getLinearExpression() {
     return linearExpression.copy();
-  }
-
-  /**
-   * @throws IllegalStateException if the expression this constraint was created from has been
-   *     changed since
-   */
-  void requireExpressionUnchanged() {
-    if (linearExpression.version() != expressionVersion) {
-      throw new IllegalStateException(
-          "The expression of constraint "
-              + (name.isEmpty() ? "#" + index : "'" + name + "'")
-              + " was changed after the constraint was created from it. Change an expression before"
-              + " creating the constraint, or build a new expression for each constraint.");
-    }
   }
 
   LinearExpression linearExpressionView() {

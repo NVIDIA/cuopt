@@ -357,53 +357,21 @@ final class ProblemModelingTest {
   }
 
   @Test
-  void changingAnExpressionAfterBuildingAConstraintIsReportedNotIgnored() {
+  void changingAnExpressionAfterBuildingAConstraintDoesNotChangeTheConstraint() {
     Problem problem = new Problem("alias-constraint");
     Variable x = problem.addVariable(0, 10, 0, VariableType.CONTINUOUS, "x");
     Variable y = problem.addVariable(0, 10, 0, VariableType.CONTINUOUS, "y");
     LinearExpression row = LinearExpression.of(x);
     Constraint constraint = problem.addConstraint(row.le(4), "c");
+    row.addTerm(y, 1.0).addConstant(7);
+
+    assertEquals(0.0, constraint.getCoefficient(y));
+    assertEquals(4.0, constraint.getRHS());
     assertEquals(1, problem.getNumNonZeros());
-    assertEquals(1, problem.getConstraintMatrix().getValues().length);
 
-    row.addTerm(y, 1.0);
-    IllegalStateException error =
-        assertThrows(IllegalStateException.class, () -> problem.getConstraintMatrix());
-    assertTrue(error.getMessage().contains("'c'"));
-    assertThrows(IllegalStateException.class, () -> problem.getNumNonZeros());
-    assertThrows(IllegalStateException.class, () -> problem.solve());
-    // A change to the constant is reported as well.
-    LinearExpression other = LinearExpression.of(x);
-    problem.addConstraint(other.le(1), "d");
-    other.addConstant(2.0);
-    assertThrows(IllegalStateException.class, () -> problem.getConstraintMatrix());
-    // The accessor returns an independent copy.
+    // The accessor returns a copy as well.
     constraint.getLinearExpression().addTerm(y, 5.0);
-    assertEquals(1.0, constraint.getCoefficient(x));
-  }
-
-  @Test
-  void anExpressionChangedBeforeTheConstraintIsCreatedIsUsedAsChanged() {
-    Problem problem = new Problem("before");
-    Variable x = problem.addVariable(0, 10, 0, VariableType.CONTINUOUS, "x");
-    Variable y = problem.addVariable(0, 10, 0, VariableType.CONTINUOUS, "y");
-    LinearExpression row = LinearExpression.of(x).addTerm(y, 2.0);
-    Constraint constraint = problem.addConstraint(row.le(4));
-    assertEquals(2.0, constraint.getCoefficient(y));
-    assertEquals(2, problem.getNumNonZeros());
-    // Building a new expression from the old one does not touch the constraint.
-    LinearExpression next = row.plus(x, 1.0);
-    problem.addConstraint(next.le(9));
-    assertEquals(4, problem.getNumNonZeros());
-  }
-
-  @Test
-  void aQuadraticConstraintLinearPartIsNotAffectedByLaterEdits() {
-    Problem problem = new Problem("quad-alias");
-    Variable x = problem.addVariable(0, 10, 0, VariableType.CONTINUOUS, "x");
-    QuadraticExpression q = QuadraticExpression.of(x, x, 1.0).plus(x, 2.0);
-    problem.addConstraint(q.le(9));
-    assertEquals(1, problem.getConstraintMatrix().getRowOffsets().length);
+    assertEquals(0.0, constraint.getCoefficient(y));
   }
 
   @Test

@@ -26,9 +26,6 @@ public final class LinearExpression {
   // Open-addressing index (position + 1, 0 = empty); null while the expression is small.
   private int[] table;
   private double constant;
-  // Counts in-place changes, so a constraint can tell that its expression changed after it was
-  // added instead of silently solving the old terms.
-  private int version;
 
   public LinearExpression() {
     this(NO_VARIABLES, NO_COEFFICIENTS, 0, 0.0);
@@ -81,14 +78,12 @@ public final class LinearExpression {
 
   /** Adds {@code value} to the constant of this expression in place. */
   public LinearExpression addConstant(double value) {
-    version++;
     constant += value;
     return this;
   }
 
   private void append(Variable variable, double coefficient) {
     Objects.requireNonNull(variable, "variable");
-    version++;
     int position = find(variable);
     if (position >= 0) {
       coefficients[position] += coefficient;
@@ -157,10 +152,6 @@ public final class LinearExpression {
   private static int hash(Variable variable) {
     int h = variable.getIndex() * 0x9E3779B9;
     return h ^ (h >>> 16);
-  }
-
-  int version() {
-    return version;
   }
 
   int termCount() {
