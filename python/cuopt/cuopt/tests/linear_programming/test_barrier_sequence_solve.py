@@ -22,6 +22,7 @@ from cuopt.linear_programming import (
     solver,
     solver_settings,
 )
+from cuopt.linear_programming.problem import MINIMIZE, Problem
 
 REUSE_LOG = "reusing cache"
 RHS_INFEASIBLE_LOG = "update_rhs made an empty constraint row infeasible"
@@ -570,3 +571,40 @@ def test_update_rhs_rejects_wrong_length():
 
     with pytest.raises(Exception, match="match the cached problem row count"):
         model.update_rhs(np.array([1.0, 2.0]))
+
+
+def _problem_lp(obj_x, rhs, lb=0.0):
+    """Min obj_x * x + 2y, x + y >= rhs, lb <= x <= 2, y free."""
+    problem = Problem()
+    x = problem.addVariable(lb=lb, ub=2.0)
+    y = problem.addVariable(lb=-np.inf)
+    constr = problem.addConstraint(x + y >= rhs)
+    problem.setObjective(obj_x * x + 2 * y, MINIMIZE)
+    return problem, x, constr
+
+
+def test_problem_sequence_solve(capfd):
+    """Objective and RHS edits reuse the cache; a bound edit drops it."""
+    settings = _sequence_settings()
+    settings.set_parameter("method", solver_settings.SolverMethod.Barrier)
+    fresh = solver_settings.SolverSettings()
+    fresh.set_parameter("method", solver_settings.SolverMethod.Barrier)
+
+    def solve_and_check(problem, reuse, *oracle_args, **oracle_kwargs):
+        capfd.readouterr()
+        result = problem.solve(settings)
+        assert (REUSE_LOG in capfd.readouterr().out) == reuse
+        oracle = _problem_lp(*oracle_args, **oracle_kwargs)[0].solve(fresh)
+        _assert_matches_oracle(result, oracle)
+
+    problem, x, constr = _problem_lp(1.0, 3.0)
+    solve_and_check(problem, False, 1.0, 3.0)
+
+    problem.updateObjective(coeffs=[(x, 5.0)])
+    solve_and_check(problem, True, 5.0, 3.0)
+
+    constr.RHS = 6.0
+    solve_and_check(problem, True, 5.0, 6.0)
+
+    x.LB = 1.0
+    solve_and_check(problem, False, 5.0, 6.0, lb=1.0)

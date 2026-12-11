@@ -77,13 +77,13 @@ class barrier_cache_t {
 
   /**
    * Crush the input linear objective into cached iteration_data_t.c / d_c_ and mark dirty.
-   * Requires a stored transform and iteration_data from an Optimal solve.
+   * No-op when the cache holds no transform and iteration_data from an Optimal solve.
    */
   void update_linear_objective(f_t const* c, i_t n);
 
   /**
    * Crush the input constraint RHS into cached iteration_data_t.b / d_b_ and mark dirty.
-   * Requires a stored transform and iteration_data from an Optimal solve.
+   * No-op when the cache holds no transform and iteration_data from an Optimal solve.
    */
   void update_rhs(f_t const* b, i_t m);
 

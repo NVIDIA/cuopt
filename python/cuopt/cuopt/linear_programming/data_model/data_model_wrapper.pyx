@@ -148,6 +148,7 @@ cdef class DataModel:
             raise ValueError(
                 f"Invalid constraint_row_type {row_type!r}; use 'L' or 'G' like set_row_types."
             )
+        self.clear_barrier_cache()
         constraint_row_index = (
             self._get_n_linear_constraints() + len(self.quadratic_constraints)
         )
@@ -166,18 +167,26 @@ cdef class DataModel:
         )
 
     def set_maximize(self, maximize):
+        self.clear_barrier_cache()
         self.maximize = maximize
 
     def set_csr_constraint_matrix(self, A_values, A_indices, A_offsets):
+        self.clear_barrier_cache()
         self.A_values = type_cast(A_values, np.float64, "A_values")
         self.A_indices = type_cast(A_indices, np.int32, "A_indices")
         self.A_offsets = type_cast(A_offsets, np.int32, "A_offsets")
 
     def set_constraint_bounds(self, b):
+        self.clear_barrier_cache()
         self.b = type_cast(b, np.float64, "b")
 
     def set_objective_coefficients(self, c):
+        self.clear_barrier_cache()
         self.c = type_cast(c, np.float64, "c")
+
+    def clear_barrier_cache(self):
+        """Release the barrier cache so the next solve runs in full."""
+        self.barrier_cache_capsule = None
 
     def update_linear_objective(self, coefficients):
         """Update linear objective coefficients on this DataModel.
@@ -210,13 +219,39 @@ cdef class DataModel:
     def update_rhs(self, b):
         """Update constraint right-hand sides (user-space ``b``).
 
-        Always writes the DataModel RHS, and additionally crushes ``b`` into
-        the barrier cache when this model owns one. Crush runs first so a
-        length error leaves the DataModel RHS unchanged.
+        Always writes the DataModel RHS and explicit bounds, and additionally
+        crushes ``b`` into the barrier cache when this model owns one. Crush
+        runs first so an error leaves the DataModel unchanged.
         """
         cdef barrier_cache_t[int, double]* cache
         cdef double[::1] b_view
         new_b = type_cast(b, np.float64, "b")
+        new_bounds = None
+        lower = self.constraint_lower_bounds
+        upper = self.constraint_upper_bounds
+        if lower.shape[0] != 0:
+            if new_b.shape[0] != lower.shape[0]:
+                raise ValueError(
+                    f"update_rhs: b has length {new_b.shape[0]} but the "
+                    f"model has {lower.shape[0]} constraint bounds."
+                )
+            # Outside range rows, every finite bound equals the row's RHS.
+            is_range = (
+                np.isfinite(lower) & np.isfinite(upper) & (lower != upper)
+            )
+            changed = (
+                new_b != self.b if self.b.shape == new_b.shape else True
+            )
+            if np.any(is_range & changed):
+                raise ValueError(
+                    "update_rhs cannot change the RHS of a range row; set "
+                    "its bounds with set_constraint_lower_bounds and "
+                    "set_constraint_upper_bounds."
+                )
+            new_bounds = (
+                np.where(np.isfinite(lower) & ~is_range, new_b, lower),
+                np.where(np.isfinite(upper) & ~is_range, new_b, upper),
+            )
         if self.barrier_cache_capsule is not None:
             if not PyCapsule_IsValid(
                 self.barrier_cache_capsule, b"cuopt.barrier_cache"
@@ -232,39 +267,51 @@ cdef class DataModel:
             else:
                 cache.update_rhs(&b_view[0], <int>b_view.shape[0])
         self.b = new_b
+        if new_bounds is not None:
+            self.constraint_lower_bounds, self.constraint_upper_bounds = (
+                new_bounds
+            )
 
     def set_objective_scaling_factor(self, objective_scaling_factor):
+        self.clear_barrier_cache()
         self.objective_scaling_factor = objective_scaling_factor
 
     def set_objective_offset(self, objective_offset):
+        self.clear_barrier_cache()
         self.objective_offset = objective_offset
 
     def set_quadratic_objective_matrix(self, Q_values, Q_indices, Q_offsets):
+        self.clear_barrier_cache()
         self.Q_values = type_cast(Q_values, np.float64, "Q_values")
         self.Q_indices = type_cast(Q_indices, np.int32, "Q_indices")
         self.Q_offsets = type_cast(Q_offsets, np.int32, "Q_offsets")
 
     def set_variable_lower_bounds(self, variable_lower_bounds):
+        self.clear_barrier_cache()
         self.variable_lower_bounds = type_cast(
             variable_lower_bounds, np.float64, "variable_lower_bounds"
         )
 
     def set_variable_upper_bounds(self, variable_upper_bounds):
+        self.clear_barrier_cache()
         self.variable_upper_bounds = type_cast(
             variable_upper_bounds, np.float64, "variable_upper_bounds"
         )
 
     def set_constraint_lower_bounds(self, constraint_lower_bounds):
+        self.clear_barrier_cache()
         self.constraint_lower_bounds = type_cast(
             constraint_lower_bounds, np.float64, "constraint_lower_bounds"
         )
 
     def set_constraint_upper_bounds(self, constraint_upper_bounds):
+        self.clear_barrier_cache()
         self.constraint_upper_bounds = type_cast(
             constraint_upper_bounds, np.float64, "constraint_upper_bounds"
         )
 
     def set_row_types(self, row_types):
+        self.clear_barrier_cache()
         self.host_row_types = row_types
         ascii_values = [ord(char) for char in row_types]
         self.ascii_row_types = np.array(ascii_values, dtype=np.int8)
@@ -280,6 +327,7 @@ cdef class DataModel:
         )
 
     def set_variable_types(self, variable_types):
+        self.clear_barrier_cache()
         self.variable_types = variable_types
 
     def set_variable_names(self, variables_names):

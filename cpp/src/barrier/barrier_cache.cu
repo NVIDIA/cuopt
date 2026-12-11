@@ -9,6 +9,7 @@
 #include <cuopt/mathematical_optimization/utilities/barrier_cache.hpp>
 
 #include <barrier/barrier_transform.hpp>
+#include <utilities/logger.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -18,21 +19,6 @@
 #include <vector>
 
 namespace cuopt::mathematical_optimization {
-
-template <typename i_t, typename f_t>
-static void require_cache(barrier_transform_t<i_t, f_t> const* transform,
-                          barrier::iteration_data_t<i_t, f_t> const* data,
-                          char const* api)
-{
-  cuopt_expects(transform != nullptr,
-                error_type_t::ValidationError,
-                "%s: no barrier transform; Solve with CUOPT_SEQUENCE_SOLVE enabled first.",
-                api);
-  cuopt_expects(data != nullptr,
-                error_type_t::ValidationError,
-                "%s: no cached iteration_data; Solve a QP to Optimal first.",
-                api);
-}
 
 // Re-adds the first solve's barrier-minus-crush shift so the update lands in the presolved model.
 template <typename f_t>
@@ -170,7 +156,13 @@ bool barrier_cache_t<i_t, f_t>::rhs_infeasible() const
 template <typename i_t, typename f_t>
 void barrier_cache_t<i_t, f_t>::update_linear_objective(f_t const* c, i_t n)
 {
-  require_cache(impl_->transform.get(), impl_->iteration_data.get(), "update_linear_objective");
+  // A non-Optimal solve leaves the cache empty; the next solve then runs in full.
+  if (impl_->transform == nullptr || impl_->iteration_data == nullptr) {
+    CUOPT_LOG_INFO(
+      "update_linear_objective: barrier cache is empty (no Optimal sequence solve yet); "
+      "the next solve runs in full.");
+    return;
+  }
   // Cached Q and c are in minimization space.
   std::vector<f_t> user_objective;
   if (impl_->transform->maximize && c != nullptr && n > 0) {
@@ -219,7 +211,12 @@ void barrier_cache_t<i_t, f_t>::update_linear_objective(f_t const* c, i_t n)
 template <typename i_t, typename f_t>
 void barrier_cache_t<i_t, f_t>::update_rhs(f_t const* b, i_t m)
 {
-  require_cache(impl_->transform.get(), impl_->iteration_data.get(), "update_rhs");
+  if (impl_->transform == nullptr || impl_->iteration_data == nullptr) {
+    CUOPT_LOG_INFO(
+      "update_rhs: barrier cache is empty (no Optimal sequence solve yet); the next solve runs "
+      "in full.");
+    return;
+  }
   std::vector<f_t> crushed;
   std::string error;
   crush_rhs_status_t const status = crush_user_rhs(*impl_->transform, b, m, crushed, error);
