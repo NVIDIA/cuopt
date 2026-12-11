@@ -574,7 +574,7 @@ def test_update_rhs_rejects_wrong_length():
 
 
 def _problem_lp(obj_x, rhs, lb=0.0):
-    """min obj_x * x + 2y, x + y >= rhs, lb <= x <= 2, y free."""
+    """Min obj_x * x + 2y, x + y >= rhs, lb <= x <= 2, y free."""
     problem = Problem()
     x = problem.addVariable(lb=lb, ub=2.0)
     y = problem.addVariable(lb=-np.inf)

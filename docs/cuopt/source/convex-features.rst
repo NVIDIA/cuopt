@@ -316,7 +316,7 @@ Sequence Solves
 
 When a sequence of convex optimization problems with the same constraint matrix are solved, cuOpt can reuse work from the first solve. To enable this, set the ``sequence_solve`` setting to true and solve with the barrier method. After the first solve you can change the linear objective with :meth:`~cuopt.linear_programming.data_model.DataModel.update_linear_objective` or the constraint right-hand side with :meth:`~cuopt.linear_programming.data_model.DataModel.update_rhs`, and solve again. Subsequent solves skip ordering and symbolic factorization.
 
-With :class:`~cuopt.linear_programming.problem.Problem`, this happens automatically: setting a variable's ``Obj``, calling ``updateObjective`` with new coefficients, or setting a linear constraint's ``RHS`` reuses the cache on the next solve. Any other change, such as variable bounds, the objective constant or sense, the quadratic objective, or constraint coefficients, releases the cache, so the next solve runs in full and starts a new one. See ``CUOPT_SEQUENCE_SOLVE`` in :doc:`convex-settings` for details and limits.
+With :class:`~cuopt.linear_programming.problem.Problem`, this happens automatically: setting a variable's ``Obj``, calling ``updateObjective`` with new coefficients, or setting a linear constraint's ``RHS`` reuses the cache on the next solve. See ``CUOPT_SEQUENCE_SOLVE`` in :doc:`convex-settings` for details and limits.
 
 .. note:: Sequence solves are currently only supported with the Python API.
 

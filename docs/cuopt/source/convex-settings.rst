@@ -525,4 +525,4 @@ the linear objective and the right-hand side of the linear equality constraints 
 
 .. note:: The default value is ``false``.
 
-.. note:: Only the linear objective and the constraint right-hand side can be updated in place. Changing the quadratic objective, the constraint matrix, the row senses, or the variable bounds releases the cache, and the next solve runs in full. Problems with range rows are not supported. When sequence solve is enabled, ``CUOPT_FOLDING`` and ``CUOPT_BARRIER_PRESOLVE_BOUND_FREE_VARIABLES`` are disabled.
+.. note:: Reuse requires that the quadratic objective, the constraint matrix, the row senses, and the variable bounds stay unchanged between solves. Problems with range rows are not supported. When sequence solve is enabled, ``CUOPT_FOLDING`` and ``CUOPT_BARRIER_PRESOLVE_BOUND_FREE_VARIABLES`` are disabled.
