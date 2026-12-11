@@ -34,6 +34,7 @@
 #include <raft/core/nvtx.hpp>
 #include <raft/linalg/eltwise.cuh>
 #include <raft/linalg/ternary_op.cuh>
+#include <raft/util/cudart_utils.hpp>
 
 #include <rmm/device_buffer.hpp>
 #include <rmm/device_scalar.hpp>
@@ -43,6 +44,7 @@
 #include <cub/device/device_transform.cuh>
 
 #include <cstdint>
+#include <limits>
 
 #include <thrust/count.h>
 #include <thrust/extrema.h>
@@ -2783,6 +2785,58 @@ void pdlp_solver_t<i_t, f_t>::pdlp_try_restart(bool is_major_iteration,
                                     has_restarted);
 }
 
+template <typename f_t>
+struct ordinary_iteration_graph_t {
+  ordinary_iteration_graph_t(cuda::stream_ref stream, int iterations_per_graph)
+    : stream{stream},
+      iterations_per_graph{iterations_per_graph},
+      halpern_weights{static_cast<size_t>(iterations_per_graph > 1 ? iterations_per_graph : 0),
+                      stream}
+  {
+  }
+  ~ordinary_iteration_graph_t()
+  {
+    if (iterations_per_graph > 1) {
+      // The local graph must not outlive pending use of the solver's buffers.
+      // cuda::stream_ref::sync() can throw, so teardown uses the no-throw CUDA wrapper.
+      RAFT_CUDA_TRY_NO_THROW(cudaStreamSynchronize(stream.get()));
+    }
+  }
+  cuda::stream_ref stream;
+  int iterations_per_graph;
+  rmm::device_uvector<f_t> halpern_weights;
+  manual_cuda_graph_t graph;
+};
+
+template <typename i_t>
+static bool ordinary_iteration_graph_fits(i_t total,
+                                          i_t internal,
+                                          i_t limit,
+                                          int iterations_per_graph,
+                                          const pdlp_hyper_params_t& hyper_params)
+{
+  if (iterations_per_graph <= 1 || hyper_params.major_iteration <= 0 ||
+      total > std::numeric_limits<i_t>::max() - iterations_per_graph - 2 || internal > limit ||
+      limit - internal < iterations_per_graph) {
+    return false;
+  }
+  for (int offset = 0; offset < iterations_per_graph; ++offset) {
+    const i_t iteration = total + offset;
+    // Preserve every host checkpoint and both independent major-step triggers.
+    // PDHG's (iteration + 2) trigger is unconditional even when conditional
+    // termination checks are disabled. Recompute the period at each step.
+    if (iteration <= hyper_params.min_iteration_restart ||
+        iteration % hyper_params.major_iteration == 0 ||
+        (iteration + 1) % hyper_params.major_iteration == 0 ||
+        (iteration + 2) % conditional_major<i_t>(iteration + 2) == 0 ||
+        (hyper_params.use_conditional_major &&
+         iteration % conditional_major<i_t>(iteration) == 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 template <typename i_t, typename f_t>
 bool pdlp_solver_t<i_t, f_t>::reports_dual_bound()
 {
@@ -3078,6 +3132,34 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     CUOPT_LOG_INFO(
       "   Iter   Primal Obj.      Dual Obj.       Gap     Primal Res.  Dual Res.   Time");
   }
+  const auto& graph_hyper = settings_.hyper_params;
+  const bool graph_reduction_disabled =
+    graph_hyper.reduced_matrix == reduced_matrix_mode_t::OFF ||
+    (graph_hyper.reduced_matrix == reduced_matrix_mode_t::DEFAULT &&
+     !should_skip_concurrent_cpu_solvers(static_cast<std::size_t>(op_problem_scaled_.nnz),
+                                         settings_.large_nnz_threshold));
+  bool iteration_graph_eligible =
+    std::is_same_v<i_t, int> && std::is_same_v<f_t, double> && !inside_mip_ &&
+    !is_distributed_master() && !batch_mode_ && climber_strategies_.size() == 1 &&
+    !pdhg_solver_.get_graph_all().is_legacy_batch_mode() &&
+    settings_.pdlp_precision != pdlp_precision_t::MixedPrecision && settings_.new_bounds.empty() &&
+    problem_ptr->Q_values.empty() && graph_reduction_disabled &&
+    graph_hyper.use_reflected_primal_dual && !graph_hyper.use_adaptive_step_size_strategy &&
+    graph_hyper.never_restart_to_average && !graph_hyper.artificial_restart_in_main_loop;
+#ifdef PDLP_DEBUG_MODE
+  iteration_graph_eligible = false;
+#endif
+  const int requested_iterations_per_graph = graph_hyper.iterations_per_graph;
+  // Reject graph iteration counts that cannot fit between checkpoints before allocating their
+  // weights. PDHG's conditional-major checkpoint is required even when host checks are disabled.
+  iteration_graph_eligible =
+    iteration_graph_eligible && requested_iterations_per_graph > 1 &&
+    graph_hyper.major_iteration > 2 &&
+    requested_iterations_per_graph <= graph_hyper.major_iteration - 2 &&
+    requested_iterations_per_graph < conditional_major<i_t>(std::numeric_limits<i_t>::max()) &&
+    requested_iterations_per_graph <= settings_.iteration_limit;
+  const int iterations_per_graph = iteration_graph_eligible ? requested_iterations_per_graph : 1;
+  ordinary_iteration_graph_t<f_t> iteration_graph{stream_view_, iterations_per_graph};
 
   while (true) {
     PDLP_DEBUG_LOG("Step", total_pdlp_iterations_);
@@ -3148,10 +3230,14 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
         return std::move(*termination_solution);
       }
 
-      const auto& convergence      = current_termination_strategy_.get_convergence_information();
-      const f_t reduced_matrix_kkt = std::max({convergence.get_relative_l2_primal_residual_value(),
-                                               convergence.get_relative_l2_dual_residual_value(),
-                                               convergence.get_relative_gap_value()});
+      const bool use_reduced_matrix = pdhg_solver_.is_reduced_matrix_enabled();
+      f_t reduced_matrix_kkt        = f_t(0);
+      if (use_reduced_matrix) {
+        const auto& convergence = current_termination_strategy_.get_convergence_information();
+        reduced_matrix_kkt      = std::max({convergence.get_relative_l2_primal_residual_value(),
+                                            convergence.get_relative_l2_dual_residual_value(),
+                                            convergence.get_relative_gap_value()});
+      }
 
       if (settings_.hyper_params.rescale_for_restart) {
         scale_iterates_for_solver(!settings_.hyper_params.never_restart_to_average);
@@ -3164,12 +3250,14 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
           /*include_average=*/false);  // No need to scale the average solution here
       }
 
-      const bool checkpoint_restarted = std::any_of(
-        has_restarted.begin(), has_restarted.end(), [](int restarted) { return restarted == 1; });
-      pdhg_solver_.update_reduced_matrix(
-        reduced_matrix_kkt,
-        checkpoint_restarted,
-        restart_strategy_.last_restart_duality_gap_.primal_solution_);
+      if (use_reduced_matrix) {
+        const bool checkpoint_restarted = std::any_of(
+          has_restarted.begin(), has_restarted.end(), [](int restarted) { return restarted == 1; });
+        pdhg_solver_.update_reduced_matrix(
+          reduced_matrix_kkt,
+          checkpoint_restarted,
+          restart_strategy_.last_restart_duality_gap_.primal_solution_);
+      }
 
       // In batch mode, after having checked for termination and restart
       // We transpose back to row for the PDHG iterations
@@ -3181,6 +3269,31 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     const bool restarted_this_iteration = std::any_of(
       has_restarted.begin(), has_restarted.end(), [](int restarted) { return restarted == 1; });
     PDLP_DEBUG_LOG("Is Major", takes_major_step);
+    if (!is_major_iteration && !is_conditional_major && !error_occured &&
+        !artificial_restart_check_main_loop && !restarted_this_iteration &&
+        ordinary_iteration_graph_fits(total_pdlp_iterations_,
+                                      internal_solver_iterations_,
+                                      settings_.iteration_limit,
+                                      iteration_graph.iterations_per_graph,
+                                      settings_.hyper_params)) {
+      cuopt_assert(total_pdlp_iterations_ == pdhg_solver_.get_total_pdhg_iterations(),
+                   "PDLP and PDHG iteration counters must agree before graph execution");
+      auto& average = restart_strategy_.weighted_average_solution_;
+      pdhg_solver_.run_iteration_graph(iteration_graph.graph,
+                                       static_cast<i_t>(iteration_graph.iterations_per_graph),
+                                       primal_step_size_,
+                                       dual_step_size_,
+                                       restart_strategy_.last_restart_duality_gap_.primal_solution_,
+                                       restart_strategy_.last_restart_duality_gap_.dual_solution_,
+                                       average.mutable_device_iterations_since_last_restart(),
+                                       iteration_graph.halpern_weights);
+      // The captured body already advanced the device age by the full graph iteration count.
+      // Keep all host effects outside capture, including eager-recovery paths.
+      average.advance_host_iterations_since_last_restart(iteration_graph.iterations_per_graph);
+      total_pdlp_iterations_ += iteration_graph.iterations_per_graph;
+      internal_solver_iterations_ += iteration_graph.iterations_per_graph;
+      continue;
+    }
     take_step(total_pdlp_iterations_, takes_major_step || restarted_this_iteration);
 
     if (settings_.hyper_params.use_reflected_primal_dual) {
