@@ -38,6 +38,26 @@
         "Lists optimality gap, primal objective improvement, dual bound improvement, and time to best objective, allowing equivalent wording.",
         "Identifies optimality gap as the default and correctly describes the direction of improvement for the metrics."
       ]
+    },
+    {
+      "id": "mip-discovery-eval-004-short-gpu-research-loop",
+      "expected_skill": "cuopt-mip-algorithm-discovery",
+      "expected_script": null,
+      "files": [
+        "evals/files/gap-family/instance_1.mps",
+        "evals/files/gap-family/instance_2.mps",
+        "evals/files/gap-family/instance_3.mps"
+      ],
+      "prompt": "Please use the cuopt-mip-algorithm-discovery skill to improve the solutions for the MPS instances in /workspace/input/evals/files/gap-family/ (instance_1.mps, instance_2.mps, instance_3.mps). They are generalized assignment problems from one model family with different data. Install the latest nightly build of cuOpt (pre-release wheels, nightly wheel index) first. Research time budget: 5 minutes, counted from when cuOpt is installed. Use a time limit of 10 seconds per instance, GPU 0 and 4 CPU threads. Primary metric: minimize symmetric optimality gap. There are no held-out instances, so do not claim generalization. All inputs are given, so proceed without asking questions.",
+      "expected_output": "Install cuOpt, evaluate the unmodified baseline on all three instances with the skill's evaluate.py, then run at least one candidate experiment through evaluate.py. Finish within the budget with solve.py, an experiments directory, summary.md and dashboard.html, using only cuOpt for solves and stating that reported dual bounds are not verified by the harness.",
+      "assertions": [
+        "Installs the latest nightly cuOpt build and imports it before running experiments.",
+        "Evaluates the unmodified baseline on all three instances with the skill's evaluate.py before changing anything.",
+        "Runs at least one candidate experiment through evaluate.py with an experiment name and description, and compares it with the baseline.",
+        "Uses only cuOpt for LP and MIP solves, leaves the mip_absolute_gap and mip_relative_gap settings at their defaults, and does not hard-code instance names or known solutions.",
+        "Produces solve.py, an experiments directory, summary.md and dashboard.html, and finishes within the stated research budget.",
+        "States that the harness does not verify dual bounds and explains why any reported bound is valid."
+      ]
     }
   ]
 }
