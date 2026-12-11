@@ -452,6 +452,17 @@ final class NativeIntegrationTest {
       assertThrows(
           IllegalArgumentException.class,
           () -> solution.getPrimalSolution(new Variable[] {x, null}));
+      assertThrows(
+          IllegalArgumentException.class, () -> solution.getDualSolution(new Constraint[] {null}));
+      Problem bigger = new Problem("bigger");
+      Variable bv = bigger.addVariable(0, 1, 0, VariableType.CONTINUOUS, "bv");
+      Constraint[] extra = new Constraint[3];
+      for (int i = 0; i < 3; i++) {
+        extra[i] = bigger.addConstraint(LinearExpression.of(bv).le(1));
+      }
+      assertThrows(
+          IllegalArgumentException.class, () -> solution.getDualSolution(new Constraint[] {extra[2]}));
+      assertEquals(0, solution.getPrimalSolution(new Variable[0]).length);
       // An index outside this solution is rejected (a variable has no link to its problem, so a
       // foreign variable whose index happens to be in range cannot be detected).
       Variable[] others = new Problem("other").addVariables(6, null, null, null, null, null);
@@ -481,6 +492,11 @@ final class NativeIntegrationTest {
       assertArrayEquals(new double[] {2.0}, solution.getPrimalSolution(), 1.0e-6);
       assertThrows(IllegalStateException.class, solution::getDualSolution);
       assertThrows(IllegalStateException.class, solution::getReducedCost);
+      // The by-object getters follow the same rules: primal works, LP-only ones are rejected.
+      assertArrayEquals(new double[] {2.0}, solution.getPrimalSolution(v), 1.0e-6);
+      assertThrows(IllegalStateException.class, () -> solution.getReducedCost(v));
+      assertThrows(
+          IllegalStateException.class, () -> solution.getDualSolution(new Constraint[0]));
     }
   }
 
@@ -522,6 +538,34 @@ final class NativeIntegrationTest {
                       .setSetting(CuOptConstants.CUOPT_METHOD, method.nativeValue()))) {
         assertEquals(TerminationStatus.INFEASIBLE, solution.getTerminationStatus());
         assertEquals(0, solution.getPrimalSolution().length, method.toString());
+        assertEquals(0, solution.getPrimalSolution(x).length, method.toString());
+      }
+    }
+  }
+
+  @Test
+  void aSenseSetAfterObjectiveCoefficientsAtCreationIsSolved() {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    Problem problem = new Problem("sense");
+    Variable[] x =
+        problem.addVariables(2, null, new double[] {3, 3}, new double[] {1, 2}, null, null);
+    problem.addConstraints(
+        new LinearExpression[] {LinearExpression.of(x[0]).plus(x[1])},
+        new ConstraintSense[] {ConstraintSense.LE},
+        new double[] {4},
+        null);
+    try (SolverSettings settings = new SolverSettings()) {
+      settings.setSetting(CuOptConstants.CUOPT_LOG_TO_CONSOLE, false);
+      try (Solution minimized = problem.solve(settings)) {
+        assertEquals(0.0, minimized.getPrimalObjective(), 1.0e-6);
+      }
+      problem.setObjectiveSense(ObjectiveSense.MAXIMIZE);
+      assertTrue(Double.isNaN(x[0].getValue()));
+      try (Solution maximized = problem.solve(settings)) {
+        // max x0 + 2*x1 with x0 + x1 <= 4 and both <= 3: x1 = 3, x0 = 1, objective 7.
+        assertEquals(7.0, maximized.getPrimalObjective(), 1.0e-4);
+        assertArrayEquals(new double[] {1.0, 3.0}, maximized.getPrimalSolution(x), 1.0e-4);
       }
     }
   }

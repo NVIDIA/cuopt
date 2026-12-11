@@ -487,6 +487,8 @@ final class ProblemModelingTest {
     assertArrayEquals(new int[] {0, 2, 3}, matrix.getRowOffsets());
     assertArrayEquals(new int[] {0, 1, 1}, matrix.getColumnIndices());
     assertArrayEquals(new double[] {1.0, 2.0, 3.0}, matrix.getValues(), 0.0);
+    assertEquals(3, problem.getNumNonZeros());
+    assertEquals(3, problem.getNumConstraints());
     // The matrix is independent of the problem: changing the returned copy changes nothing.
     matrix.getValues()[0] = 99.0;
     assertEquals(1.0, problem.getConstraintMatrix().getValues()[0], 0.0);
