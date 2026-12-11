@@ -19,30 +19,37 @@ PYDISTCHECK_ARGS=(
 )
 
 # PyPI hard limit is 1GiB, but keep these as small as possible.
+#
+# Pull-request builds compile with '-DDEFINE_ASSERT=True' (see ci/build_wheel_libcuopt_*.sh),
+# which makes them larger than nightly/release builds, so we set different limits for PR builds.
+if [[ "${RAPIDS_BUILD_TYPE:-}" == "pull-request" ]]; then
+    IS_PR_BUILD=1
+else
+    IS_PR_BUILD=0
+fi
+
 if [[ "${package_dir}" == "python/libcuopt" ]]; then
     PYDISTCHECK_ARGS+=(
         --max-allowed-size-compressed '50Mi'
     )
 elif [[ "${package_dir}" == "python/libcuopt_routing" ]]; then
     if [[ "${RAPIDS_CUDA_MAJOR}" == "12" ]]; then
-        PYDISTCHECK_ARGS+=(
-            --max-allowed-size-compressed '200Mi'
-        )
+        max_size=$(( IS_PR_BUILD == 1 ? 300 : 190 ))
     else
-        PYDISTCHECK_ARGS+=(
-            --max-allowed-size-compressed '150Mi'
-        )
+        max_size=$(( IS_PR_BUILD == 1 ? 230 : 150 ))
     fi
+    PYDISTCHECK_ARGS+=(
+        --max-allowed-size-compressed "${max_size}Mi"
+    )
 elif [[ "${package_dir}" == "python/libcuopt_mathopt" ]]; then
     if [[ "${RAPIDS_CUDA_MAJOR}" == "12" ]]; then
-        PYDISTCHECK_ARGS+=(
-            --max-allowed-size-compressed '225Mi'
-        )
+        max_size=235
     else
-        PYDISTCHECK_ARGS+=(
-            --max-allowed-size-compressed '175Mi'
-        )
+        max_size=185
     fi
+    PYDISTCHECK_ARGS+=(
+        --max-allowed-size-compressed "${max_size}Mi"
+    )
 elif [[ "${package_dir}" == "python/libcuopt_client" ]]; then
     PYDISTCHECK_ARGS+=(
         --max-allowed-size-compressed '15Mi'
