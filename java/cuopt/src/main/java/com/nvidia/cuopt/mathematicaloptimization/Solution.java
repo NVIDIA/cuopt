@@ -7,9 +7,6 @@ package com.nvidia.cuopt.mathematicaloptimization;
 import java.lang.ref.Cleaner;
 import java.lang.ref.Reference;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 public final class Solution implements AutoCloseable {
   private static final Cleaner CLEANER = Cleaner.create();

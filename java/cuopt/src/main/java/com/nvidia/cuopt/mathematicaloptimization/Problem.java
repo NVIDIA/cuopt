@@ -5,7 +5,6 @@
 package com.nvidia.cuopt.mathematicaloptimization;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -13,6 +12,7 @@ import java.util.Objects;
 import java.util.TreeMap;
 
 public final class Problem implements AutoCloseable {
+  // Package-private so tests can mark a problem as solved without running a solve.
   boolean solved;
 
   private final String name;
@@ -547,7 +547,7 @@ public final class Problem implements AutoCloseable {
   }
 
   public int getNumNonZeros() {
-    return buildLinearConstraintMatrix().matrix.getValues().length;
+    return linearNonzeros;
   }
 
   public List<Constraint> getQuadraticConstraints() {
