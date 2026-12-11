@@ -541,7 +541,6 @@ class iteration_data_t {
       device_A_csc_(scaled_device_A
                       ? std::move(*scaled_device_A)
                       : device_csc_matrix_t<i_t, f_t>(lp.A, lp.handle_ptr->get_stream())),
-      device_Q_uses_csr_order_(false),
       device_Q_csc_(make_device_Q(std::move(scaled_device_Q),
                                   lp,
                                   Qin,

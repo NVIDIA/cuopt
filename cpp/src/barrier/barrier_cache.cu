@@ -267,17 +267,19 @@ void barrier_cache_t<i_t, f_t>::update_quadratic_objective(std::span<const f_t> 
   csc_matrix_t<i_t, f_t> Q_csc(barrier_lp.Q.m, barrier_lp.Q.n, 0);
   barrier_lp.Q.to_compressed_col(Q_csc);
   xf.barrier_Q->x = std::move(Q_csc.x);
-  // update_linear_objective reads linear_obj_shift as barrier objective minus crush(user c).
-  for (std::size_t j = 0; j < barrier_lp.objective.size(); ++j) {
-    barrier_lp.objective[j] += crushed.objective_delta[j];
-    xf.linear_obj_shift[j] += crushed.objective_delta[j];
-  }
-  barrier_lp.obj_constant += crushed.obj_constant_delta;
   barrier::apply_barrier_quadratic_objective(
     *impl_->iteration_data, barrier_lp.Q.x, barrier_lp.Q.j);
-  barrier::apply_barrier_linear_objective(*impl_->iteration_data,
-                                          barrier_lp.objective.data(),
-                                          static_cast<i_t>(barrier_lp.objective.size()));
+  if (!crushed.objective_delta.empty()) {
+    // update_linear_objective reads linear_obj_shift as barrier objective minus crush(user c).
+    for (std::size_t j = 0; j < barrier_lp.objective.size(); ++j) {
+      barrier_lp.objective[j] += crushed.objective_delta[j];
+      xf.linear_obj_shift[j] += crushed.objective_delta[j];
+    }
+    barrier_lp.obj_constant += crushed.obj_constant_delta;
+    barrier::apply_barrier_linear_objective(*impl_->iteration_data,
+                                            barrier_lp.objective.data(),
+                                            static_cast<i_t>(barrier_lp.objective.size()));
+  }
   impl_->quadratic_objective_dirty = true;
 }
 

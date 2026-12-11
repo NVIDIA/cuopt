@@ -181,39 +181,39 @@ def test_update_quadratic_objective_then_linear_objective_and_rhs(capfd):
     _assert_matches_oracle(reused, _oracle(q, objective=objective, rhs=rhs))
 
 
-# x2 appears in no constraint and only on Q's diagonal, so presolve fixes it
-# from c_2 and q_22 and drops it. The cache cannot redo that.
-EMPTY_COLUMN = dict(ROWS, values=[1.0, 1.0, 1.0, -1.0], indices=[0, 1, 0, 1])
-EMPTY_COLUMN["offsets"] = [0, 2, 4]
+# x2 appears in no constraint and only on Q's diagonal; sequence_solve keeps
+# empty columns so updates to q_22 can still reuse the cache.
+EMPTY_COLUMN = dict(
+    ROWS, values=[1.0, 1.0, 1.0, -1.0], indices=[0, 1, 0, 1], offsets=[0, 2, 4]
+)
 
 
-def test_update_quadratic_objective_around_removed_column(capfd):
+def test_update_quadratic_objective_with_empty_column(capfd):
     settings = _sequence_settings()
     model = _build(DIAGONAL_Q["first"], rows=EMPTY_COLUMN)
     first, log = _solve(model, settings, capfd)
     assert first.get_termination_reason() == "Optimal"
-    assert "remove 1 empty cols" in log, "presolve kept the empty column"
+    assert "empty cols" not in log
 
-    # Same q_22, so the fixed column is still right and the cache is reused.
-    kept = ([3.0, 0.5, 3.0], [0, 1, 2], [0, 1, 2, 3])
-    _update(model, kept)
+    updated = ([3.0, 0.5, 1.0], [0, 1, 2], [0, 1, 2, 3])
+    _update(model, updated)
     reused, log = _solve(model, settings, capfd)
     assert REUSE_LOG in log
-    _assert_matches_oracle(reused, _oracle(kept, rows=EMPTY_COLUMN))
+    _assert_matches_oracle(reused, _oracle(updated, rows=EMPTY_COLUMN))
 
-    with pytest.raises(Exception, match="presolve fixed"):
-        _update(model, ([3.0, 0.5, 1.0], [0, 1, 2], [0, 1, 2, 3]))
-
-    # Presolve drops the only Q entry, leaving barrier Q empty.
-    only_removed = ([3.0], [2], [0, 0, 0, 1])
-    model2 = _build(only_removed, rows=EMPTY_COLUMN)
+    # Q whose only nonzero is on the empty column still updates cleanly.
+    only_empty = ([3.0], [2], [0, 0, 0, 1])
+    model2 = _build(only_empty, rows=EMPTY_COLUMN)
     assert _solve(model2, settings, capfd)[0].get_termination_reason() == (
         "Optimal"
     )
-    _update(model2, only_removed)
+    only_empty_updated = ([0.5], [2], [0, 0, 0, 1])
+    _update(model2, only_empty_updated)
     reused, log = _solve(model2, settings, capfd)
     assert REUSE_LOG in log
-    _assert_matches_oracle(reused, _oracle(only_removed, rows=EMPTY_COLUMN))
+    _assert_matches_oracle(
+        reused, _oracle(only_empty_updated, rows=EMPTY_COLUMN)
+    )
 
 
 def test_update_quadratic_objective_with_negated_variable(capfd):

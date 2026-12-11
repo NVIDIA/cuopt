@@ -327,8 +327,8 @@ class DataModel(data_model_wrapper.DataModel):
             DataModel holds an invalid barrier-cache capsule.
         InputValidationError
             If Q has the wrong size, a different sparsity pattern, or a
-            negative entry on a diagonal Q; changes q_jj of a column presolve
-            fixed; or the model has quadratic constraints.
+            negative entry on a diagonal Q, or if the model has quadratic
+            constraints.
         """
         super().update_quadratic_objective(Q_values, Q_indices, Q_offsets)
 
