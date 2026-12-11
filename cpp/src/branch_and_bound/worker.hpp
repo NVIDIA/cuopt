@@ -13,7 +13,6 @@
 #include <branch_and_bound/mip_node.hpp>
 #include <branch_and_bound/node_queue.hpp>
 #include <branch_and_bound/symmetry.hpp>
-#include <branch_and_bound/utils.hpp>
 
 #include <dual_simplex/basis_updates.hpp>
 
@@ -190,22 +189,6 @@ class branch_and_bound_worker_t {
   void backtrack_bound_changes() { domain_propagation.backtrack_to_parent(leaf_problem); }
 
   void set_active() { is_active = true; }
-
-  // Apply symmetry-based bound reductions (orbital fixing and, when
-  // settings_.symmetry == 2, lexical reduction) to the current node.
-  // Tightens leaf_problem bounds and updates stats. Returns false
-  // if lexical reduction proves the node infeasible.
-  bool apply_symmetry_reductions(const simplex::simplex_solver_settings_t<i_t, f_t>& settings,
-                                 mip_node_t<i_t, f_t>* node_ptr,
-                                 branch_and_bound_stats_t<i_t, f_t>& stats);
-
-  simplex::dual_status_t solve_node_lp(const simplex::simplex_solver_settings_t<i_t, f_t>& settings,
-                                       mip_node_t<i_t, f_t>* node_ptr,
-                                       branch_and_bound_stats_t<i_t, f_t>& stats,
-                                       simplex::logger_t& log,
-                                       int64_t iter_limit,
-                                       f_t start_time,
-                                       f_t upper_bound);
 };
 
 template <typename i_t, typename f_t>

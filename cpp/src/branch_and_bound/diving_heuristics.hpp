@@ -19,6 +19,23 @@
 namespace cuopt::mathematical_optimization::mip {
 
 template <typename i_t, typename f_t>
+void get_diving_heuristic_list(const mip_hyper_params_t<i_t, f_t>& settings,
+                               std::vector<search_strategy_t>& heuristic_list)
+{
+  heuristic_list.clear();
+  if (settings.diving_pseudocost != 0)
+    heuristic_list.push_back(search_strategy_t::PSEUDOCOST_DIVING);
+  if (settings.diving_line_search != 0)
+    heuristic_list.push_back(search_strategy_t::LINE_SEARCH_DIVING);
+  if (settings.diving_guided != 0) heuristic_list.push_back(search_strategy_t::GUIDED_DIVING);
+  if (settings.diving_coefficient != 0)
+    heuristic_list.push_back(search_strategy_t::COEFFICIENT_DIVING);
+  if (settings.diving_farkas != 0) heuristic_list.push_back(search_strategy_t::FARKAS_DIVING);
+  if (settings.diving_vector_length != 0)
+    heuristic_list.push_back(search_strategy_t::VECTOR_LENGTH_DIVING);
+}
+
+template <typename i_t, typename f_t>
 branch_variable_t<i_t> line_search_diving(const std::vector<i_t>& fractional,
                                           const std::vector<f_t>& solution,
                                           const std::vector<f_t>& root_solution,

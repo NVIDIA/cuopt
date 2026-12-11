@@ -12,7 +12,7 @@
 #include <branch_and_bound/fractional.hpp>
 #include <branch_and_bound/mip_node.hpp>
 #include <branch_and_bound/pseudo_costs.hpp>
-#include <branch_and_bound/symmetry.hpp>
+#include <branch_and_bound/solve_node.hpp>
 
 #include <cuopt/mathematical_optimization/mip/solver_settings.hpp>  // benchmark_info_t
 
@@ -44,6 +44,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <limits>
 #include <list>
 #include <string>
@@ -61,7 +62,10 @@ namespace cuopt::mathematical_optimization::mip {
 
 using simplex::basis_update_mpf_t;
 using simplex::compute_objective;
+using simplex::compute_user_abs_gap;
 using simplex::compute_user_objective;
+using simplex::compute_user_relative_gap;
+using simplex::convert_lp_status_to_dual_status;
 using simplex::crossover_status_t;
 using simplex::crush_primal_solution;
 using simplex::decompress_vstatus;
@@ -159,10 +163,42 @@ void set_uninitialized_steepest_edge_norms(const lp_problem_t<i_t, f_t>& lp,
   }
 }
 
-template <typename f_t>
-f_t sgn(f_t x)
+// When `show_diving` is true, each diving and sub-MIP strategy gets its own letter;
+// otherwise every dive collapses to 'D' and every sub-MIP to 'S'.
+char feasible_solution_symbol(search_strategy_t strategy, bool show_diving)
 {
-  return x < 0 ? -1 : 1;
+  if (strategy == search_strategy_t::BEST_FIRST) return 'B';
+
+  if (!show_diving) {
+    if (strategy == search_strategy_t::RINS || strategy == search_strategy_t::RENS ||
+        strategy == search_strategy_t::MUTATION) {
+      return 'S';
+    }
+    return 'D';
+  }
+
+  switch (strategy) {
+    case search_strategy_t::BEST_FIRST: return 'B';
+    case search_strategy_t::COEFFICIENT_DIVING: return 'C';
+    case search_strategy_t::LINE_SEARCH_DIVING: return 'L';
+    case search_strategy_t::PSEUDOCOST_DIVING: return 'P';
+    case search_strategy_t::GUIDED_DIVING: return 'G';
+    case search_strategy_t::FARKAS_DIVING: return 'F';
+    case search_strategy_t::VECTOR_LENGTH_DIVING: return 'V';
+    case search_strategy_t::RINS: return 'I';
+    case search_strategy_t::RENS: return 'E';
+    case search_strategy_t::MUTATION: return 'M';
+  }
+
+  return 'U';
+}
+
+template <typename f_t>
+std::string to_percentage(f_t value)
+{
+  if (value == std::numeric_limits<f_t>::infinity()) return "-";
+  if (value > 1e-3) { return std::format("{:5.1f}%", value * 100); }
+  return std::format("{:5.2f}%", value * 100);
 }
 
 }  // namespace
@@ -331,7 +367,7 @@ void branch_and_bound_t<i_t, f_t>::report_heuristic(f_t obj, char symbol)
     f_t lower_bound           = get_lower_bound();
     f_t user_obj              = compute_user_objective(original_lp_, obj);
     f_t user_lower            = compute_user_objective(original_lp_, lower_bound);
-    f_t user_gap              = user_relative_gap(user_obj, user_lower);
+    f_t user_gap              = compute_user_relative_gap(user_obj, user_lower);
     std::string user_gap_text = to_percentage(user_gap);
 
     std::string log_line =
@@ -354,7 +390,7 @@ void branch_and_bound_t<i_t, f_t>::report_heuristic(f_t obj, char symbol)
       f_t user_obj   = compute_user_objective(original_lp_, obj);
       f_t user_lower = compute_user_objective(
         original_lp_, root_lp_current_lower_bound_.load(std::memory_order::relaxed));
-      f_t user_gap              = user_relative_gap(user_obj, user_lower);
+      f_t user_gap              = compute_user_relative_gap(user_obj, user_lower);
       std::string user_gap_text = to_percentage(user_gap);
       settings_.log.print_format(
         "New solution from primal heuristics. Objective {:+.6e}. Gap {}. Time {:.2f}\n",
@@ -385,7 +421,7 @@ void branch_and_bound_t<i_t, f_t>::report(const lp_problem_t<i_t, f_t>& lp,
   const f_t user_lower       = compute_user_objective(lp, lower_bound);
   const f_t iters            = static_cast<f_t>(exploration_stats_.total_simplex_iters);
   const f_t iter_node        = nodes_explored > 0 ? iters / nodes_explored : iters;
-  f_t user_gap               = user_relative_gap(user_obj, user_lower);
+  f_t user_gap               = compute_user_relative_gap(user_obj, user_lower);
   std::string user_gap_text  = to_percentage(user_gap);
 
   std::string log_line =
@@ -522,7 +558,7 @@ bool branch_and_bound_t<i_t, f_t>::set_solution_from_heuristics(const std::vecto
     f_t user_lower  = compute_user_objective(original_lp_, lower_bound);
     f_t user_obj    = compute_user_objective(original_lp_, obj);
     f_t abs_gap     = compute_user_abs_gap(original_lp_, obj, lower_bound);
-    f_t rel_gap     = user_relative_gap(user_obj, user_lower);
+    f_t rel_gap     = compute_user_relative_gap(user_obj, user_lower);
 
     if (rel_gap <= settings_.relative_mip_gap_tol || abs_gap <= settings_.absolute_mip_gap_tol) {
       solver_status_        = mip_status_t::OPTIMAL;
@@ -827,7 +863,7 @@ void branch_and_bound_t<i_t, f_t>::set_final_solution(mip_solution_t<i_t, f_t>& 
     compute_user_objective(original_lp_, upper_bound_.load(std::memory_order::relaxed));
   f_t user_bound       = compute_user_objective(original_lp_, lower_bound);
   f_t gap              = std::abs(user_obj - user_bound);
-  f_t gap_rel          = user_relative_gap(user_obj, user_bound);
+  f_t gap_rel          = compute_user_relative_gap(user_obj, user_bound);
   bool is_maximization = original_lp_.obj_scale < 0.0;
 
   settings_.log.print_format(
@@ -941,7 +977,7 @@ void branch_and_bound_t<i_t, f_t>::set_solution_from_worker(const lp_problem_t<i
     f_t user_lower  = compute_user_objective(original_lp_, lower_bound);
     f_t user_obj    = compute_user_objective(original_lp_, leaf_objective);
     f_t abs_gap     = compute_user_abs_gap(original_lp_, leaf_objective, lower_bound);
-    f_t rel_gap     = user_relative_gap(user_obj, user_lower);
+    f_t rel_gap     = compute_user_relative_gap(user_obj, user_lower);
 
     if (rel_gap <= settings_.relative_mip_gap_tol || abs_gap <= settings_.absolute_mip_gap_tol) {
       solver_status_        = mip_status_t::OPTIMAL;
@@ -1479,7 +1515,7 @@ void branch_and_bound_t<i_t, f_t>::plunge_with(bfs_worker_t<i_t, f_t>* worker,
   f_t upper_bound = upper_bound_;
   f_t user_obj    = compute_user_objective(worker->leaf_problem, upper_bound);
   f_t user_lower  = compute_user_objective(worker->leaf_problem, lower_bound);
-  f_t rel_gap     = user_relative_gap(user_obj, user_lower);
+  f_t rel_gap     = compute_user_relative_gap(user_obj, user_lower);
   f_t abs_gap     = compute_user_abs_gap(worker->leaf_problem, upper_bound, lower_bound);
 
   bool can_launch_new_submip = true;
@@ -1578,13 +1614,14 @@ void branch_and_bound_t<i_t, f_t>::plunge_with(bfs_worker_t<i_t, f_t>* worker,
 
     simplex_solver_settings_t lp_settings = settings_;
     lp_settings.concurrent_halt           = &node_concurrent_halt_;
-    dual_status_t lp_status               = worker->solve_node_lp(lp_settings,
-                                                    node_ptr,
-                                                    exploration_stats_,
-                                                    settings_.log,
-                                                    std::numeric_limits<i_t>::max(),
-                                                    exploration_stats_.start_time,
-                                                    get_upper_bound());
+    dual_status_t lp_status               = solve_node_lp(worker,
+                                            lp_settings,
+                                            node_ptr,
+                                            exploration_stats_,
+                                            settings_.log,
+                                            std::numeric_limits<i_t>::max(),
+                                            exploration_stats_.start_time,
+                                            get_upper_bound());
     ++exploration_stats_.nodes_since_last_log;
     ++exploration_stats_.nodes_explored;
     --exploration_stats_.nodes_unexplored;
@@ -1653,7 +1690,7 @@ void branch_and_bound_t<i_t, f_t>::plunge_with(bfs_worker_t<i_t, f_t>* worker,
     upper_bound = upper_bound_;
     user_obj    = compute_user_objective(worker->leaf_problem, upper_bound);
     user_lower  = compute_user_objective(worker->leaf_problem, lower_bound);
-    rel_gap     = user_relative_gap(user_obj, user_lower);
+    rel_gap     = compute_user_relative_gap(user_obj, user_lower);
     abs_gap     = compute_user_abs_gap(worker->leaf_problem, upper_bound, lower_bound);
   }
 
@@ -1733,7 +1770,7 @@ void branch_and_bound_t<i_t, f_t>::best_first_search_with(bfs_worker_t<i_t, f_t>
   f_t user_lower = compute_user_objective(worker->leaf_problem, lower_bound);
   f_t abs_gap    = compute_user_abs_gap(
     worker->leaf_problem, upper_bound_.load(std::memory_order::relaxed), lower_bound);
-  f_t rel_gap                        = user_relative_gap(user_obj, user_lower);
+  f_t rel_gap                        = compute_user_relative_gap(user_obj, user_lower);
   f_t steal_chance                   = settings_.mip_hyper_params.bnb_steal_chance;
   node_queue_t<i_t, f_t>& node_queue = worker->node_queue;
 
@@ -1825,7 +1862,7 @@ void branch_and_bound_t<i_t, f_t>::best_first_search_with(bfs_worker_t<i_t, f_t>
     user_lower = compute_user_objective(worker->leaf_problem, lower_bound);
     abs_gap    = compute_user_abs_gap(
       worker->leaf_problem, upper_bound_.load(std::memory_order::relaxed), lower_bound);
-    rel_gap = user_relative_gap(user_obj, user_lower);
+    rel_gap = compute_user_relative_gap(user_obj, user_lower);
 
     if (abs_gap <= settings_.absolute_mip_gap_tol || rel_gap <= settings_.relative_mip_gap_tol) {
       solver_status_ = mip_status_t::OPTIMAL;
@@ -1891,7 +1928,7 @@ void branch_and_bound_t<i_t, f_t>::dive_with(diving_worker_t<i_t, f_t>* worker,
   f_t upper_bound = upper_bound_;
   f_t user_obj    = compute_user_objective(worker->leaf_problem, upper_bound);
   f_t user_lower  = compute_user_objective(worker->leaf_problem, lower_bound);
-  f_t rel_gap     = user_relative_gap(user_obj, user_lower);
+  f_t rel_gap     = compute_user_relative_gap(user_obj, user_lower);
   f_t abs_gap     = compute_user_abs_gap(worker->leaf_problem, upper_bound, lower_bound);
 
   while (stack.size() > 0 && (solver_status_ == mip_status_t::UNSET && is_running_) &&
@@ -1929,13 +1966,14 @@ void branch_and_bound_t<i_t, f_t>::dive_with(diving_worker_t<i_t, f_t>* worker,
       node_ptr->packed_vstatus, worker->leaf_problem.num_cols, worker->leaf_vstatus);
     assert(worker->leaf_vstatus.size() == worker->leaf_problem.num_cols);
 
-    dual_status_t lp_status = worker->solve_node_lp(settings,
-                                                    node_ptr,
-                                                    dive_stats,
-                                                    log,
-                                                    max_iter,
-                                                    exploration_stats_.start_time,
-                                                    get_upper_bound());
+    dual_status_t lp_status = solve_node_lp(worker,
+                                            settings,
+                                            node_ptr,
+                                            dive_stats,
+                                            log,
+                                            max_iter,
+                                            exploration_stats_.start_time,
+                                            get_upper_bound());
     ++dive_stats.nodes_explored;
 
     if (lp_status == dual_status_t::TIME_LIMIT) {
@@ -1976,7 +2014,7 @@ void branch_and_bound_t<i_t, f_t>::dive_with(diving_worker_t<i_t, f_t>* worker,
     upper_bound = upper_bound_;
     user_obj    = compute_user_objective(worker->leaf_problem, upper_bound);
     user_lower  = compute_user_objective(worker->leaf_problem, lower_bound);
-    rel_gap     = user_relative_gap(user_obj, user_lower);
+    rel_gap     = compute_user_relative_gap(user_obj, user_lower);
     abs_gap     = compute_user_abs_gap(worker->leaf_problem, upper_bound, lower_bound);
   }
 
@@ -2151,7 +2189,7 @@ void branch_and_bound_t<i_t, f_t>::solve_submip(diving_worker_t<i_t, f_t>* worke
   f_t user_lower         = compute_user_objective(worker->leaf_problem, get_lower_bound());
   f_t user_obj =
     compute_user_objective(worker->leaf_problem, upper_bound_.load(std::memory_order::relaxed));
-  f_t rel_gap  = user_relative_gap(user_obj, user_lower);
+  f_t rel_gap  = compute_user_relative_gap(user_obj, user_lower);
   i_t explored = exploration_stats_.nodes_explored;
 
   submip_settings.print_presolve_stats                     = false;
@@ -2890,13 +2928,14 @@ void branch_and_bound_t<i_t, f_t>::recursive_submip(
       break;
     }
 
-    dual_status_t lp_status = worker->solve_node_lp(submip_settings,
-                                                    &node,
-                                                    stats,
-                                                    log,
-                                                    max_iter,
-                                                    exploration_stats_.start_time,
-                                                    get_upper_bound());
+    dual_status_t lp_status = solve_node_lp(worker,
+                                            submip_settings,
+                                            &node,
+                                            stats,
+                                            log,
+                                            max_iter,
+                                            exploration_stats_.start_time,
+                                            get_upper_bound());
     if (lp_status != dual_status_t::OPTIMAL) {
       DEBUG_SUBMIP("{}Round {}: simplex returned {}",
                    submip_settings.log.log_prefix,
@@ -3749,7 +3788,7 @@ typename branch_and_bound_t<i_t, f_t>::cut_pass_action_t branch_and_bound_t<i_t,
   f_t user_obj =
     compute_user_objective(original_lp_, upper_bound_.load(std::memory_order::relaxed));
   f_t user_lower = compute_user_objective(original_lp_, root_objective_);
-  f_t rel_gap    = user_relative_gap(user_obj, user_lower);
+  f_t rel_gap    = compute_user_relative_gap(user_obj, user_lower);
   f_t abs_gap    = compute_user_abs_gap(
     original_lp_, upper_bound_.load(std::memory_order::relaxed), root_objective_);
   if (rel_gap < settings_.relative_mip_gap_tol || abs_gap < settings_.absolute_mip_gap_tol) {
@@ -4210,7 +4249,7 @@ mip_status_t branch_and_bound_t<i_t, f_t>::solve(mip_solution_t<i_t, f_t>& solut
     f_t user_lower = compute_user_objective(original_lp_, root_objective_);
     f_t abs_gap    = compute_user_abs_gap(
       original_lp_, upper_bound_.load(std::memory_order::relaxed), root_objective_);
-    f_t rel_gap = user_relative_gap(user_obj, user_lower);
+    f_t rel_gap = compute_user_relative_gap(user_obj, user_lower);
 
     if (abs_gap <= settings_.absolute_mip_gap_tol || rel_gap <= settings_.relative_mip_gap_tol) {
       if (settings_.benchmark_info_ptr != nullptr) {
@@ -5017,7 +5056,7 @@ void branch_and_bound_t<i_t, f_t>::deterministic_sync_callback()
   f_t user_obj    = compute_user_objective(original_lp_, upper_bound);
   f_t user_lower  = compute_user_objective(original_lp_, lower_bound);
   f_t abs_gap     = compute_user_abs_gap(original_lp_, upper_bound, lower_bound);
-  f_t rel_gap     = user_relative_gap(user_obj, user_lower);
+  f_t rel_gap     = compute_user_relative_gap(user_obj, user_lower);
 
   // Apply limit-based statuses first so a definitive answer (gap closure or tree exhaustion)
   // detected in the same callback can override them. Otherwise a long producer wait that
@@ -5057,7 +5096,7 @@ void branch_and_bound_t<i_t, f_t>::deterministic_sync_callback()
     exploration_stats_.last_log = tic();
   }
 
-  f_t user_gap              = user_relative_gap(user_obj, user_lower);
+  f_t user_gap              = compute_user_relative_gap(user_obj, user_lower);
   std::string user_gap_text = to_percentage(user_gap);
 
   std::string idle_workers;
