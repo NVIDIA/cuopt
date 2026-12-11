@@ -6,13 +6,10 @@ package com.nvidia.cuopt.mathematicaloptimization;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 
 public final class Problem implements AutoCloseable {
@@ -21,8 +18,6 @@ public final class Problem implements AutoCloseable {
   private final String name;
   private final List<Variable> variables = new ArrayList<>();
   private final List<Constraint> constraints = new ArrayList<>();
-  private final Set<Constraint> addedConstraints =
-      Collections.newSetFromMap(new IdentityHashMap<>());
   private double objectiveConstant = 0.0;
   private QuadraticExpression quadraticObjective = null;
   private ObjectiveSense objectiveSense = ObjectiveSense.MINIMIZE;
@@ -131,8 +126,9 @@ public final class Problem implements AutoCloseable {
       result[row] = new Constraint(expressions[row], senses[row], rhs[row]);
       requireOwnedVariables(result[row]);
     }
+    // Everything was validated above and the constraints are new, so only the append remains.
     for (int row = 0; row < rows; row++) {
-      addConstraint(result[row], names == null ? "" : names[row]);
+      appendConstraint(result[row], names == null ? "" : names[row]);
     }
     return result;
   }
@@ -149,17 +145,21 @@ public final class Problem implements AutoCloseable {
   }
 
   public Constraint addConstraint(Constraint constraint, String name) {
-    if (addedConstraints.contains(constraint)) {
+    int existing = constraint.getIndex();
+    if (existing >= 0 && existing < constraints.size() && constraints.get(existing) == constraint) {
       throw new IllegalArgumentException("Constraint has already been added to this problem");
     }
     requireOwnedVariables(constraint);
+    return appendConstraint(constraint, name);
+  }
+
+  private Constraint appendConstraint(Constraint constraint, String name) {
     constraint.setConstraintName(name);
     // The problem-level reset below is skipped when nothing was solved, so clear any values the
     // constraint carries from a previous problem.
     constraint.resetSolvedValues();
     constraint.setIndex(constraints.size());
     constraints.add(constraint);
-    addedConstraints.add(constraint);
     resetSolvedValues();
     return constraint;
   }
