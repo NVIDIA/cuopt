@@ -12,6 +12,7 @@
 #include <dual_simplex/logger.hpp>
 #include <dual_simplex/presolve.hpp>
 #include <dual_simplex/simplex_solver_settings.hpp>
+#include <dual_simplex/solve.hpp>
 #include <math_optimization/types.hpp>
 #include <utilities/memory_instrumentation.hpp>
 
@@ -49,6 +50,22 @@ static std::string dual_status_to_string(dual_status_t status)
     case dual_status_t::UNSET: return "UNSET";
   }
   return "UNKNOWN";
+}
+
+inline dual_status_t convert_lp_status_to_dual_status(lp_status_t status)
+{
+  switch (status) {
+    case lp_status_t::OPTIMAL: return dual_status_t::OPTIMAL;
+    case lp_status_t::INFEASIBLE: return dual_status_t::DUAL_UNBOUNDED;
+    case lp_status_t::ITERATION_LIMIT: return dual_status_t::ITERATION_LIMIT;
+    case lp_status_t::TIME_LIMIT: return dual_status_t::TIME_LIMIT;
+    case lp_status_t::WORK_LIMIT: return dual_status_t::WORK_LIMIT;
+    case lp_status_t::NUMERICAL_ISSUES: return dual_status_t::NUMERICAL;
+    case lp_status_t::CUTOFF: return dual_status_t::CUTOFF;
+    case lp_status_t::CONCURRENT_LIMIT: return dual_status_t::CONCURRENT_LIMIT;
+    case lp_status_t::UNSET: return dual_status_t::UNSET;
+    default: return dual_status_t::NUMERICAL;
+  }
 }
 
 template <typename i_t, typename f_t>
