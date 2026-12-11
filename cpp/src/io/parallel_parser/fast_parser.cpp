@@ -279,7 +279,7 @@ class omp_max_active_levels_guard_t {
 static inline void error_unknown_row(cursor_t& cursor, const char* row_start, const char* section)
 {
   const char* row_end = row_start;
-  while (row_end < cursor.end && *row_end > ' ') {
+  while (row_end < cursor.end && !ws(*row_end)) {
     row_end++;
   }
   cursor.error("unknown row name in %s: %.*s", section, (int)(row_end - row_start), row_start);
@@ -782,7 +782,7 @@ struct parse_state_t {
     const size_t suffix_width =
       std::min(fp64::leading_digit_count_16(digits_start), (size_t)(cursor.end - digits_start));
     p                    = digits_start + suffix_width;
-    const size_t row_idx = suffix_width == 0 || p >= cursor.end || *p > ' '
+    const size_t row_idx = suffix_width == 0 || p >= cursor.end || !ws(*p)
                              ? SIZE_MAX
                              : row_dense.suffix_index(digits_start, suffix_width);
     if (row_idx == SIZE_MAX) {
@@ -894,7 +894,7 @@ static bool parse_rows_line_fast(const char*& p,
     return false;
   }
   row_type = *p++;
-  if (UNLIKELY(!is_valid_row_type(row_type) || (p < end && (unsigned char)*p > ' '))) {
+  if (UNLIKELY(!is_valid_row_type(row_type) || (p < end && !ws(*p)))) {
     p = line_begin;
     return false;
   }
@@ -1189,7 +1189,7 @@ static void parse_rows_section_serial_impl(parse_state_t<i_t, f_t>& state, const
       state.cursor.error("invalid row type '%c' in ROWS; expected N, L, G, or E", row_type);
     }
     state.cursor.advance(1);
-    if (UNLIKELY(!state.cursor.done() && (unsigned char)state.cursor.ptr[0] > ' ')) {
+    if (UNLIKELY(!state.cursor.done() && !ws(state.cursor.ptr[0]))) {
       state.cursor.error("invalid row type in ROWS; expected N, L, G, or E");
     }
     state.cursor.skip_ws();
@@ -1391,15 +1391,15 @@ static std::string_view peek_bounds_line_var_name(const char* line_start, const 
 {
   const char* p = line_start;
   for (int field = 0; field < 2; ++field) {
-    while (p < end && *p <= ' ' && *p != '\n')
+    while (p < end && ws(*p) && *p != '\n')
       p++;
-    while (p < end && *p > ' ')
+    while (p < end && !ws(*p))
       p++;
   }
-  while (p < end && *p <= ' ' && *p != '\n')
+  while (p < end && ws(*p) && *p != '\n')
     p++;
   const char* var_start = p;
-  while (p < end && *p > ' ')
+  while (p < end && !ws(*p))
     p++;
   return std::string_view(var_start, (size_t)(p - var_start));
 }
@@ -2240,7 +2240,7 @@ static void apply_rhs(parse_state_t<i_t, f_t>& state,
   // This is the objective row.
   // necessary on the cold path since we directly read and lookup on the hot path
   const char* row_end = row_start;
-  while (row_end < cursor.end && *row_end > ' ') {
+  while (row_end < cursor.end && !ws(*row_end)) {
     row_end++;
   }
   std::string_view row_name(row_start, (size_t)(row_end - row_start));

@@ -65,7 +65,9 @@ static_assert((std::size_t)mps_phase_kind::quadratic + 1 == 7);
 bool is_nonblank_column1(unsigned char c) noexcept { return c > ' '; }
 
 namespace hn     = hwy::HWY_NAMESPACE;
-using byte_tag_t = hn::ScalableTag<int8_t>;
+using byte_tag_t = hn::ScalableTag<uint8_t>;
+static_assert(!hwy::IsSigned<hn::TFromD<byte_tag_t>>(),
+              "signed lanes would miss column-1 bytes >= 0x80 (UTF8)");
 
 hn::Mask<byte_tag_t> nonblank_column1_mask(hn::Vec<byte_tag_t> bytes)
 {
@@ -179,7 +181,7 @@ static section_record_match_t classify_record(const char* line_start,
     }
     const char* after = line_start + record.len;
     if (after < probe_end) {
-      if (*after > ' ') { continue; }
+      if ((unsigned char)*after > ' ') { continue; }
     } else if (line_truncated) {
       return section_record_match_t::undecided;
     }
@@ -311,8 +313,8 @@ std::size_t mps_section_block_scanner_t::scan_section_range(const char* begin, c
     // 32 candidate column-1 bytes with one AVX2 mask.
     // loadu is comparable to aligned reads on modern SSE/AVX.
     // might warrant some checks on ARM though
-    const auto current  = hn::LoadU(d, (const int8_t*)p);
-    const auto previous = hn::LoadU(d, (const int8_t*)p - 1);
+    const auto current  = hn::LoadU(d, (const uint8_t*)p);
+    const auto previous = hn::LoadU(d, (const uint8_t*)p - 1);
     auto candidates     = hn::And(hn::Eq(previous, newline), nonblank_column1_mask(current));
     while (!hn::AllFalse(d, candidates)) {
       const size_t lane = hn::FindKnownFirstTrue(d, candidates);

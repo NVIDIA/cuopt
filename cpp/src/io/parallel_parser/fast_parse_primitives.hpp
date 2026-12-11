@@ -4,6 +4,7 @@
 #include "fast_fp64_parser.hpp"
 #include "source_location.hpp"
 
+#include <mps_parser_internal.hpp>
 #include <utilities/macros.cuh>
 
 #include <bit>
@@ -245,11 +246,10 @@ struct cursor_t {
   static const char* scalar_scan(const char* p, const char* end)
   {
     while (p < end) {
-      unsigned char c = (unsigned char)*p;
       if constexpr (mode == skip_whitespace) {
-        if (c > 32 || c == '\n') return p;
+        if (!ws(*p) || *p == '\n') return p;
       } else {
-        if (c <= 32) return p;
+        if (ws(*p)) return p;
       }
       p++;
     }
@@ -569,13 +569,13 @@ template <typename f_t>
 static inline bool try_number_fast_pm_one(cursor_t& cursor, f_t& value)
 {
   const char* p = cursor.ptr;
-  if (cursor.end - p >= 3 && p[0] == '-' && p[1] == '1' && p[2] <= ' ') {
+  if (cursor.end - p >= 3 && p[0] == '-' && p[1] == '1' && ws(p[2])) {
     cursor.ptr = p + 2;
     cursor.skip_ws();
     value = -1.0;
     return true;
   }
-  if (cursor.end - p >= 2 && p[0] == '1' && p[1] <= ' ') {
+  if (cursor.end - p >= 2 && p[0] == '1' && ws(p[1])) {
     cursor.ptr = p + 1;
     cursor.skip_ws();
     value = 1.0;
