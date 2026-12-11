@@ -14,6 +14,7 @@
 #include <pdlp/pdlp_climber_strategy.hpp>
 #include <pdlp/utilities/pdlp_debug.hpp>
 #include <pdlp/utils.cuh>
+#include <utilities/logger.hpp>
 
 #include <raft/sparse/detail/cusparse_wrappers.h>
 #include <raft/core/cusparse_macros.hpp>
@@ -1183,9 +1184,26 @@ bool is_cusparse_runtime_mixed_precision_supported()
 bool is_cusparse_runtime_spmvop_supported()
 {
 #if CUOPT_CUSPARSE_VER_12_8_UP
-  // Probe the runtimme to ensure cusparseSpMVOp is supported
-  static const bool supported =
-    dynamic_load_runtime::function<cusparseSpMVOp_sig>("cusparseSpMVOp").has_value();
+  // The runtime library may be older than the headers used at build time. cuSPARSE 12.7 exports
+  // the SpMVOp symbols too, but with a different signature, so the symbol alone is not enough.
+  static const bool supported = []() {
+    int major = 0, minor = 0;
+    if (cusparseGetProperty(libraryPropertyType_t::MAJOR_VERSION, &major) !=
+          CUSPARSE_STATUS_SUCCESS ||
+        cusparseGetProperty(libraryPropertyType_t::MINOR_VERSION, &minor) !=
+          CUSPARSE_STATUS_SUCCESS) {
+      return false;
+    }
+    if (major < 12 || (major == 12 && minor < 8)) {
+      CUOPT_LOG_WARN(
+        "Runtime cuSPARSE %d.%d is older than the 12.8 cuOpt was built with. Disabling SpMVOp in "
+        "PDLP, which may be slower. Install cuSPARSE 12.8 or newer (CUDA 13.3 or newer).",
+        major,
+        minor);
+      return false;
+    }
+    return dynamic_load_runtime::function<cusparseSpMVOp_sig>("cusparseSpMVOp").has_value();
+  }();
   return supported;
 #else
   return false;

@@ -5,7 +5,7 @@
  */
 /* clang-format on */
 
-#include <mip_heuristics/lns/thread_budget.hpp>
+#include <mip_heuristics/ruin-repair-lns/thread_budget.hpp>
 #include "diversity/diversity_manager.cuh"
 #include "local_search/local_search.cuh"
 #include "local_search/rounding/simple_rounding.cuh"
@@ -27,6 +27,7 @@
 #include <mip_heuristics/feasibility_jump/early_cpufj.cuh>
 #include <mip_heuristics/structural/early_structural.cuh>
 #include <presolve/conflict_graph/clique_table.cuh>
+#include <presolve/probing_implied_bound.hpp>
 #include <raft/core/cusparse_macros.hpp>
 
 #include <cmath>
@@ -84,112 +85,6 @@ struct branch_and_bound_solution_helper_t {
   diversity_manager_t<i_t, f_t>* dm;
   simplex_solver_settings_t<i_t, f_t>& settings_;
 };
-
-// Extract probing cache into CPU-only CSR struct for implied bounds cuts
-template <typename i_t, typename f_t>
-void extract_probing_implied_bounds(const std::vector<i_t>& reverse_original_ids,
-                                    const user_problem_t<i_t, f_t>& branch_and_bound_problem,
-                                    const probing_cache_t<i_t, f_t>& probing_cache,
-                                    mip::probing_implied_bound_t<i_t, f_t>& probing_implied_bound)
-
-{
-  auto& pc              = probing_cache.probing_cache;
-  const i_t num_cols    = branch_and_bound_problem.num_cols;
-  probing_implied_bound = mip::probing_implied_bound_t<i_t, f_t>(num_cols);
-
-  // First pass: count entries per binary variable
-  // Probing cache indices are in pre-trivial-presolve space; remap to post-presolve (B&B) space
-  auto& rev_ids = reverse_original_ids;
-  i_t rev_size  = static_cast<i_t>(rev_ids.size());
-  auto remap    = [&](i_t raw_idx) -> i_t {
-    if (rev_size == 0) return raw_idx;
-    if (raw_idx < 0 || raw_idx >= rev_size) return -1;
-    return rev_ids[raw_idx];
-  };
-  auto is_bb_binary = [&](i_t j) {
-    return branch_and_bound_problem.lower[j] == 0.0 && branch_and_bound_problem.upper[j] == 1.0;
-  };
-  auto bb_bounds_consistent = [&](i_t i, f_t b_lb, f_t b_ub) {
-    return b_ub >= branch_and_bound_problem.lower[i] - 1e-6 &&
-           b_lb <= branch_and_bound_problem.upper[i] + 1e-6;
-  };
-  for (auto& [var_idx, entries] : pc) {
-    i_t j = remap(var_idx);
-    if (j < 0 || j >= num_cols) { continue; }
-    if (!is_bb_binary(j)) { continue; }
-
-    // The probed interval, not the slot, decides the value of x_j it covers: {0} or (-inf, 0] for
-    // x_j = 0, {1} or [1, inf) for x_j = 1.
-    for (auto& entry : entries) {
-      if (entry.var_to_cached_bound_map.empty()) { continue; }
-      const auto& probe = entry.val_interval;
-      const bool zero   = probe.interval_type != interval_type_t::GEQ && probe.val == 0;
-      const bool one    = probe.interval_type != interval_type_t::LEQ && probe.val == 1;
-      if (!zero && !one) { continue; }
-      auto& offsets = zero ? probing_implied_bound.zero_offsets : probing_implied_bound.one_offsets;
-
-      for (auto& [imp_var, bound] : entry.var_to_cached_bound_map) {
-        i_t i = remap(imp_var);
-        if (i < 0 || i >= num_cols) { continue; }
-        if (!bb_bounds_consistent(i, bound.lb, bound.ub)) { continue; }
-        offsets[j + 1]++;
-      }
-    }
-  }
-
-  // Prefix sum
-  for (i_t j = 0; j < num_cols; j++) {
-    probing_implied_bound.zero_offsets[j + 1] += probing_implied_bound.zero_offsets[j];
-    probing_implied_bound.one_offsets[j + 1] += probing_implied_bound.one_offsets[j];
-  }
-
-  // Allocate flat arrays
-  i_t zero_nnz = probing_implied_bound.zero_offsets[num_cols];
-  i_t one_nnz  = probing_implied_bound.one_offsets[num_cols];
-  probing_implied_bound.zero_variables.resize(zero_nnz);
-  probing_implied_bound.zero_lower_bound.resize(zero_nnz);
-  probing_implied_bound.zero_upper_bound.resize(zero_nnz);
-  probing_implied_bound.one_variables.resize(one_nnz);
-  probing_implied_bound.one_lower_bound.resize(one_nnz);
-  probing_implied_bound.one_upper_bound.resize(one_nnz);
-
-  // Second pass: fill flat arrays using write cursors
-  std::vector<i_t> zero_cursor(probing_implied_bound.zero_offsets);
-  std::vector<i_t> one_cursor(probing_implied_bound.one_offsets);
-
-  for (auto& [var_idx, entries] : pc) {
-    i_t j = remap(var_idx);
-    if (j < 0 || j >= num_cols) { continue; }
-    if (!is_bb_binary(j)) { continue; }
-
-    for (auto& entry : entries) {
-      if (entry.var_to_cached_bound_map.empty()) { continue; }
-      const auto& probe = entry.val_interval;
-      const bool zero   = probe.interval_type != interval_type_t::GEQ && probe.val == 0;
-      const bool one    = probe.interval_type != interval_type_t::LEQ && probe.val == 1;
-      if (!zero && !one) { continue; }
-      auto& cursor = zero ? zero_cursor : one_cursor;
-      auto& variables =
-        zero ? probing_implied_bound.zero_variables : probing_implied_bound.one_variables;
-      auto& lower =
-        zero ? probing_implied_bound.zero_lower_bound : probing_implied_bound.one_lower_bound;
-      auto& upper =
-        zero ? probing_implied_bound.zero_upper_bound : probing_implied_bound.one_upper_bound;
-
-      for (auto& [imp_var, bound] : entry.var_to_cached_bound_map) {
-        i_t i = remap(imp_var);
-        if (i < 0 || i >= num_cols) { continue; }
-        if (!bb_bounds_consistent(i, bound.lb, bound.ub)) { continue; }
-        i_t p        = cursor[j]++;
-        variables[p] = i;
-        lower[p]     = bound.lb;
-        upper[p]     = bound.ub;
-      }
-    }
-  }
-
-  CUOPT_LOG_INFO("\nProbing implied bounds: %d zero entries, %d one entries", zero_nnz, one_nnz);
-}
 
 template <typename i_t, typename f_t>
 void mip_solver_t<i_t, f_t>::stop_early_heuristics()
@@ -291,12 +186,13 @@ solution_t<i_t, f_t> mip_solver_t<i_t, f_t>::run_solver()
   if (run_presolve && context.problem_ptr->n_integer_vars == 0) {
     CUOPT_LOG_INFO("Problem reduced to a LP, running concurrent LP");
     pdlp_solver_settings_t<i_t, f_t> settings{};
-    settings.time_limit                           = timer_.remaining_time();
-    auto lp_timer                                 = timer_t(settings.time_limit);
-    settings.method                               = method_t::Concurrent;
-    settings.large_nnz_threshold                  = context.settings.large_nnz_threshold;
-    settings.presolver                            = presolver_t::None;
-    settings.per_constraint_residual              = true;
+    settings.time_limit              = timer_.remaining_time();
+    auto lp_timer                    = timer_t(settings.time_limit);
+    settings.method                  = method_t::Concurrent;
+    settings.dual_simplex_scale_rows = false;  // rows already scaled by the MIP scaling
+    settings.large_nnz_threshold     = context.settings.large_nnz_threshold;
+    settings.presolver               = presolver_t::None;
+    settings.per_constraint_residual = true;
     settings.tolerances.absolute_primal_tolerance = context.settings.tolerances.absolute_tolerance;
     settings.tolerances.relative_primal_tolerance = context.settings.tolerances.relative_tolerance;
 
@@ -587,18 +483,10 @@ solution_t<i_t, f_t> mip_solver_t<i_t, f_t>::run_solver()
 // Original feasibility jump has only double
 #if MIP_INSTANTIATE_FLOAT
 template class mip_solver_t<int, float>;
-template void extract_probing_implied_bounds<int, float>(const std::vector<int>&,
-                                                         const user_problem_t<int, float>&,
-                                                         const probing_cache_t<int, float>&,
-                                                         probing_implied_bound_t<int, float>&);
 #endif
 
 #if MIP_INSTANTIATE_DOUBLE
 template class mip_solver_t<int, double>;
-template void extract_probing_implied_bounds<int, double>(const std::vector<int>&,
-                                                          const user_problem_t<int, double>&,
-                                                          const probing_cache_t<int, double>&,
-                                                          probing_implied_bound_t<int, double>&);
 #endif
 
 }  // namespace cuopt::mathematical_optimization::mip
