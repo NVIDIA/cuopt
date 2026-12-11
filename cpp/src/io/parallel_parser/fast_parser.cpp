@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #if defined(__x86_64__)
-// only build for AVX2 which is always available since we target x86-64-v3
-#define HWY_DISABLED_TARGETS (HWY_AVX2 - 1)
+// only build for AVX2, which is always available since we target x86-64-v3, and AVX3_SPR which has
+// some handy instructions for unsigned compares
+#define HWY_DISABLED_TARGETS ((HWY_AVX2 - 1) & ~HWY_AVX3_SPR)
 #elif defined(__aarch64__)
 // just build for NEON_WITHOUT_AES and SVE2
 #define HWY_DISABLED_TARGETS (HWY_NEON | HWY_NEON_BF16 | HWY_SVE | HWY_SVE_256 | HWY_SVE2_128)

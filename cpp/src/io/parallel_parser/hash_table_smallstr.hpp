@@ -109,8 +109,13 @@ static HWY_INLINE key_vec_t load_key_hi(const void* p)
 static HWY_INLINE bool key_cmpeq(const char* slot_key, key_vec_t key_lo, key_vec_t key_hi)
 {
   const key_tag_t d;
-  return hn::AllFalse(
-    d, hn::Or(hn::Ne(load_key_lo(slot_key), key_lo), hn::Ne(load_key_hi(slot_key), key_hi)));
+  // GCC does not merge the aliased halves' mask ops on AVX3
+  if constexpr (k_key_hi == 0) {
+    return hn::AllFalse(d, hn::Ne(load_key_lo(slot_key), key_lo));
+  } else {
+    return hn::AllFalse(
+      d, hn::Or(hn::Ne(load_key_lo(slot_key), key_lo), hn::Ne(load_key_hi(slot_key), key_hi)));
+  }
 }
 
 // Overwrites the whole slot; the caller assigns count afterwards.

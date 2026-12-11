@@ -45,14 +45,17 @@ enum scan_mode {
 
 constexpr size_t k_window_bytes = 32;
 #if HWY_TARGET_IS_SVE
-using window_tag_t = hn::CappedTag<int8_t, 16>;
+using window_tag_t = hn::CappedTag<uint8_t, 16>;
 #else
-using window_tag_t = hn::ScalableTag<int8_t>;
+using window_tag_t = hn::CappedTag<uint8_t, k_window_bytes>;
 #endif
 constexpr size_t k_window_vectors = k_window_bytes / hn::MaxLanes(window_tag_t());
 static_assert(k_window_vectors * hn::MaxLanes(window_tag_t()) == k_window_bytes);
 
-using scan_tag_t = hn::ScalableTag<int8_t>;
+using scan_tag_t = hn::ScalableTag<uint8_t>;
+static_assert(!hwy::IsSigned<hn::TFromD<window_tag_t>>() &&
+                !hwy::IsSigned<hn::TFromD<scan_tag_t>>(),
+              "signed lanes would classify bytes >= 0x80 (UTF8) as whitespace");
 
 template <class V>
 static HWY_INLINE auto printable_mask(V v)
@@ -78,8 +81,8 @@ static HWY_INLINE svbool_t window_pg() { return svptrue_pat_b8(SV_VL16); }
 template <class Cmp>
 static HWY_INLINE void window_lanes(const char* p, Cmp cmp, lane_set_t& lo, lane_set_t& hi)
 {
-  lo = cmp(svld1_s8(window_pg(), (const int8_t*)p));
-  hi = cmp(svld1_s8(window_pg(), (const int8_t*)p + hn::MaxLanes(window_tag_t())));
+  lo = cmp(svld1_u8(window_pg(), (const uint8_t*)p));
+  hi = cmp(svld1_u8(window_pg(), (const uint8_t*)p + hn::MaxLanes(window_tag_t())));
 }
 
 static HWY_INLINE bool none(lane_set_t lo, lane_set_t hi)
@@ -122,7 +125,7 @@ static HWY_INLINE void window_lanes(const char* p, Cmp cmp, lane_set_t& lo, lane
   const window_tag_t d;
   lo = 0;
   for (size_t v = 0; v < k_window_vectors; ++v) {
-    const auto lanes = cmp(hn::LoadU(d, (const int8_t*)p + v * hn::MaxLanes(d)));
+    const auto lanes = cmp(hn::LoadU(d, (const uint8_t*)p + v * hn::MaxLanes(d)));
     lo |= (lane_set_t)hn::BitsFromMask(d, lanes) << (v * hn::MaxLanes(d));
   }
   hi = 0;
@@ -261,7 +264,7 @@ struct cursor_t {
     const size_t N = hn::Lanes(d);
 
     while (p + N <= end) {
-      const auto v = hn::LoadU(d, (const int8_t*)p);
+      const auto v = hn::LoadU(d, (const uint8_t*)p);
       if constexpr (mode == skip_whitespace) {
         const auto stop = stop_mask(v);
         if (!hn::AllFalse(d, stop)) { return p + hn::FindKnownFirstTrue(d, stop); }
