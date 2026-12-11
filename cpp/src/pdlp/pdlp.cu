@@ -2798,6 +2798,7 @@ struct ordinary_iteration_graph_t {
   {
     if (iterations_per_graph > 1) {
       // The local graph must not outlive pending use of the solver's buffers.
+      // cuda::stream_ref::sync() can throw, so teardown uses the no-throw CUDA wrapper.
       RAFT_CUDA_TRY_NO_THROW(cudaStreamSynchronize(stream.get()));
     }
   }
