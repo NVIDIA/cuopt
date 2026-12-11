@@ -320,11 +320,12 @@ option(LUSOL "Disable LUSOL" OFF)
 FetchContent_MakeAvailable(papilo)
 
 # PSLP - Lightweight C presolver for linear programs
+# Includes 64-bit sparse indexing needed for larger datasets.
 # https://github.com/dance858/PSLP
 FetchContent_Declare(
         pslp
         GIT_REPOSITORY "https://github.com/dance858/PSLP.git"
-        GIT_TAG "v0.3.1"
+        GIT_TAG "3f7111cbeac062187d3461c93b1771ba782b433e"
         GIT_PROGRESS TRUE
         EXCLUDE_FROM_ALL
         SYSTEM
