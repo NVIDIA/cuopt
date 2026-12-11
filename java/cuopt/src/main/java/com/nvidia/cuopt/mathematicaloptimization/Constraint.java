@@ -4,7 +4,6 @@
  */
 package com.nvidia.cuopt.mathematicaloptimization;
 
-import java.util.Map;
 
 public final class Constraint {
   private int index = -1;
@@ -66,7 +65,7 @@ public final class Constraint {
   }
 
   public double getCoefficient(Variable variable) {
-    return linearExpression.getTerms().getOrDefault(variable, 0.0);
+    return linearExpression.getCoefficient(variable);
   }
 
   /**
@@ -91,8 +90,8 @@ public final class Constraint {
 
   double computeSlack() {
     double lhs = 0.0;
-    for (Map.Entry<Variable, Double> entry : linearExpression.getTerms().entrySet()) {
-      lhs += entry.getValue() * entry.getKey().getValue();
+    for (int i = 0; i < linearExpression.termCount(); i++) {
+      lhs += linearExpression.coefficientAt(i) * linearExpression.variableAt(i).getValue();
     }
     if (isQuadratic()) {
       for (QuadraticExpression.QuadraticTerm term : quadraticExpression.getQuadraticTerms()) {

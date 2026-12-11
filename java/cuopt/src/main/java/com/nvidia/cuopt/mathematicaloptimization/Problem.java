@@ -626,8 +626,9 @@ public final class Problem implements AutoCloseable {
    * silently solve a different model.
    */
   private void requireOwnedVariables(Constraint constraint) {
-    for (Variable variable : constraint.linearExpressionView().getTerms().keySet()) {
-      requireOwnedVariable(variable);
+    LinearExpression linear = constraint.linearExpressionView();
+    for (int i = 0; i < linear.termCount(); i++) {
+      requireOwnedVariable(linear.variableAt(i));
     }
     if (constraint.isQuadratic()) {
       for (QuadraticExpression.QuadraticTerm term :
@@ -650,8 +651,8 @@ public final class Problem implements AutoCloseable {
 
   private void requireOwnedObjectiveVariables(
       LinearExpression linear, QuadraticExpression quadratic) {
-    for (Variable variable : linear.getTerms().keySet()) {
-      requireOwnedObjectiveVariable(variable);
+    for (int i = 0; i < linear.termCount(); i++) {
+      requireOwnedObjectiveVariable(linear.variableAt(i));
     }
     if (quadratic != null) {
       for (QuadraticExpression.QuadraticTerm term : quadratic.getQuadraticTerms()) {
@@ -672,8 +673,8 @@ public final class Problem implements AutoCloseable {
     for (Variable variable : variables) {
       variable.setObjectiveCoefficient(0.0);
     }
-    for (Map.Entry<Variable, Double> entry : expression.getTerms().entrySet()) {
-      entry.getKey().setObjectiveCoefficient(entry.getValue());
+    for (int i = 0; i < expression.termCount(); i++) {
+      expression.variableAt(i).setObjectiveCoefficient(expression.coefficientAt(i));
     }
   }
 
@@ -745,7 +746,7 @@ public final class Problem implements AutoCloseable {
 
     int nnz = 0;
     for (Constraint constraint : linearConstraints) {
-      nnz += constraint.linearExpressionView().getTerms().size();
+      nnz += constraint.linearExpressionView().termCount();
     }
 
     int[] rowOffsets = new int[linearConstraints.size() + 1];
@@ -758,9 +759,10 @@ public final class Problem implements AutoCloseable {
     for (int row = 0; row < linearConstraints.size(); row++) {
       Constraint constraint = linearConstraints.get(row);
       rowOffsets[row] = position;
-      for (Map.Entry<Variable, Double> entry : constraint.linearExpressionView().getTerms().entrySet()) {
-        columnIndices[position] = entry.getKey().getIndex();
-        values[position] = entry.getValue();
+      LinearExpression linear = constraint.linearExpressionView();
+      for (int i = 0; i < linear.termCount(); i++) {
+        columnIndices[position] = linear.variableAt(i).getIndex();
+        values[position] = linear.coefficientAt(i);
         position++;
       }
       senses[row] = constraint.getSense().nativeValue();

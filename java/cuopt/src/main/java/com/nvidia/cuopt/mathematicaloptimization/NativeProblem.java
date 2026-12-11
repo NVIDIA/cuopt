@@ -179,13 +179,11 @@ final class NativeProblem implements AutoCloseable {
     }
     QuadraticExpression expression = constraint.getQuadraticExpression();
     LinearExpression linear = constraint.linearExpressionView();
-    int[] linearIndices = new int[linear.getTerms().size()];
-    double[] linearCoefficients = new double[linear.getTerms().size()];
-    int i = 0;
-    for (var entry : linear.getTerms().entrySet()) {
-      linearIndices[i] = entry.getKey().getIndex();
-      linearCoefficients[i] = entry.getValue();
-      i++;
+    int[] linearIndices = new int[linear.termCount()];
+    double[] linearCoefficients = new double[linear.termCount()];
+    for (int i = 0; i < linear.termCount(); i++) {
+      linearIndices[i] = linear.variableAt(i).getIndex();
+      linearCoefficients[i] = linear.coefficientAt(i);
     }
     int rowIndex = getNumConstraints();
     NativeCuOpt.addQuadraticConstraint(

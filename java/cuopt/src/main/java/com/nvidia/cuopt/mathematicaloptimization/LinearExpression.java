@@ -5,22 +5,40 @@
 package com.nvidia.cuopt.mathematicaloptimization;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 public final class LinearExpression {
-  private final LinkedHashMap<Variable, Double> terms;
+  /** Up to this many terms a variable is found by scanning; beyond it a hash index is kept. */
+  private static final int SCAN_LIMIT = 8;
+
+  private static final Variable[] NO_VARIABLES = new Variable[0];
+  private static final double[] NO_COEFFICIENTS = new double[0];
+
+  // Terms in insertion order, stored as parallel arrays. A variable appears at most once.
+  private Variable[] variables;
+  private double[] coefficients;
+  private int size;
+  // Open-addressing index (position + 1, 0 = empty); null while the expression is small.
+  private int[] table;
   private double constant;
 
   public LinearExpression() {
-    this(new LinkedHashMap<>(), 0.0);
+    this(NO_VARIABLES, NO_COEFFICIENTS, 0, 0.0);
   }
 
-  private LinearExpression(LinkedHashMap<Variable, Double> terms, double constant) {
-    this.terms = terms;
+  private LinearExpression(Variable[] variables, double[] coefficients, int size, double constant) {
+    this.variables = variables;
+    this.coefficients = coefficients;
+    this.size = size;
     this.constant = constant;
+    if (size > SCAN_LIMIT) {
+      rebuildTable(size);
+    }
   }
 
   public static LinearExpression of(Variable variable) {
@@ -32,17 +50,18 @@ public final class LinearExpression {
   }
 
   public static LinearExpression ofConstant(double constant) {
-    return new LinearExpression(new LinkedHashMap<>(), constant);
+    return new LinearExpression(NO_VARIABLES, NO_COEFFICIENTS, 0, constant);
   }
 
   /** An independent copy: later in-place changes to either one do not affect the other. */
   LinearExpression copy() {
-    return new LinearExpression(new LinkedHashMap<>(terms), constant);
+    return new LinearExpression(
+        Arrays.copyOf(variables, size), Arrays.copyOf(coefficients, size), size, constant);
   }
 
   /** Adds {@code coefficient * variable} to this expression in place and returns it. */
   public LinearExpression addTerm(Variable variable, double coefficient) {
-    terms.merge(variable, coefficient, Double::sum);
+    append(variable, coefficient);
     return this;
   }
 
@@ -52,7 +71,7 @@ public final class LinearExpression {
       throw new IllegalArgumentException("variables and coefficients must have the same length");
     }
     for (int i = 0; i < variables.length; i++) {
-      terms.merge(variables[i], coefficients[i], Double::sum);
+      append(variables[i], coefficients[i]);
     }
     return this;
   }
@@ -63,22 +82,107 @@ public final class LinearExpression {
     return this;
   }
 
+  private void append(Variable variable, double coefficient) {
+    Objects.requireNonNull(variable, "variable");
+    int position = find(variable);
+    if (position >= 0) {
+      coefficients[position] += coefficient;
+      return;
+    }
+    if (size == variables.length) {
+      int capacity = Math.max(4, size + (size >> 1));
+      variables = Arrays.copyOf(variables, capacity);
+      coefficients = Arrays.copyOf(coefficients, capacity);
+    }
+    variables[size] = variable;
+    coefficients[size] = coefficient;
+    size++;
+    if (table != null) {
+      if (size * 2 > table.length) {
+        rebuildTable(size);
+      } else {
+        insert(size - 1);
+      }
+    } else if (size > SCAN_LIMIT) {
+      rebuildTable(size);
+    }
+  }
+
+  private int find(Variable variable) {
+    if (table == null) {
+      for (int i = 0; i < size; i++) {
+        if (variables[i] == variable) {
+          return i;
+        }
+      }
+      return -1;
+    }
+    int mask = table.length - 1;
+    int slot = hash(variable) & mask;
+    while (table[slot] != 0) {
+      int position = table[slot] - 1;
+      if (variables[position] == variable) {
+        return position;
+      }
+      slot = (slot + 1) & mask;
+    }
+    return -1;
+  }
+
+  private void insert(int position) {
+    int mask = table.length - 1;
+    int slot = hash(variables[position]) & mask;
+    while (table[slot] != 0) {
+      slot = (slot + 1) & mask;
+    }
+    table[slot] = position + 1;
+  }
+
+  private void rebuildTable(int terms) {
+    int length = 16;
+    while (length < terms * 4) {
+      length <<= 1;
+    }
+    table = new int[length];
+    for (int i = 0; i < size; i++) {
+      insert(i);
+    }
+  }
+
+  private static int hash(Variable variable) {
+    int h = variable.getIndex() * 0x9E3779B9;
+    return h ^ (h >>> 16);
+  }
+
+  int termCount() {
+    return size;
+  }
+
+  Variable variableAt(int position) {
+    return variables[position];
+  }
+
+  double coefficientAt(int position) {
+    return coefficients[position];
+  }
+
   public LinearExpression plus(Variable variable) {
     return plus(variable, 1.0);
   }
 
   public LinearExpression plus(Variable variable, double coefficient) {
-    LinkedHashMap<Variable, Double> copy = new LinkedHashMap<>(terms);
-    copy.merge(variable, coefficient, Double::sum);
-    return new LinearExpression(copy, constant);
+    LinearExpression result = copy();
+    result.append(variable, coefficient);
+    return result;
   }
 
   public LinearExpression plus(LinearExpression other) {
-    LinkedHashMap<Variable, Double> copy = new LinkedHashMap<>(terms);
-    for (Map.Entry<Variable, Double> entry : other.terms.entrySet()) {
-      copy.merge(entry.getKey(), entry.getValue(), Double::sum);
+    LinearExpression result = copy();
+    for (int i = 0; i < other.size; i++) {
+      result.append(other.variables[i], other.coefficients[i]);
     }
-    return new LinearExpression(copy, constant + other.constant);
+    result.constant = constant + other.constant;
+    return result;
   }
 
   public QuadraticExpression plus(QuadraticExpression other) {
@@ -86,7 +190,9 @@ public final class LinearExpression {
   }
 
   public LinearExpression constant(double additionalConstant) {
-    return new LinearExpression(new LinkedHashMap<>(terms), constant + additionalConstant);
+    LinearExpression result = copy();
+    result.constant = constant + additionalConstant;
+    return result;
   }
 
   public LinearExpression plus(double value) {
@@ -114,11 +220,11 @@ public final class LinearExpression {
   }
 
   public LinearExpression times(double scalar) {
-    LinkedHashMap<Variable, Double> copy = new LinkedHashMap<>();
-    for (Map.Entry<Variable, Double> entry : terms.entrySet()) {
-      copy.put(entry.getKey(), entry.getValue() * scalar);
+    double[] scaled = new double[size];
+    for (int i = 0; i < size; i++) {
+      scaled[i] = coefficients[i] * scalar;
     }
-    return new LinearExpression(copy, constant * scalar);
+    return new LinearExpression(Arrays.copyOf(variables, size), scaled, size, constant * scalar);
   }
 
   public LinearExpression dividedBy(double scalar) {
@@ -176,28 +282,41 @@ public final class LinearExpression {
     return minus(expression).eq(0.0);
   }
 
+  /** A snapshot of the terms in insertion order; later changes to this expression do not show. */
   public Map<Variable, Double> getTerms() {
-    return Collections.unmodifiableMap(terms);
+    LinkedHashMap<Variable, Double> snapshot = new LinkedHashMap<>(size * 2 + 2);
+    for (int i = 0; i < size; i++) {
+      snapshot.put(variables[i], coefficients[i]);
+    }
+    return Collections.unmodifiableMap(snapshot);
   }
 
   public List<Variable> getVariables() {
-    return List.copyOf(terms.keySet());
+    return Collections.unmodifiableList(Arrays.asList(Arrays.copyOf(variables, size)));
   }
 
   public Variable getVariable(int index) {
-    return new ArrayList<>(terms.keySet()).get(index);
+    return variables[Objects.checkIndex(index, size)];
   }
 
   public List<Double> getCoefficients() {
-    return List.copyOf(terms.values());
+    List<Double> result = new ArrayList<>(size);
+    for (int i = 0; i < size; i++) {
+      result.add(coefficients[i]);
+    }
+    return Collections.unmodifiableList(result);
   }
 
   public double getCoefficient(int index) {
-    return new ArrayList<>(terms.values()).get(index);
+    return coefficients[Objects.checkIndex(index, size)];
   }
 
   public double getCoefficient(Variable variable) {
-    return terms.getOrDefault(variable, 0.0);
+    if (variable == null) {
+      return 0.0;
+    }
+    int position = find(variable);
+    return position < 0 ? 0.0 : coefficients[position];
   }
 
   public double getConstant() {
@@ -206,8 +325,8 @@ public final class LinearExpression {
 
   public double getValue() {
     double value = constant;
-    for (Map.Entry<Variable, Double> entry : terms.entrySet()) {
-      value += entry.getValue() * entry.getKey().getValue();
+    for (int i = 0; i < size; i++) {
+      value += coefficients[i] * variables[i].getValue();
     }
     return value;
   }

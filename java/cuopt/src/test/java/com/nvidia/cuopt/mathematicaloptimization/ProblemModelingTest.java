@@ -410,4 +410,68 @@ final class ProblemModelingTest {
     assertTrue(Double.isNaN(carried.getSlack()));
     assertTrue(Double.isNaN(carried.getDualValue()));
   }
+
+  @Test
+  void aLargeExpressionKeepsOrderAndMergesRepeatedVariables() {
+    Problem problem = new Problem("large");
+    int n = 1000;
+    Variable[] v = problem.addVariables(n, null, null, null, null, null);
+    LinearExpression e = new LinearExpression();
+    for (int i = 0; i < n; i++) {
+      e.addTerm(v[i], i + 1.0);
+    }
+    // Repeats after the index has been built are merged into the original position.
+    e.addTerm(v[0], 10.0).addTerm(v[n - 1], -1.0).addTerm(v[500], 0.5);
+    assertEquals(n, e.getVariables().size());
+    assertEquals(11.0, e.getCoefficient(v[0]), 0.0);
+    assertEquals(n - 1.0, e.getCoefficient(v[n - 1]), 0.0);
+    assertEquals(501.5, e.getCoefficient(v[500]), 0.0);
+    assertEquals(0.0, e.getCoefficient(new Problem("other").addVariable(0, 1, 0, VariableType.CONTINUOUS, "z")), 0.0);
+    assertEquals(0.0, e.getCoefficient((Variable) null), 0.0);
+    for (int i = 0; i < n; i++) {
+      assertTrue(e.getVariable(i) == v[i]);
+    }
+    assertEquals(11.0, e.getCoefficient(0), 0.0);
+    assertThrows(IndexOutOfBoundsException.class, () -> e.getVariable(n));
+    assertThrows(IndexOutOfBoundsException.class, () -> e.getCoefficient(-1));
+  }
+
+  @Test
+  void expressionOperationsKeepTheirResultsAfterTheIndexIsBuilt() {
+    Problem problem = new Problem("ops");
+    Variable[] v = problem.addVariables(20, null, null, null, null, null);
+    LinearExpression a = new LinearExpression();
+    for (int i = 0; i < 20; i++) {
+      a.addTerm(v[i], 1.0);
+    }
+    LinearExpression doubled = a.times(2.0);
+    LinearExpression sum = a.plus(doubled).plus(v[3], 1.0).plus(5.0);
+    assertEquals(1.0, a.getCoefficient(v[3]), 0.0);
+    assertEquals(2.0, doubled.getCoefficient(v[3]), 0.0);
+    assertEquals(4.0, sum.getCoefficient(v[3]), 0.0);
+    assertEquals(3.0, sum.getCoefficient(v[7]), 0.0);
+    assertEquals(5.0, sum.getConstant(), 0.0);
+    // Edits to a copy do not reach the original, and the copy still merges correctly.
+    LinearExpression copy = a.copy();
+    copy.addTerm(v[0], 4.0);
+    assertEquals(5.0, copy.getCoefficient(v[0]), 0.0);
+    assertEquals(1.0, a.getCoefficient(v[0]), 0.0);
+    assertEquals(20, copy.getVariables().size());
+  }
+
+  @Test
+  void termsReadFromAnExpressionAreASnapshot() {
+    Problem problem = new Problem("snapshot");
+    Variable x = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "x");
+    Variable y = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "y");
+    LinearExpression e = new LinearExpression().addTerm(y, 2.0).addTerm(x, 3.0);
+    Map<Variable, Double> terms = e.getTerms();
+    e.addTerm(x, 1.0);
+    assertEquals(3.0, terms.get(x), 0.0);
+    assertEquals(4.0, e.getTerms().get(x), 0.0);
+    // Insertion order is kept.
+    assertTrue(e.getVariables().get(0) == y);
+    assertThrows(UnsupportedOperationException.class, () -> terms.put(x, 1.0));
+    assertThrows(UnsupportedOperationException.class, () -> e.getVariables().add(x));
+  }
 }
