@@ -320,6 +320,7 @@ option(LUSOL "Disable LUSOL" OFF)
 FetchContent_MakeAvailable(papilo)
 
 # PSLP - Lightweight C presolver for linear programs
+# Includes 64-bit sparse indexing needed for larger datasets.
 # https://github.com/dance858/PSLP
 FetchContent_Declare(
         pslp
