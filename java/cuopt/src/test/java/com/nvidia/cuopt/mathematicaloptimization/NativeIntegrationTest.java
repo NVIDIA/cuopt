@@ -410,6 +410,26 @@ final class NativeIntegrationTest {
   }
 
   @Test
+  void anUnnamedModelIsWrittenWithTheSolversDefaultNames() throws Exception {
+    NativeTestSupport.assumeNativeLibrary();
+    NativeTestSupport.assumeCudaDriverAvailable();
+    Problem problem = bulkLp();
+    Path file = Files.createTempFile("unnamed", ".mps");
+    try {
+      problem.write(file.toString());
+      String mps = Files.readString(file);
+      assertTrue(mps.contains(" L  R0"), mps);
+      assertTrue(mps.contains("C0 R0 1"), mps);
+      // Written names must read back as the same model.
+      Problem read = Problem.read(file.toString());
+      assertEquals(2, read.getVariables().size());
+      assertEquals(1, read.getConstraints().size());
+    } finally {
+      Files.deleteIfExists(file);
+    }
+  }
+
+  @Test
   void resultsCanBeReadForTheVariablesAndConstraintsGiven() {
     NativeTestSupport.assumeNativeLibrary();
     NativeTestSupport.assumeCudaDriverAvailable();

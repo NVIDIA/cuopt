@@ -318,15 +318,29 @@ public final class Problem implements AutoCloseable {
         nativeProblem.addQuadraticConstraint(constraint);
       }
     }
+    // Names are only passed on when at least one is set: handing over a million empty strings
+    // costs far more than the rest of the conversion and tells the solver nothing.
     String[] variableNames = new String[variables.size()];
+    boolean anyVariableName = false;
     for (Variable variable : variables) {
-      variableNames[variable.getIndex()] = variable.getVariableName();
+      String variableName = variable.getVariableName();
+      variableNames[variable.getIndex()] = variableName;
+      anyVariableName |= !variableName.isEmpty();
     }
     String[] rowNames = new String[matrixBuild.linearConstraints.size()];
-    for (int i = 0; i < matrixBuild.linearConstraints.size(); i++) {
-      rowNames[i] = matrixBuild.linearConstraints.get(i).getConstraintName();
+    boolean anyRowName = false;
+    for (int i = 0; i < rowNames.length; i++) {
+      String rowName = matrixBuild.linearConstraints.get(i).getConstraintName();
+      rowNames[i] = rowName;
+      anyRowName |= !rowName.isEmpty();
     }
-    nativeProblem.setVariableNames(variableNames).setRowNames(rowNames).setProblemName(name);
+    if (anyVariableName) {
+      nativeProblem.setVariableNames(variableNames);
+    }
+    if (anyRowName) {
+      nativeProblem.setRowNames(rowNames);
+    }
+    nativeProblem.setProblemName(name);
     return nativeProblem;
   }
 
