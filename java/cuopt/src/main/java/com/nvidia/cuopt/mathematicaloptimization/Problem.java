@@ -5,11 +5,11 @@
 package com.nvidia.cuopt.mathematicaloptimization;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 
 public final class Problem implements AutoCloseable {
@@ -21,6 +21,9 @@ public final class Problem implements AutoCloseable {
   private double objectiveConstant = 0.0;
   private QuadraticExpression quadraticObjective = null;
   private ObjectiveSense objectiveSense = ObjectiveSense.MINIMIZE;
+  // Kept as constraints are added so the matrix conversion needs no counting or filtering pass.
+  private int linearNonzeros = 0;
+  private int quadraticConstraintCount = 0;
   private TerminationStatus status = TerminationStatus.NO_TERMINATION;
   private double objectiveValue = Double.NaN;
   private double solveTime = Double.NaN;
@@ -160,6 +163,11 @@ public final class Problem implements AutoCloseable {
     constraint.resetSolvedValues();
     constraint.setIndex(constraints.size());
     constraints.add(constraint);
+    if (constraint.isQuadratic()) {
+      quadraticConstraintCount++;
+    } else {
+      linearNonzeros += constraint.linearExpressionView().termCount();
+    }
     resetSolvedValues();
     return constraint;
   }
@@ -170,6 +178,17 @@ public final class Problem implements AutoCloseable {
     this.quadraticObjective = null;
     this.objectiveSense = sense;
     syncVariableObjectiveCoefficients(expression);
+    resetSolvedValues();
+    return this;
+  }
+
+  /**
+   * Sets whether the objective is minimized or maximized, leaving its coefficients unchanged. Use
+   * this instead of {@link #setObjective(LinearExpression, ObjectiveSense)} when the objective was
+   * given as the variables were added.
+   */
+  public Problem setObjectiveSense(ObjectiveSense sense) {
+    this.objectiveSense = Objects.requireNonNull(sense, "sense");
     resetSolvedValues();
     return this;
   }
@@ -751,30 +770,30 @@ public final class Problem implements AutoCloseable {
   }
 
   private MatrixBuild buildLinearConstraintMatrix() {
-    List<Constraint> linearConstraints = new ArrayList<>();
-    for (Constraint constraint : constraints) {
-      if (!constraint.isQuadratic()) {
-        linearConstraints.add(constraint);
+    List<Constraint> linearConstraints = constraints;
+    if (quadraticConstraintCount > 0) {
+      linearConstraints = new ArrayList<>(constraints.size() - quadraticConstraintCount);
+      for (Constraint constraint : constraints) {
+        if (!constraint.isQuadratic()) {
+          linearConstraints.add(constraint);
+        }
       }
     }
 
-    int nnz = 0;
-    for (Constraint constraint : linearConstraints) {
-      nnz += constraint.linearExpressionView().termCount();
-    }
-
-    int[] rowOffsets = new int[linearConstraints.size() + 1];
-    int[] columnIndices = new int[nnz];
-    double[] values = new double[nnz];
-    byte[] senses = new byte[linearConstraints.size()];
-    double[] rhs = new double[linearConstraints.size()];
+    int rows = linearConstraints.size();
+    int[] rowOffsets = new int[rows + 1];
+    int[] columnIndices = new int[linearNonzeros];
+    double[] values = new double[linearNonzeros];
+    byte[] senses = new byte[rows];
+    double[] rhs = new double[rows];
 
     int position = 0;
-    for (int row = 0; row < linearConstraints.size(); row++) {
+    for (int row = 0; row < rows; row++) {
       Constraint constraint = linearConstraints.get(row);
       rowOffsets[row] = position;
       LinearExpression linear = constraint.linearExpressionView();
-      for (int i = 0; i < linear.termCount(); i++) {
+      int terms = linear.termCount();
+      for (int i = 0; i < terms; i++) {
         columnIndices[position] = linear.variableAt(i).getIndex();
         values[position] = linear.coefficientAt(i);
         position++;
@@ -782,9 +801,9 @@ public final class Problem implements AutoCloseable {
       senses[row] = constraint.getSense().nativeValue();
       rhs[row] = constraint.getRHS();
     }
-    rowOffsets[linearConstraints.size()] = position;
+    rowOffsets[rows] = position;
     return new MatrixBuild(
-        new CSRMatrix(values, columnIndices, rowOffsets), linearConstraints, senses, rhs);
+        CSRMatrix.adopt(values, columnIndices, rowOffsets), linearConstraints, senses, rhs);
   }
 
   private static final class MatrixBuild {
@@ -797,8 +816,8 @@ public final class Problem implements AutoCloseable {
         CSRMatrix matrix, List<Constraint> linearConstraints, byte[] constraintSense, double[] rhs) {
       this.matrix = matrix;
       this.linearConstraints = linearConstraints;
-      this.constraintSense = Arrays.copyOf(constraintSense, constraintSense.length);
-      this.rhs = Arrays.copyOf(rhs, rhs.length);
+      this.constraintSense = constraintSense;
+      this.rhs = rhs;
     }
   }
 }

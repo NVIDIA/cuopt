@@ -474,4 +474,32 @@ final class ProblemModelingTest {
     assertThrows(UnsupportedOperationException.class, () -> terms.put(x, 1.0));
     assertThrows(UnsupportedOperationException.class, () -> e.getVariables().add(x));
   }
+
+  @Test
+  void theConstraintMatrixSkipsQuadraticRowsAndCountsOnlyLinearTerms() {
+    Problem problem = new Problem("matrix");
+    Variable x = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "x");
+    Variable y = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "y");
+    problem.addConstraint(LinearExpression.of(x, 1.0).plus(y, 2.0).le(4.0));
+    problem.addConstraint(QuadraticExpression.of(x, y, 1.0).plus(x, 5.0).le(3.0));
+    problem.addConstraint(LinearExpression.of(y, 3.0).ge(1.0));
+    CSRMatrix matrix = problem.getConstraintMatrix();
+    assertArrayEquals(new int[] {0, 2, 3}, matrix.getRowOffsets());
+    assertArrayEquals(new int[] {0, 1, 1}, matrix.getColumnIndices());
+    assertArrayEquals(new double[] {1.0, 2.0, 3.0}, matrix.getValues(), 0.0);
+    // The matrix is independent of the problem: changing the returned copy changes nothing.
+    matrix.getValues()[0] = 99.0;
+    assertEquals(1.0, problem.getConstraintMatrix().getValues()[0], 0.0);
+  }
+
+  @Test
+  void theObjectiveSenseCanBeSetWithoutTouchingTheCoefficients() {
+    Problem problem = new Problem("sense");
+    Variable x = problem.addVariable(0, 1, 2.0, VariableType.CONTINUOUS, "x");
+    assertEquals(ObjectiveSense.MINIMIZE, problem.getObjectiveSense());
+    problem.setObjectiveSense(ObjectiveSense.MAXIMIZE);
+    assertEquals(ObjectiveSense.MAXIMIZE, problem.getObjectiveSense());
+    assertEquals(2.0, x.getObjectiveCoefficient(), 0.0);
+    assertThrows(NullPointerException.class, () -> problem.setObjectiveSense(null));
+  }
 }

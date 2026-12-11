@@ -32,6 +32,9 @@ High-Level Problem
      - Set a linear objective.
    * - ``setObjective(QuadraticExpression, ObjectiveSense)``
      - Set a quadratic objective with optional linear and constant terms.
+   * - ``setObjectiveSense(ObjectiveSense)``
+     - Set minimize or maximize without changing the coefficients, for example when the
+       objective was given as the variables were added.
    * - ``solve()`` / ``solve(SolverSettings)``
      - Solve the problem and return a ``Solution``.
    * - ``getConstraintMatrix()`` / ``getQuadraticObjectiveMatrix()``

@@ -7,7 +7,7 @@ package com.nvidia.cuopt.mathematicaloptimization;
 
 public final class Constraint {
   private int index = -1;
-  private LinearExpression linearExpression;
+  private final LinearExpression linearExpression;
   private final QuadraticExpression quadraticExpression;
   private final ConstraintSense sense;
   private double rhs;
@@ -52,11 +52,6 @@ public final class Constraint {
 
   public double getRHS() {
     return rhs;
-  }
-
-  Constraint updateLinearExpression(LinearExpression expression) {
-    this.linearExpression = expression;
-    return this;
   }
 
   Constraint updateRHS(double rhs) {
