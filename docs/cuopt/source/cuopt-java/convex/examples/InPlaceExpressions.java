@@ -30,8 +30,8 @@ public class InPlaceExpressions {
       problem.addConstraint(budget.le(1.0), "budget");
       problem.setObjective(expectedReturn, ObjectiveSense.MAXIMIZE);
 
-      // The problem keeps its own copy, so editing an expression afterwards does not change it.
-      budget.addTerm(weight[0], 1000.0);
+      // The objective is copied onto the variables, so editing it afterwards changes nothing.
+      // A constraint's expression must not be edited once the constraint is created.
       expectedReturn.addConstant(1000.0);
 
       double buildMillis = (System.nanoTime() - start) / 1e6;

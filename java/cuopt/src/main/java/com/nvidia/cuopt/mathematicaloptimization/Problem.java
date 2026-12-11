@@ -102,8 +102,9 @@ public final class Problem implements AutoCloseable {
   /**
    * Adds one linear constraint per expression and returns them in the same order. Constraint
    * {@code i} is {@code expressions[i] senses[i] rhs[i]}, and a constant in the expression moves
-   * to the right-hand side, as for {@link #addConstraint(Constraint)}. Each constraint keeps its
-   * own copy of its expression.
+   * to the right-hand side, as for {@link #addConstraint(Constraint)}. The constraints refer to
+   * the expressions without copying them: changing an expression afterwards makes the next solve
+   * throw {@link IllegalStateException}.
    *
    * <p>The call is all or nothing: if any array length is wrong, an expression is {@code null}, or
    * an expression uses a variable that does not belong to this problem, nothing is added.
@@ -547,6 +548,7 @@ public final class Problem implements AutoCloseable {
   }
 
   public int getNumNonZeros() {
+    constraints.forEach(Constraint::requireExpressionUnchanged);
     return linearNonzeros;
   }
 
@@ -776,6 +778,8 @@ public final class Problem implements AutoCloseable {
       for (Constraint constraint : constraints) {
         if (!constraint.isQuadratic()) {
           linearConstraints.add(constraint);
+        } else {
+          constraint.requireExpressionUnchanged();
         }
       }
     }
@@ -790,6 +794,7 @@ public final class Problem implements AutoCloseable {
     int position = 0;
     for (int row = 0; row < rows; row++) {
       Constraint constraint = linearConstraints.get(row);
+      constraint.requireExpressionUnchanged();
       rowOffsets[row] = position;
       LinearExpression linear = constraint.linearExpressionView();
       int terms = linear.termCount();

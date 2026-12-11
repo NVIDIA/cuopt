@@ -107,8 +107,13 @@ Example Response (build time varies by machine):
    Expected return = 0.058749
    Constant in objective = 0.0
 
-A constraint or objective stores its own copy of the expression when it is
-added, so changing the expression afterwards does not change the problem.
+An objective is copied onto the variables when it is set, so changing the
+expression afterwards does not change the problem. A constraint refers to the
+expression it was created from instead of copying it, so changing that
+expression after creating the constraint is an error: the next solve (or
+``getConstraintMatrix``) throws ``IllegalStateException`` naming the constraint.
+Finish an expression before calling ``le``, ``ge`` or ``eq``, and build a new
+expression for each constraint.
 
 Re-solving After Changing the Objective
 ---------------------------------------
