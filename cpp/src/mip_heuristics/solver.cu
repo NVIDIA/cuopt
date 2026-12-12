@@ -29,6 +29,7 @@
 #include <presolve/conflict_graph/clique_table.cuh>
 #include <presolve/probing_implied_bound.hpp>
 #include <raft/core/cusparse_macros.hpp>
+#include <utilities/device_scalar_init.hpp>
 
 #include <cmath>
 #include <future>
@@ -465,7 +466,7 @@ solution_t<i_t, f_t> mip_solver_t<i_t, f_t>::run_solver()
   context.stats.num_simplex_iterations = branch_and_bound_solution.simplex_iterations;
   sol.compute_feasibility();
 
-  rmm::device_scalar<i_t> is_feasible(sol.handle_ptr->get_stream());
+  rmm::device_scalar<i_t> is_feasible(one_v<i_t>, sol.handle_ptr->get_stream());
   sol.test_variable_bounds(true, is_feasible.data());
   // test_variable_bounds clears is_feasible if the test is failed
   if (!is_feasible.value(sol.handle_ptr->get_stream())) {
