@@ -36,7 +36,6 @@ target_include_directories(MPS_FAST_PARSER_TEST
     PRIVATE
     "${CUOPT_TEST_DIR}/../src/io/parallel_parser"
 )
-target_link_libraries(MPS_FAST_PARSER_TEST PRIVATE simde::simde)
 
 
 # ##################################################################################################

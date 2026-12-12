@@ -3,14 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#pragma once
-
 #include "mmap_region.hpp"
 #include "parser_parameters.hpp"
 
 #include <bit>
 
-#include <simde/x86/avx2.h>
+#include <hwy/highway.h>
 
 #include <sys/mman.h>
 
@@ -26,7 +24,17 @@
 #include <string_view>
 #include <unordered_map>
 
+#if defined(CUOPT_HASH_TABLE_SMALLSTR_TOGGLE) == defined(HWY_TARGET_TOGGLE)
+#ifdef CUOPT_HASH_TABLE_SMALLSTR_TOGGLE
+#undef CUOPT_HASH_TABLE_SMALLSTR_TOGGLE
+#else
+#define CUOPT_HASH_TABLE_SMALLSTR_TOGGLE
+#endif
+
+HWY_BEFORE_NAMESPACE();
 namespace cuopt::mathematical_optimization::io::detail {
+namespace HWY_NAMESPACE {
+namespace hn = hwy::HWY_NAMESPACE;
 
 // below this threshold, the serial row-hash build is usually cheaper than partition setup
 #define MPS_ROW_HASH_PARTITIONED_MIN_ROWS (g_parser_parameters.row_hash_partitioned_min_rows)
@@ -56,31 +64,64 @@ struct alignas(32) hash_slot_28_t {
   uint32_t count;
 };
 
-using hash_key_t                     = simde__m256i;
+struct alignas(32) hash_key_t {
+  uint8_t bytes[32];
+};
+
 using hash_slot_var_t                = hash_slot_28_t;
 constexpr std::size_t HASH_KEY_BYTES = 28;
 
 static_assert(sizeof(hash_slot_28_t) == 32);
 static_assert(alignof(hash_slot_28_t) == 32);
 static_assert(offsetof(hash_slot_28_t, count) == HASH_KEY_BYTES);
+static_assert(sizeof(hash_key_t) == sizeof(hash_slot_28_t));
 
 static inline hash_key_t make_key(const char* ptr, std::size_t len)
 {
-  alignas(32) char buf[32] = {};
-  std::memcpy(buf, ptr, len < HASH_KEY_BYTES ? len : HASH_KEY_BYTES);
-  return simde_mm256_load_si256(reinterpret_cast<const simde__m256i*>(buf));
+  hash_key_t key = {};
+  std::memcpy(key.bytes, ptr, len < HASH_KEY_BYTES ? len : HASH_KEY_BYTES);
+  return key;
 }
 
-static inline bool key_cmpeq(const char* slot_key, hash_key_t key)
+// Splitting the hash table key into two halves is done because it leads to better codegen on ARM
+// on AVX2 this is harmless and elided by the compiler
+using key_tag_t              = hn::CappedTag<uint8_t, HWY_HAVE_SCALABLE ? 16 : 32>;
+using key_vec_t              = hn::Vec<key_tag_t>;
+constexpr size_t k_key_lanes = hn::MaxLanes(key_tag_t());
+// 0 when one vector spans the key: both halves then load and compare the same bytes.
+constexpr size_t k_key_hi = sizeof(hash_key_t) - k_key_lanes;
+static_assert(2 * k_key_lanes >= sizeof(hash_key_t));
+static_assert(k_key_hi < HASH_KEY_BYTES);
+
+// Lanes at or past HASH_KEY_BYTES load as zero, keeping the slot count out of the compare.
+static HWY_INLINE key_vec_t load_key_lo(const void* p)
 {
-  simde__m256i slot_vec = simde_mm256_loadu_si256(reinterpret_cast<const simde__m256i*>(slot_key));
-  int mask              = simde_mm256_movemask_epi8(simde_mm256_cmpeq_epi8(slot_vec, key));
-  return (mask & 0x0fffffff) == 0x0fffffff;
+  const key_tag_t d;
+  return hn::MaskedLoad(hn::FirstN(d, std::min(k_key_lanes, HASH_KEY_BYTES)), d, (const uint8_t*)p);
 }
 
-static inline void key_store(char* slot_key, hash_key_t key)
+static HWY_INLINE key_vec_t load_key_hi(const void* p)
 {
-  simde_mm256_store_si256(reinterpret_cast<simde__m256i*>(slot_key), key);
+  const key_tag_t d;
+  return hn::MaskedLoad(hn::FirstN(d, HASH_KEY_BYTES - k_key_hi), d, (const uint8_t*)p + k_key_hi);
+}
+
+static HWY_INLINE bool key_cmpeq(const char* slot_key, key_vec_t key_lo, key_vec_t key_hi)
+{
+  const key_tag_t d;
+  // GCC does not merge the aliased halves' mask ops on AVX3
+  if constexpr (k_key_hi == 0) {
+    return hn::AllFalse(d, hn::Ne(load_key_lo(slot_key), key_lo));
+  } else {
+    return hn::AllFalse(
+      d, hn::Or(hn::Ne(load_key_lo(slot_key), key_lo), hn::Ne(load_key_hi(slot_key), key_hi)));
+  }
+}
+
+// Overwrites the whole slot; the caller assigns count afterwards.
+static inline void key_store(hash_slot_var_t* slot, hash_key_t key)
+{
+  std::memcpy(slot, key.bytes, sizeof(*slot));
 }
 
 struct hash_partition_t {
@@ -103,11 +144,13 @@ static inline size_t hash_bucket_count_for(size_t n_rows, bool compact)
 static inline size_t hash_lookup_in(
   const hash_slot_var_t* slots, size_t buckets, size_t mask, hash_key_t key, uint32_t hash)
 {
+  const key_vec_t key_lo      = load_key_lo(key.bytes);
+  const key_vec_t key_hi      = load_key_hi(key.bytes);
   const hash_slot_var_t* slot = &slots[hash & (uint32_t)mask];
   for (size_t i = 0; i < buckets; ++i, ++slot) {
     if (slot >= &slots[buckets]) { slot = &slots[0]; }
     if (slot->count == 0) { return std::numeric_limits<size_t>::max(); }
-    if (key_cmpeq(slot->key, key)) { return slot->count - 1; }
+    if (key_cmpeq(slot->key, key_lo, key_hi)) { return slot->count - 1; }
   }
   return std::numeric_limits<size_t>::max();
 }
@@ -120,16 +163,18 @@ static inline size_t hash_insert_into(hash_slot_var_t* slots,
                                       uint32_t hash,
                                       size_t index)
 {
-  hash_key_t key        = make_key(name.data(), name.size());
-  hash_slot_var_t* slot = &slots[hash & (uint32_t)mask];
+  hash_key_t key         = make_key(name.data(), name.size());
+  const key_vec_t key_lo = load_key_lo(key.bytes);
+  const key_vec_t key_hi = load_key_hi(key.bytes);
+  hash_slot_var_t* slot  = &slots[hash & (uint32_t)mask];
   for (size_t i = 0; i < buckets; ++i, ++slot) {
     if (slot >= &slots[buckets]) { slot = &slots[0]; }
     if (slot->count == 0) {
-      key_store(slot->key, key);
+      key_store(slot, key);
       slot->count = (uint32_t)(index + 1);
       return i + 1;
     }
-    if (key_cmpeq(slot->key, key)) { return MPS_HASH_INSERT_DUPLICATE; }
+    if (key_cmpeq(slot->key, key_lo, key_hi)) { return MPS_HASH_INSERT_DUPLICATE; }
   }
   __builtin_unreachable();
 }
@@ -309,4 +354,8 @@ class smallstr_hash_table_t {
 #endif
 };
 
+}  // namespace HWY_NAMESPACE
 }  // namespace cuopt::mathematical_optimization::io::detail
+HWY_AFTER_NAMESPACE();
+
+#endif

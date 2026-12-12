@@ -314,6 +314,8 @@ std::string_view trim(std::string_view str)
   return str.substr(start, end - start + 1);
 }
 
+static bool is_field_byte(unsigned char c) { return c > ' '; }
+
 constexpr size_t max_numeric_token_length = 63;
 
 template <typename f_t>
@@ -886,7 +888,7 @@ void mps_parser_t<i_t, f_t>::parse_string(char* buf)
                        "Data found after ENDATA! Line=%s",
                        std::string(line).c_str());
     // these lines mark the start of a particular "section"
-    if (!isspace(line[0])) {
+    if (is_field_byte(line[0])) {
       skip_line                      = false;
       const size_t keyword_end       = line.find_first_of(" \t\r");
       const std::string_view keyword = line.substr(0, keyword_end);
@@ -1011,7 +1013,7 @@ void mps_parser_t<i_t, f_t>::parse_string(char* buf)
                            error_type_t::ValidationError,
                            "Duplicate OBJSENSE section");
         // Optimization direction is on same line
-        if (std::any_of(line.begin() + 8, line.end(), ::isgraph)) {
+        if (std::any_of(line.begin() + 8, line.end(), is_field_byte)) {
           parse_objsense(line);
           continue;
         }
@@ -1027,7 +1029,7 @@ void mps_parser_t<i_t, f_t>::parse_string(char* buf)
                            error_type_t::ValidationError,
                            "Duplicate OBJNAME section");
         // Objective name is on same line
-        if (std::any_of(line.begin() + 7, line.end(), ::isgraph)) {
+        if (std::any_of(line.begin() + 7, line.end(), is_field_byte)) {
           parse_objname(line);
           continue;
         }
