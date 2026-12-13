@@ -50,6 +50,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
 #include <sstream>
 #include <thread>
@@ -5164,6 +5165,55 @@ TEST(pdlp_class, batch_with_optimal_size_query)
     test_constraint_sanity(
       ref_problems[v], batch_sol.get_additional_termination_information(c), primal, 1e-4, false);
   }
+}
+
+// solve_lp returns early for each of these problems. The user problem must be written anyway.
+static void expect_user_problem_written(const io::mps_data_model_t<int, double>& problem,
+                                        pdlp_termination_status_t expected_status)
+{
+  const raft::handle_t handle_{};
+  const auto* test_name = ::testing::UnitTest::GetInstance()->current_test_info()->name();
+  const auto path =
+    std::filesystem::temp_directory_path() / (std::string{test_name} + "_user_problem.mps");
+  std::filesystem::remove(path);
+  const cuopt::scope_guard remove_file([&] { std::filesystem::remove(path); });
+
+  auto settings              = pdlp_solver_settings_t<int, double>{};
+  settings.presolver         = presolver_t::PSLP;
+  settings.user_problem_file = path.string();
+
+  auto solution = solve_lp(&handle_, problem, settings);
+  EXPECT_EQ(solution.get_termination_status(), expected_status);
+
+  ASSERT_TRUE(std::filesystem::exists(path));
+  const auto written = io::read_mps<int, double>(path.string());
+  EXPECT_EQ(written.get_constraint_matrix_values(), problem.get_constraint_matrix_values());
+  EXPECT_EQ(written.get_constraint_upper_bounds(), problem.get_constraint_upper_bounds());
+  EXPECT_EQ(written.get_variable_lower_bounds(), problem.get_variable_lower_bounds());
+  EXPECT_EQ(written.get_variable_upper_bounds(), problem.get_variable_upper_bounds());
+}
+
+static io::mps_data_model_t<int, double> single_row_lp(const std::string& rhs)
+{
+  return cuopt::test::parse_inline_lp("Minimize\n obj: x\nSubject To\n c1: x <= " + rhs +
+                                      "\nBounds\n x <= 4\nEnd\n");
+}
+
+TEST(pdlp_class, user_problem_file_written_when_presolve_solves)
+{
+  expect_user_problem_written(single_row_lp("4"), pdlp_termination_status_t::Optimal);
+}
+
+TEST(pdlp_class, user_problem_file_written_when_presolve_finds_infeasible)
+{
+  expect_user_problem_written(single_row_lp("-1"), pdlp_termination_status_t::PrimalInfeasible);
+}
+
+TEST(pdlp_class, user_problem_file_written_when_bounds_cross)
+{
+  auto problem                           = single_row_lp("4");
+  problem.get_variable_lower_bounds()[0] = 5.0;
+  expect_user_problem_written(problem, pdlp_termination_status_t::PrimalInfeasible);
 }
 
 }  // namespace cuopt::mathematical_optimization::test

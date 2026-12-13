@@ -2310,6 +2310,13 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
       op_problem.print_scaling_information();
     }
 
+    // Write before any early return, so the file exists whatever the outcome of the solve.
+    if (settings.user_problem_file != "") {
+      CUOPT_LOG_INFO("Writing user problem to file: %s", settings.user_problem_file.c_str());
+      op_problem.write_to_file(settings.user_problem_file,
+                               dump_file_format_from_path(settings.user_problem_file));
+    }
+
     // Check for crossing bounds. Return infeasible if there are any
     if (problem_checking_t<i_t, f_t>::has_crossing_bounds(op_problem)) {
       return optimization_problem_solution_t<i_t, f_t>(pdlp_termination_status_t::PrimalInfeasible,
@@ -2469,11 +2476,6 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
                      problem->presolve_data.objective_scaling_factor);
     }
 
-    if (settings.user_problem_file != "") {
-      CUOPT_LOG_INFO("Writing user problem to file: %s", settings.user_problem_file.c_str());
-      op_problem.write_to_file(settings.user_problem_file,
-                               dump_file_format_from_path(settings.user_problem_file));
-    }
     if (run_presolve && settings.presolve_file != "") {
       CUOPT_LOG_INFO("Writing presolved problem to file: %s", settings.presolve_file.c_str());
       result->reduced_problem.write_to_file(settings.presolve_file,
