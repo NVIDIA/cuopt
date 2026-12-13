@@ -4445,7 +4445,8 @@ TEST(pdlp_class, precision_single)
 }
 
 // Crossover solves the problem with one slack column per row added. The solution returned to the
-// user must still have one entry per model variable, with or without presolve (issue #2430).
+// user must still have one entry per model variable, with or without presolve (issue #2430), and
+// those entries must be the model's own: x feasible, objective c'x, and (presolve off) z = c - A'y.
 TEST(pdlp_class, crossover_solution_sizes)
 {
   const raft::handle_t handle_{};
@@ -4468,9 +4469,37 @@ TEST(pdlp_class, crossover_solution_sizes)
       afiro_primal_objective, solution.get_additional_termination_information().primal_objective));
     const auto n = static_cast<size_t>(op_problem.get_n_variables());
     const auto m = static_cast<size_t>(op_problem.get_n_constraints());
-    EXPECT_EQ(solution.get_primal_solution().size(), n);
-    EXPECT_EQ(solution.get_reduced_cost().size(), n);
-    EXPECT_EQ(solution.get_dual_solution().size(), m);
+    ASSERT_EQ(solution.get_primal_solution().size(), n);
+    ASSERT_EQ(solution.get_reduced_cost().size(), n);
+    ASSERT_EQ(solution.get_dual_solution().size(), m);
+
+    const auto x       = host_copy(solution.get_primal_solution(), handle_.get_stream());
+    const auto y       = host_copy(solution.get_dual_solution(), handle_.get_stream());
+    const auto z       = host_copy(solution.get_reduced_cost(), handle_.get_stream());
+    const auto& values = op_problem.get_constraint_matrix_values();
+    const auto& cols   = op_problem.get_constraint_matrix_indices();
+    const auto& rows   = op_problem.get_constraint_matrix_offsets();
+    const auto& c      = op_problem.get_objective_coefficients();
+    std::vector<double> aty(n, 0.0);
+    for (size_t i = 0; i < m; ++i) {
+      double ax = 0.0;
+      for (int k = rows[i]; k < rows[i + 1]; ++k) {
+        ax += values[k] * x[cols[k]];
+        aty[cols[k]] += values[k] * y[i];
+      }
+      EXPECT_GE(ax, op_problem.get_constraint_lower_bounds()[i] - tolerance) << "row " << i;
+      EXPECT_LE(ax, op_problem.get_constraint_upper_bounds()[i] + tolerance) << "row " << i;
+    }
+    for (size_t j = 0; j < n; ++j) {
+      EXPECT_GE(x[j], op_problem.get_variable_lower_bounds()[j] - tolerance) << "column " << j;
+      EXPECT_LE(x[j], op_problem.get_variable_upper_bounds()[j] + tolerance) << "column " << j;
+      if (presolver == cuopt::mathematical_optimization::presolver_t::None) {
+        EXPECT_NEAR(z[j], c[j] - aty[j], tolerance) << "column " << j;
+      }
+    }
+    test_objective_sanity(op_problem,
+                          solution.get_primal_solution(),
+                          solution.get_additional_termination_information().primal_objective);
   }
 }
 
