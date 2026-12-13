@@ -561,6 +561,10 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
 
   mps_file << "ENDATA\n";
   mps_file.close();
+  mps_parser_expects(!mps_file.fail(),
+                     error_type_t::ValidationError,
+                     "Error writing output MPS file! Given path: %s",
+                     mps_file_path.c_str());
 }
 
 template class CUOPT_EXPORT mps_writer_t<int, float>;

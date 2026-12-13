@@ -1399,6 +1399,14 @@ TEST(mps_writer_op, rejects_missing_constraint_offsets)
   EXPECT_ANY_THROW(writer.write(temp_file.string()));
 }
 
+// /dev/full opens for writing and then fails every flush, like a full disk.
+TEST(mps_writer_op, reports_failed_write)
+{
+  const auto model = read_lp_string("Minimize\n x\nSubject To\n c1: x >= 1\nEnd\n");
+  mps_writer_t<int, double> writer(model);
+  EXPECT_THROW(writer.write("/dev/full"), std::logic_error);
+}
+
 TEST_P(mps_roundtrip, linear_programming_basic)
 {
   std::string input_file =
