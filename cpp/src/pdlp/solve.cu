@@ -1039,6 +1039,9 @@ optimization_problem_solution_t<i_t, f_t> run_pdlp(mip::problem_t<i_t, f_t>& pro
       };
       termination_status = to_termination_status(crossover_status);
       if (crossover_status == simplex::crossover_status_t::OPTIMAL) { crossover_info = 0; }
+      // translate_to_crossover_problem appends one slack column per row after the model's
+      // columns. Keep only the model's columns, so x and z have the problem's size.
+      vertex_solution.resize(lp.num_rows, problem.n_variables);
       rmm::device_uvector<f_t> final_primal_solution =
         cuopt::device_copy(vertex_solution.x, problem.handle_ptr->get_stream());
       rmm::device_uvector<f_t> final_dual_solution =

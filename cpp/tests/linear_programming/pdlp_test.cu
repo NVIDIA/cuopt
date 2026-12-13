@@ -4444,6 +4444,36 @@ TEST(pdlp_class, precision_single)
     afiro_primal_objective, solution.get_additional_termination_information().primal_objective));
 }
 
+// Crossover solves the problem with one slack column per row added. The solution returned to the
+// user must still have one entry per model variable, with or without presolve (issue #2430).
+TEST(pdlp_class, crossover_solution_sizes)
+{
+  const raft::handle_t handle_{};
+
+  auto path = make_path_absolute("linear_programming/afiro_original.mps");
+  cuopt::mathematical_optimization::io::mps_data_model_t<int, double> op_problem =
+    cuopt::mathematical_optimization::io::read_mps<int, double>(path, true);
+
+  for (auto presolver : {cuopt::mathematical_optimization::presolver_t::None,
+                         cuopt::mathematical_optimization::presolver_t::Default}) {
+    auto solver_settings      = pdlp_solver_settings_t<int, double>{};
+    solver_settings.method    = cuopt::mathematical_optimization::method_t::PDLP;
+    solver_settings.crossover = true;
+    solver_settings.presolver = presolver;
+
+    optimization_problem_solution_t<int, double> solution =
+      solve_lp(&handle_, op_problem, solver_settings);
+    EXPECT_EQ((int)solution.get_termination_status(), CUOPT_TERMINATION_STATUS_OPTIMAL);
+    EXPECT_FALSE(is_incorrect_objective(
+      afiro_primal_objective, solution.get_additional_termination_information().primal_objective));
+    const auto n = static_cast<size_t>(op_problem.get_n_variables());
+    const auto m = static_cast<size_t>(op_problem.get_n_constraints());
+    EXPECT_EQ(solution.get_primal_solution().size(), n);
+    EXPECT_EQ(solution.get_reduced_cost().size(), n);
+    EXPECT_EQ(solution.get_dual_solution().size(), m);
+  }
+}
+
 TEST(pdlp_class, precision_single_crossover)
 {
   const raft::handle_t handle_{};
