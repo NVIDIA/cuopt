@@ -339,6 +339,44 @@ TEST(mps_writer, rejects_quadratic_indices_without_a_matching_variable)
   }
 }
 
+TEST(mps_writer, rejected_model_leaves_the_target_file_untouched)
+{
+  std::vector<double> const c{0.0, 0.0}, lb{0.0, 0.0}, ub{10.0, 10.0}, values{2.0, 3.0};
+  std::vector<int> const good{0, 1}, too_large{0, 7}, negative{-1, 1}, offsets{0, 2};
+  std::string const path = std::string(::testing::TempDir()) + "rejected_model.mps";
+  temp_mps_file_guard_t guard(path);
+  auto expect_untouched = [&](auto&& add_terms) {
+    {
+      std::ofstream(path) << "previous content";
+    }
+    io::mps_data_model_t<int, double> model;
+    model.set_objective_coefficients(c);
+    model.set_variable_lower_bounds(lb);
+    model.set_variable_upper_bounds(ub);
+    add_terms(model);
+    EXPECT_THROW((io::mps_writer_t<int, double>(model).write(path)), std::logic_error);
+    std::ifstream file(path);
+    std::string const content{std::istreambuf_iterator<char>(file), {}};
+    EXPECT_EQ(content, "previous content");
+  };
+  for (auto const& indices : {too_large, negative}) {
+    // Linear constraint matrix
+    expect_untouched([&](auto& model) {
+      model.set_csr_constraint_matrix(values, indices, offsets);
+      model.set_constraint_lower_bounds(std::vector<double>{0.0});
+      model.set_constraint_upper_bounds(std::vector<double>{1.0});
+    });
+    // Linear part of a quadratic constraint
+    expect_untouched([&](auto& model) {
+      model.append_quadratic_constraint(0, "", 'L', values, indices, 5.0, values, good, good);
+    });
+    // Quadratic part of a quadratic constraint
+    expect_untouched([&](auto& model) {
+      model.append_quadratic_constraint(0, "", 'L', {}, {}, 5.0, values, indices, good);
+    });
+  }
+}
+
 class MpsWriterBoundsTest : public ::testing::TestWithParam<std::tuple<bool, bool>> {};
 
 TEST_P(MpsWriterBoundsTest, constraint_bounds_round_trip)

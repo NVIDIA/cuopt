@@ -138,13 +138,6 @@ mps_writer_t<i_t, f_t>::mps_writer_t(const mps_data_model_t<i_t, f_t>& problem)
 template <typename i_t, typename f_t>
 void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
 {
-  std::ofstream mps_file(mps_file_path);
-
-  mps_parser_expects(mps_file.is_open(),
-                     error_type_t::ValidationError,
-                     "Error creating output MPS file! Given path: %s",
-                     mps_file_path.c_str());
-
   i_t n_variables = problem_.get_variable_lower_bounds().size();
   i_t n_constraints;
   if (problem_.get_constraint_bounds().size() > 0)
@@ -158,6 +151,45 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
                      "Constraint matrix offsets must have one entry per row plus one");
   const auto& quadratic_constraints = problem_.get_quadratic_constraints();
   const i_t n_quadratic_constraints = static_cast<i_t>(quadratic_constraints.size());
+
+  // Validate every variable index before opening the file, so that a rejected model never truncates
+  // or partially overwrites an existing file.
+  const auto is_variable = [n_variables](i_t j) { return j >= 0 && j < n_variables; };
+  const auto A_indices   = problem_.get_constraint_matrix_indices();
+  mps_parser_expects(
+    std::all_of(A_indices.data(), A_indices.data() + A_indices.size(), is_variable),
+    error_type_t::ValidationError,
+    "Constraint matrix has a column index out of range");
+  if (problem_.has_quadratic_objective() && problem_.get_quadratic_objective_values().size() > 0) {
+    const auto Q_indices = problem_.get_quadratic_objective_indices();
+    const auto Q_offsets = problem_.get_quadratic_objective_offsets();
+    const size_t q_rows  = Q_offsets.size() == 0 ? 0 : Q_offsets.size() - 1;
+    mps_parser_expects(q_rows <= static_cast<size_t>(n_variables),
+                       error_type_t::ValidationError,
+                       "Quadratic objective matrix has more rows than there are variables");
+    const i_t n_cols = problem_.is_Q_symmetrized() ? n_variables : static_cast<i_t>(q_rows);
+    mps_parser_expects(std::all_of(Q_indices.data(),
+                                   Q_indices.data() + Q_indices.size(),
+                                   [n_cols](i_t j) { return j >= 0 && j < n_cols; }),
+                       error_type_t::ValidationError,
+                       "Quadratic objective matrix has a column index out of range");
+  }
+  for (const auto& qc : quadratic_constraints) {
+    mps_parser_expects(std::all_of(qc.linear_indices.begin(), qc.linear_indices.end(), is_variable),
+                       error_type_t::ValidationError,
+                       "Quadratic constraint has a linear variable index out of range");
+    mps_parser_expects(std::all_of(qc.rows.begin(), qc.rows.end(), is_variable) &&
+                         std::all_of(qc.cols.begin(), qc.cols.end(), is_variable),
+                       error_type_t::ValidationError,
+                       "Quadratic constraint matrix has a variable index out of range");
+  }
+
+  std::ofstream mps_file(mps_file_path);
+
+  mps_parser_expects(mps_file.is_open(),
+                     error_type_t::ValidationError,
+                     "Error creating output MPS file! Given path: %s",
+                     mps_file_path.c_str());
 
   std::vector<f_t> objective_coefficients(problem_.get_objective_coefficients().size());
   std::vector<f_t> constraint_lower_bounds(n_constraints);
@@ -501,18 +533,6 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
                                Q_offsets_span.data() + Q_offsets_span.size());
 
     if (Q_values.size() > 0) {
-      // Every row and column of Q must refer to an existing variable
-      const size_t q_rows = Q_offsets.empty() ? 0 : Q_offsets.size() - 1;
-      mps_parser_expects(q_rows <= column_names.size(),
-                         error_type_t::ValidationError,
-                         "Quadratic objective matrix has more rows than there are variables");
-      const i_t n_cols = problem_.is_Q_symmetrized() ? n_variables : static_cast<i_t>(q_rows);
-      mps_parser_expects(
-        std::all_of(
-          Q_indices.begin(), Q_indices.end(), [n_cols](i_t j) { return j >= 0 && j < n_cols; }),
-        error_type_t::ValidationError,
-        "Quadratic objective matrix has a column index out of range");
-
       // Symmetrize Q: compute H = Q + Q^T
       std::vector<f_t> H_values;
       std::vector<i_t> H_indices;
@@ -559,12 +579,9 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
       canonicalize_coo_matrix(qc_canon.rows, qc_canon.cols, qc_canon.vals, qc_scratch);
       const i_t nnz = static_cast<i_t>(qc_canon.vals.size());
       for (i_t p = 0; p < nnz; ++p) {
-        const i_t i = qc_canon.rows[p];
-        const i_t j = qc_canon.cols[p];
-        f_t v       = qc_canon.vals[p];
-        mps_parser_expects(i >= 0 && i < n_variables && j >= 0 && j < n_variables,
-                           error_type_t::ValidationError,
-                           "Quadratic constraint matrix has a variable index out of range");
+        const i_t i              = qc_canon.rows[p];
+        const i_t j              = qc_canon.cols[p];
+        f_t v                    = qc_canon.vals[p];
         std::string row_var_name = column_names[i];
         std::string col_var_name = column_names[j];
         if (v != 0) {
