@@ -50,6 +50,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <sstream>
@@ -5172,11 +5173,10 @@ static void expect_user_problem_written(const io::mps_data_model_t<int, double>&
                                         pdlp_termination_status_t expected_status)
 {
   const raft::handle_t handle_{};
-  const auto* test_name = ::testing::UnitTest::GetInstance()->current_test_info()->name();
-  const auto path =
-    std::filesystem::temp_directory_path() / (std::string{test_name} + "_user_problem.mps");
-  std::filesystem::remove(path);
-  const cuopt::scope_guard remove_file([&] { std::filesystem::remove(path); });
+  auto dir = (std::filesystem::temp_directory_path() / "cuopt_user_problem_XXXXXX").string();
+  ASSERT_NE(mkdtemp(dir.data()), nullptr);
+  const cuopt::scope_guard remove_dir([&] { std::filesystem::remove_all(dir); });
+  const auto path = std::filesystem::path{dir} / "user_problem.mps";
 
   auto settings              = pdlp_solver_settings_t<int, double>{};
   settings.presolver         = presolver_t::PSLP;

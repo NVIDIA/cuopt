@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -422,6 +423,11 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
       }
       std::string row_name =
         i < problem_.get_row_names().size() ? problem_.get_row_names()[i] : "R" + std::to_string(i);
+      // RANGES cannot express crossed bounds: a reader takes the magnitude of the range.
+      if (constraint_lower_bounds[i] > constraint_upper_bounds[i]) {
+        std::printf("WARNING: Constraint %s has crossing bounds that MPS cannot represent\n",
+                    row_name.c_str());
+      }
       mps_file << "    RNG1      " << row_name << " "
                << (constraint_upper_bounds[i] - constraint_lower_bounds[i]) << "\n";
     }
