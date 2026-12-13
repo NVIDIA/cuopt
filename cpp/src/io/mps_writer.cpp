@@ -155,24 +155,23 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
   // Validate every variable index before opening the file, so that a rejected model never truncates
   // or partially overwrites an existing file.
   const auto is_variable = [n_variables](i_t j) { return j >= 0 && j < n_variables; };
-  const auto A_indices   = problem_.get_constraint_matrix_indices();
-  mps_parser_expects(
-    std::all_of(A_indices.data(), A_indices.data() + A_indices.size(), is_variable),
-    error_type_t::ValidationError,
-    "Constraint matrix has a column index out of range");
+  const auto& A_indices  = problem_.get_constraint_matrix_indices();
+  mps_parser_expects(std::all_of(A_indices.begin(), A_indices.end(), is_variable),
+                     error_type_t::ValidationError,
+                     "Constraint matrix has a column index out of range");
   if (problem_.has_quadratic_objective() && problem_.get_quadratic_objective_values().size() > 0) {
-    const auto Q_indices = problem_.get_quadratic_objective_indices();
-    const auto Q_offsets = problem_.get_quadratic_objective_offsets();
-    const size_t q_rows  = Q_offsets.size() == 0 ? 0 : Q_offsets.size() - 1;
+    const auto& Q_indices = problem_.get_quadratic_objective_indices();
+    const auto& Q_offsets = problem_.get_quadratic_objective_offsets();
+    const size_t q_rows   = Q_offsets.size() == 0 ? 0 : Q_offsets.size() - 1;
     mps_parser_expects(q_rows <= static_cast<size_t>(n_variables),
                        error_type_t::ValidationError,
                        "Quadratic objective matrix has more rows than there are variables");
     const i_t n_cols = problem_.is_Q_symmetrized() ? n_variables : static_cast<i_t>(q_rows);
-    mps_parser_expects(std::all_of(Q_indices.data(),
-                                   Q_indices.data() + Q_indices.size(),
-                                   [n_cols](i_t j) { return j >= 0 && j < n_cols; }),
-                       error_type_t::ValidationError,
-                       "Quadratic objective matrix has a column index out of range");
+    mps_parser_expects(
+      std::all_of(
+        Q_indices.begin(), Q_indices.end(), [n_cols](i_t j) { return j >= 0 && j < n_cols; }),
+      error_type_t::ValidationError,
+      "Quadratic objective matrix has a column index out of range");
   }
   for (const auto& qc : quadratic_constraints) {
     mps_parser_expects(std::all_of(qc.linear_indices.begin(), qc.linear_indices.end(), is_variable),

@@ -377,6 +377,18 @@ TEST(mps_writer, rejected_model_leaves_the_target_file_untouched)
   }
 }
 
+TEST(mps_writer, accepts_a_model_with_empty_index_vectors)
+{
+  std::vector<double> const c{1.0, 2.0}, lb{0.0, 0.0}, ub{10.0, 10.0};
+  std::string const path = std::string(::testing::TempDir()) + "empty_indices_model.mps";
+  temp_mps_file_guard_t guard(path);
+  io::mps_data_model_t<int, double> model;
+  model.set_objective_coefficients(c);
+  model.set_variable_lower_bounds(lb);
+  model.set_variable_upper_bounds(ub);
+  EXPECT_NO_THROW((io::mps_writer_t<int, double>(model).write(path)));
+}
+
 class MpsWriterBoundsTest : public ::testing::TestWithParam<std::tuple<bool, bool>> {};
 
 TEST_P(MpsWriterBoundsTest, constraint_bounds_round_trip)
