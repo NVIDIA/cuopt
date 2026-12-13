@@ -407,7 +407,8 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
     char const type =
       linear_row_type_from_bounds(constraint_lower_bounds[k], constraint_upper_bounds[k]);
     f_t const rhs = type == 'L' ? constraint_upper_bounds[k] : constraint_lower_bounds[k];
-    if (std::isfinite(rhs) && rhs != 0.0) {
+    // An E row has an infinite RHS only if nothing satisfies it. Omitted, it would read as 0.
+    if ((std::isfinite(rhs) || type == 'E') && rhs != 0.0) {
       mps_file << "    RHS1      " << row_names[k] << " " << rhs << "\n";
     }
   }
