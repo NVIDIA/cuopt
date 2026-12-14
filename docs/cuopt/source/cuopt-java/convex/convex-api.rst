@@ -205,6 +205,9 @@ default:
    * - ``names``
      - empty names
 
+Names are only passed to the solver when at least one is non-empty, so a model
+with no names costs nothing for them.
+
 Throws ``IllegalArgumentException`` if ``n`` is negative or a non-null array
 does not have length ``n``. The problem is not changed in that case.
 
@@ -259,6 +262,27 @@ Example:
        new double[] {10.0, 1.0},
        null);
 
+``setObjectiveSense``
+^^^^^^^^^^^^^^^^^^^^^
+
+.. code-block:: java
+
+   Problem setObjectiveSense(ObjectiveSense sense)
+
+Sets whether the objective is minimized or maximized and leaves the coefficients
+unchanged. Use it when the objective coefficients were given as the variables
+were added (``addVariable`` or ``addVariables``), which always minimizes until
+the sense is set. ``setObjective`` also sets the sense, but it replaces all
+coefficients. Returns the problem so calls can be chained, and throws
+``NullPointerException`` for a null sense.
+
+Example:
+
+.. code-block:: java
+
+   Variable[] x = problem.addVariables(2, null, null, new double[] {1, 2}, null, null);
+   problem.setObjectiveSense(ObjectiveSense.MAXIMIZE);   // maximize x0 + 2*x1
+
 ``Solution``
 ~~~~~~~~~~~~
 
@@ -275,7 +299,9 @@ the ``Variable`` and ``Constraint`` objects after a solve.
 Returns the value of each given variable, in the order given, so you do not need
 to know the order in which variables were created. Returns an empty array when
 the problem is infeasible. Throws ``IllegalArgumentException`` if an
-entry is null or is not a variable of the solved problem.
+entry is null or its index is outside the solved problem. A variable carries no
+link to its problem, so a variable from another problem whose index is in range
+cannot be detected.
 
 Example:
 
@@ -294,7 +320,8 @@ Example:
 
 Returns the dual value of each given constraint, in the order given. For LP
 solutions only; throws ``IllegalStateException`` for a MIP
-solution and ``IllegalArgumentException`` for a null or foreign entry.
+solution and ``IllegalArgumentException`` for a null entry or an index outside
+the solved problem.
 
 Example:
 
@@ -311,7 +338,8 @@ Example:
 
 Returns the reduced cost of each given variable, in the order given. For LP
 solutions only; throws ``IllegalStateException`` for a MIP
-solution and ``IllegalArgumentException`` for a null or foreign entry.
+solution and ``IllegalArgumentException`` for a null entry or an index outside
+the solved problem.
 
 Example:
 
