@@ -43,14 +43,14 @@ multi_gpu_engine_t<i_t, f_t>::multi_gpu_engine_t(
   // Create NCCL communicators, then immediately wrap each in CCCL's RAII
   // nccl_communicator so they are destroyed on any exception (e.g. a shard ctor
   // throwing) before being handed off to a shard.
-  std::vector<cuda::experimental::mgmn::nccl_communicator> comms;
+  std::vector<cudax::mgmn::nccl_communicator> comms;
   comms.reserve(nb_parts);
   std::vector<ncclComm_t> raw_comms(nb_parts, nullptr);
   CUOPT_NCCL_TRY(ncclCommInitAll(raw_comms.data(), nb_parts, devices.data()));
 
   for (int r = 0; r < nb_parts; ++r) {
     comms.emplace_back(
-      cuda::experimental::mgmn::nccl_communicator::from_native_handle(raw_comms[r]));
+      cudax::mgmn::nccl_communicator::from_native_handle(raw_comms[r]));
   }
 
   // 3. Construct one shard per rank, pinned to its device. Ownership of each

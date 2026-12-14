@@ -12,7 +12,7 @@ namespace cuopt::mathematical_optimization::pdlp {
 
 // Wraps a NCCL call and throws cuopt::logic_error (RuntimeError) on any non-
 // ncclSuccess return code. Used for raw NCCL bootstrap calls (ncclCommInitAll)
-// not wrapped by CCCL's cuda::experimental::mgmn::nccl_communicator.
+// not wrapped by CCCL's cudax::mgmn::nccl_communicator.
 #define CUOPT_NCCL_TRY(call)                                          \
   do {                                                                \
     ::ncclResult_t const _cuopt_nccl_status = (call);                 \

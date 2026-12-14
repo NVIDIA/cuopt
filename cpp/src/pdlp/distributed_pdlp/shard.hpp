@@ -24,6 +24,8 @@
 
 namespace cuopt::mathematical_optimization::pdlp {
 
+namespace cudax = ::cuda::experimental;
+
 // Forward-declare to break the cyclic include with pdlp.cuh
 // (pdlp.cuh -> multi_gpu_engine.hpp -> shard.hpp -> pdlp.cuh).
 // Definitions of out-of-line members live in shard.cu, which includes pdlp.cuh.
@@ -42,7 +44,7 @@ struct pdlp_shard_t {
   template <typename index_t>
   pdlp_shard_t(int device_id,
                rank_data_t<i_t, f_t>&& rd,
-               cuda::experimental::mgmn::nccl_communicator&& comm,
+               cudax::mgmn::nccl_communicator&& comm,
                io::mps_data_model_t<index_t, f_t> const& mps,
                pdlp_solver_settings_t<i_t, f_t> const& settings);
 
@@ -52,7 +54,7 @@ struct pdlp_shard_t {
   int device_id{-1};
   rmm::cuda_stream stream;
   raft::handle_t handle;
-  cuda::experimental::mgmn::nccl_communicator comm;
+  cudax::mgmn::nccl_communicator comm;
   rank_data_t<i_t, f_t> rank_data;
   optimization_problem_t<i_t, f_t> opt_problem;
   std::optional<mip::problem_t<i_t, f_t>> sub_problem;
