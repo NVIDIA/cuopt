@@ -61,6 +61,7 @@ struct simplex_solver_settings_t {
       use_harris_ratio(false),
       use_bound_flip_ratio(true),
       scale_columns(true),
+      scale_rows(true),
       relaxation(false),
       use_left_looking_lu(false),
       eliminate_singletons(true),
@@ -174,6 +175,7 @@ struct simplex_solver_settings_t {
   bool use_harris_ratio;           // true if using the harris ratio test
   bool use_bound_flip_ratio;       // true if using the bound flip ratio test
   bool scale_columns;              // true to scale the columns of A
+  bool scale_rows;                 // true to allow LP row scaling outside MIP
   bool relaxation;                 // true to only solve the LP relaxation of a MIP
   bool
     use_left_looking_lu;  // true to use left looking LU factorization, false to use right looking
