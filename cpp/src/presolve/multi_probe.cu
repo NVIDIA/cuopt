@@ -513,10 +513,14 @@ void multi_probe_t<i_t, f_t>::set_updated_bounds(problem_t<i_t, f_t>& pb,
 
 #if MIP_INSTANTIATE_FLOAT
 template class multi_probe_t<int, float>;
+template void multi_probe_t<int, float>::calculate_activity<true>(problem_t<int, float>&,
+                                                                 const raft::handle_t*);
 #endif
 
 #if MIP_INSTANTIATE_DOUBLE
 template class multi_probe_t<int, double>;
+template void multi_probe_t<int, double>::calculate_activity<true>(problem_t<int, double>&,
+                                                                  const raft::handle_t*);
 #endif
 
 }  // namespace cuopt::mathematical_optimization::mip

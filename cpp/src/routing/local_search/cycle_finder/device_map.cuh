@@ -9,10 +9,10 @@
 
 #include <utilities/cuda_helpers.cuh>
 #include "../../solution/solution_handle.cuh"
-#include "hash_functions.cuh"
 
 #include <utilities/macros.cuh>
 
+#include <cuda/functional>
 #include <cuda/stream>
 #include <rmm/device_scalar.hpp>
 #include <rmm/device_uvector.hpp>
@@ -29,7 +29,8 @@ DI size_t hash(map_key_t const& key)
   static_assert(8 * (sizeof(map_key_t) / 8) == sizeof(map_key_t), "routes size error");
   uint64_t* p = (uint64_t*)&key;
   size_t seed = 2166136261;
-  auto hasher = cuco::detail::MurmurHash3_32<uint64_t>(seed);
+  auto hasher =
+    cuda::hash<uint64_t, cuda::hash_algorithm::murmurhash3_32>(static_cast<uint32_t>(seed));
   for (size_t i = 0; i < sizeof(map_key_t) / 8; i++)
     seed ^= hasher(p[i]) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
   return seed;

@@ -4,15 +4,27 @@
     "name": "NVIDIA"
   },
   "metadata": {
-    "description": "Agent skills for NVIDIA cuOpt: contributing to the cuOpt codebase, and multi-objective exploration over repeated solves.",
+    "description": "Agent skills for NVIDIA cuOpt: contributing to the cuOpt codebase, MIP solve strategy discovery, and multi-objective exploration over repeated solves.",
     "version": "26.12.00"
   },
   "plugins": [
+    {
+      "name": "cuopt",
+      "source": "./skills/cuopt",
+      "skills": "./",
+      "description": "Entry point for working with cuOpt: links into the user guide for install, settings and the API reference, plus API gotchas. Use when writing or debugging code that calls cuOpt."
+    },
     {
       "name": "cuopt-developer",
       "source": "./skills/cuopt-developer",
       "skills": "./",
       "description": "Modify, build, test, debug, and contribute to NVIDIA cuOpt (C++/CUDA, Python, server, CI). Use for solver internals, PRs, DCO, and code conventions."
+    },
+    {
+      "name": "cuopt-mip-algorithm-discovery",
+      "source": "./skills/cuopt-mip-algorithm-discovery",
+      "skills": "./",
+      "description": "Run an autonomous research loop to find the best cuOpt solve strategy for MIP instances from the same family of instances, improving feasible solution quality and reducing optimality gaps."
     },
     {
       "name": "cuopt-multi-objective-exploration",
