@@ -225,8 +225,7 @@ final class ProblemModelingTest {
   void bulkBuildersCreateIndexedVariablesAndConstraints() {
     Problem problem = new Problem("bulk");
     Variable[] v =
-        problem.addVariables(
-            3, null, new double[] {1, 2, 3}, new double[] {5, 6, 7}, null, new String[] {"a", "b", "c"});
+        problem.addVariables(null, new double[] {1, 2, 3}, new double[] {5, 6, 7}, null, new String[] {"a", "b", "c"});
     assertEquals(3, problem.getNumVariables());
     assertEquals(2, v[2].getIndex());
     assertEquals(0.0, v[0].getLowerBound());
@@ -271,10 +270,10 @@ final class ProblemModelingTest {
     Problem problem = new Problem("bad");
     assertThrows(
         IllegalArgumentException.class,
-        () -> problem.addVariables(2, new double[] {0}, null, null, null, null));
+        () -> problem.addVariables(new double[] {0}, new double[] {1, 2}, null, null, null));
     assertThrows(
-        IllegalArgumentException.class, () -> problem.addVariables(-1, null, null, null, null, null));
-    Variable x = problem.addVariables(1, null, null, null, null, null)[0];
+        IllegalArgumentException.class, () -> problem.addVariables(null, null, null, null, null));
+    Variable x = problem.addVariables(null, null, new double[1], null, null)[0];
     LinearExpression[] one = {LinearExpression.of(x)};
     ConstraintSense[] senses = {ConstraintSense.LE};
     assertThrows(
@@ -296,7 +295,7 @@ final class ProblemModelingTest {
   void bulkAndPerCallRoutesShareOneIndexSpace() {
     Problem problem = new Problem("mixed");
     Variable first = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "first");
-    Variable[] bulk = problem.addVariables(2, null, null, null, null, null);
+    Variable[] bulk = problem.addVariables(null, null, new double[2], null, null);
     Variable last = problem.addVariable(0, 1, 0, VariableType.CONTINUOUS, "last");
     assertEquals(0, first.getIndex());
     assertEquals(1, bulk[0].getIndex());
@@ -320,7 +319,7 @@ final class ProblemModelingTest {
   @Test
   void aRejectedBulkCallLeavesTheProblemUnchanged() {
     Problem problem = new Problem("atomic");
-    Variable mine = problem.addVariables(1, null, null, null, null, null)[0];
+    Variable mine = problem.addVariables(null, null, new double[1], null, null)[0];
     Problem other = new Problem("other");
     Variable foreign = other.addVariable(0, 1, 0, VariableType.CONTINUOUS, "foreign");
 
@@ -336,14 +335,14 @@ final class ProblemModelingTest {
     assertEquals(0, problem.getNumConstraints());
     assertThrows(
         IllegalArgumentException.class,
-        () -> problem.addVariables(2, new double[] {0}, null, null, null, null));
+        () -> problem.addVariables(new double[] {0}, new double[] {1, 2}, null, null, null));
     assertEquals(1, problem.getNumVariables());
   }
 
   @Test
   void repeatedVariablesInABulkRowAreSummed() {
     Problem problem = new Problem("dup");
-    Variable x = problem.addVariables(1, null, null, null, null, null)[0];
+    Variable x = problem.addVariables(null, null, new double[1], null, null)[0];
     Constraint[] rows =
         problem.addConstraints(
             new LinearExpression[] {
@@ -394,7 +393,7 @@ final class ProblemModelingTest {
     Problem problem = new Problem("single-source");
     Variable x = problem.addVariable(0, 4, 1.0, VariableType.CONTINUOUS, "x");
     problem.setObjective(LinearExpression.of(x), ObjectiveSense.MINIMIZE);
-    Variable[] late = problem.addVariables(1, null, null, new double[] {-1.0}, null, null);
+    Variable[] late = problem.addVariables(null, null, new double[] {-1.0}, null, null);
     assertEquals(-1.0, problem.getObjective().getCoefficient(late[0]));
     x.setObjectiveCoefficient(2.5);
     assertEquals(2.5, problem.getObjective().getCoefficient(x));
@@ -415,7 +414,7 @@ final class ProblemModelingTest {
   void aLargeExpressionKeepsOrderAndMergesRepeatedVariables() {
     Problem problem = new Problem("large");
     int n = 1000;
-    Variable[] v = problem.addVariables(n, null, null, null, null, null);
+    Variable[] v = problem.addVariables(null, null, new double[n], null, null);
     LinearExpression e = new LinearExpression();
     for (int i = 0; i < n; i++) {
       e.addTerm(v[i], i + 1.0);
@@ -439,7 +438,7 @@ final class ProblemModelingTest {
   @Test
   void expressionOperationsKeepTheirResultsAfterTheIndexIsBuilt() {
     Problem problem = new Problem("ops");
-    Variable[] v = problem.addVariables(20, null, null, null, null, null);
+    Variable[] v = problem.addVariables(null, null, new double[20], null, null);
     LinearExpression a = new LinearExpression();
     for (int i = 0; i < 20; i++) {
       a.addTerm(v[i], 1.0);

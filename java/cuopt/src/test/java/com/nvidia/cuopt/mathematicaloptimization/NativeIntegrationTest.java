@@ -348,7 +348,6 @@ final class NativeIntegrationTest {
     Problem problem = new Problem("bulk");
     Variable[] v =
         problem.addVariables(
-            2,
             new double[] {0.0, 0.0},
             new double[] {3.0, Double.POSITIVE_INFINITY},
             new double[] {1.0, 2.0},
@@ -465,7 +464,7 @@ final class NativeIntegrationTest {
       assertEquals(0, solution.getPrimalSolution(new Variable[0]).length);
       // An index outside this solution is rejected (a variable has no link to its problem, so a
       // foreign variable whose index happens to be in range cannot be detected).
-      Variable[] others = new Problem("other").addVariables(6, null, null, null, null, null);
+      Variable[] others = new Problem("other").addVariables(null, null, new double[6], null, null);
       assertThrows(
           IllegalArgumentException.class,
           () -> solution.getPrimalSolution(new Variable[] {others[5]}));
@@ -478,8 +477,7 @@ final class NativeIntegrationTest {
     NativeTestSupport.assumeCudaDriverAvailable();
     Problem mip = new Problem("mip");
     Variable[] v =
-        mip.addVariables(
-            1, null, new double[] {10.0}, null, new VariableType[] {VariableType.INTEGER}, null);
+        mip.addVariables(null, new double[] {10.0}, null, new VariableType[] {VariableType.INTEGER}, null);
     mip.addConstraints(
         new LinearExpression[] {LinearExpression.of(v[0])},
         new ConstraintSense[] {ConstraintSense.LE},
@@ -526,7 +524,7 @@ final class NativeIntegrationTest {
     NativeTestSupport.assumeCudaDriverAvailable();
     for (SolverMethod method : new SolverMethod[] {SolverMethod.DUAL_SIMPLEX, SolverMethod.PDLP}) {
       Problem problem = new Problem("infeasible");
-      Variable[] x = problem.addVariables(1, null, new double[] {10}, null, null, null);
+      Variable[] x = problem.addVariables(null, new double[] {10}, null, null, null);
       problem.addConstraint(LinearExpression.of(x[0]).ge(1), "lo");
       problem.addConstraint(LinearExpression.of(x[0]).le(0), "hi");
       problem.setObjective(LinearExpression.of(x[0]), ObjectiveSense.MINIMIZE);
@@ -549,7 +547,7 @@ final class NativeIntegrationTest {
     NativeTestSupport.assumeCudaDriverAvailable();
     Problem problem = new Problem("sense");
     Variable[] x =
-        problem.addVariables(2, null, new double[] {3, 3}, new double[] {1, 2}, null, null);
+        problem.addVariables(null, new double[] {3, 3}, new double[] {1, 2}, null, null);
     problem.addConstraints(
         new LinearExpression[] {LinearExpression.of(x[0]).plus(x[1])},
         new ConstraintSense[] {ConstraintSense.LE},

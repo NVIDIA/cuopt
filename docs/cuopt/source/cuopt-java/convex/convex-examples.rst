@@ -59,7 +59,8 @@ Building Models from Arrays
 
 When the data is already in array form, create the variables and constraints
 in bulk instead of one object at a time. ``addVariables`` takes optional
-per-variable arrays (``null`` means the default), and ``addConstraints`` takes
+per-variable arrays (``null`` means the default; their length is the number of
+variables), and ``addConstraints`` takes
 one ``LinearExpression`` per constraint together with its sense and right-hand
 side. Results can be read back as arrays from the ``Solution``. See
 :ref:`java-bulk-building` for the full description of each method.

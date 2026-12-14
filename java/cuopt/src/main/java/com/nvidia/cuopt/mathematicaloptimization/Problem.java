@@ -59,33 +59,37 @@ public final class Problem implements AutoCloseable {
   }
 
   /**
-   * Adds {@code n} variables at once and returns them in index order.
+   * Adds one variable per array entry and returns them in index order. The number of variables is
+   * the length of the arrays, so every array that is given must have the same length.
    *
    * @param lowerBounds per-variable lower bounds, or {@code null} for 0
    * @param upperBounds per-variable upper bounds, or {@code null} for +infinity
    * @param objectiveCoefficients per-variable objective coefficients, or {@code null} for 0
    * @param types per-variable types, or {@code null} for continuous
    * @param names per-variable names, or {@code null} for empty names
-   * @throws IllegalArgumentException if a non-null array does not have length {@code n}
+   * @throws IllegalArgumentException if the arrays differ in length, or if every array is {@code
+   *     null} so that the number of variables cannot be determined
    */
   public Variable[] addVariables(
-      int n,
       double[] lowerBounds,
       double[] upperBounds,
       double[] objectiveCoefficients,
       VariableType[] types,
       String[] names) {
+    int n = -1;
+    n = arrayLength("lowerBounds", lowerBounds == null ? -1 : lowerBounds.length, n);
+    n = arrayLength("upperBounds", upperBounds == null ? -1 : upperBounds.length, n);
+    n =
+        arrayLength(
+            "objectiveCoefficients",
+            objectiveCoefficients == null ? -1 : objectiveCoefficients.length,
+            n);
+    n = arrayLength("types", types == null ? -1 : types.length, n);
+    n = arrayLength("names", names == null ? -1 : names.length, n);
     if (n < 0) {
-      throw new IllegalArgumentException("n must not be negative");
+      throw new IllegalArgumentException(
+          "At least one array is needed to give the number of variables");
     }
-    requireLength("lowerBounds", lowerBounds == null ? n : lowerBounds.length, n);
-    requireLength("upperBounds", upperBounds == null ? n : upperBounds.length, n);
-    requireLength(
-        "objectiveCoefficients",
-        objectiveCoefficients == null ? n : objectiveCoefficients.length,
-        n);
-    requireLength("types", types == null ? n : types.length, n);
-    requireLength("names", names == null ? n : names.length, n);
     Variable[] result = new Variable[n];
     for (int i = 0; i < n; i++) {
       result[i] =
@@ -97,6 +101,18 @@ public final class Problem implements AutoCloseable {
               names == null ? "" : names[i]);
     }
     return result;
+  }
+
+  /** Returns {@code length} if {@code known} is unset (-1), else checks they agree. */
+  private static int arrayLength(String name, int length, int known) {
+    if (length < 0) {
+      return known;
+    }
+    if (known >= 0 && length != known) {
+      throw new IllegalArgumentException(
+          name + " has length " + length + " but the other arrays have length " + known);
+    }
+    return length;
   }
 
   /**

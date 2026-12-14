@@ -22,7 +22,7 @@ High-Level Problem
      - Create an empty problem, optionally with a name.
    * - ``addVariable(...)``
      - Add a variable with lower/upper bounds, objective coefficient, variable type, and name.
-   * - ``addVariables(int, double[], double[], double[], VariableType[], String[])``
+   * - ``addVariables(double[], double[], double[], VariableType[], String[])``
      - Add many variables at once from arrays. See :ref:`java-bulk-building`.
    * - ``addConstraint(Constraint, String name)``
      - Add a linear or quadratic constraint.
@@ -174,19 +174,18 @@ Example:
 .. code-block:: java
 
    Variable[] addVariables(
-       int n,
        double[] lowerBounds,
        double[] upperBounds,
        double[] objectiveCoefficients,
        VariableType[] types,
        String[] names)
 
-Creates ``n`` variables and returns them in index order. The first new variable
-gets the next free index, so ``addVariables`` and ``addVariable`` can be mixed
-and share one index space.
+Creates one variable per array entry and returns them in index order. The
+number of variables is the length of the arrays. The first new variable gets the
+next free index, so ``addVariables`` and ``addVariable`` can be mixed and share
+one index space.
 
-Each array holds one entry per variable. Any array can be ``null`` to use the
-default:
+Any array can be ``null`` to use the default, but at least one must be given:
 
 .. list-table::
    :header-rows: 1
@@ -208,15 +207,15 @@ default:
 Names are only passed to the solver when at least one is non-empty, so a model
 with no names costs nothing for them.
 
-Throws ``IllegalArgumentException`` if ``n`` is negative or a non-null array
-does not have length ``n``. The problem is not changed in that case.
+Throws ``IllegalArgumentException`` if the arrays given do not all have the same
+length, or if every array is ``null`` so that the number of variables cannot be
+determined. The problem is not changed in that case.
 
 Example:
 
 .. code-block:: java
 
    Variable[] x = problem.addVariables(
-       3,
        null,                              // lower bounds: default 0
        new double[] {10, 10, 10},         // upper bounds
        new double[] {1, 2, 3},            // objective coefficients
@@ -252,7 +251,7 @@ Example:
 
 .. code-block:: java
 
-   Variable[] x = problem.addVariables(3, null, null, null, null, null);
+   Variable[] x = problem.addVariables(null, null, new double[3], null, null);
    problem.addConstraints(
        new LinearExpression[] {
          new LinearExpression().addTerm(x[0], 1.0).addTerm(x[1], 2.0),   // x0 + 2*x1 <= 10
@@ -280,7 +279,7 @@ Example:
 
 .. code-block:: java
 
-   Variable[] x = problem.addVariables(2, null, null, new double[] {1, 2}, null, null);
+   Variable[] x = problem.addVariables(null, null, new double[] {1, 2}, null, null);
    problem.setObjectiveSense(ObjectiveSense.MAXIMIZE);   // maximize x0 + 2*x1
 
 ``Solution``

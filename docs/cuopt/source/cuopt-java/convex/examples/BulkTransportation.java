@@ -28,7 +28,7 @@ public class BulkTransportation {
           costs[w * stores + s] = cost[w][s];
         }
       }
-      Variable[] ship = problem.addVariables(n, null, null, costs, null, names);
+      Variable[] ship = problem.addVariables(null, null, costs, null, names);
 
       // One expression per constraint: a row per warehouse (<= supply), one per store (>= demand).
       int rows = warehouses + stores;

@@ -14,7 +14,7 @@ public class ResolveWithNewCosts {
     try (Problem problem = new Problem("resolve")) {
       Variable[] product =
           problem.addVariables(
-              3, null, new double[] {40, 40, 40}, null, null, new String[] {"a", "b", "c"});
+              null, new double[] {40, 40, 40}, null, null, new String[] {"a", "b", "c"});
       problem.addConstraint(
           new LinearExpression().addTerms(product, new double[] {2, 3, 4}).le(120), "hours");
       problem.setObjective(
