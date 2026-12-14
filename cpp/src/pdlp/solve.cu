@@ -2138,6 +2138,7 @@ optimization_problem_solution_t<i_t, f_t> solve_qcqp(
     }
     return solution;
   } catch (const cuopt::logic_error& e) {
+    if (e.get_error_type() == error_type_t::ValidationError) { throw; }
     CUOPT_LOG_ERROR("Error in solve_qcqp: %s", e.what());
     return optimization_problem_solution_t<i_t, f_t>{e, op_problem.get_handle_ptr()->get_stream()};
   } catch (const std::bad_alloc& e) {
