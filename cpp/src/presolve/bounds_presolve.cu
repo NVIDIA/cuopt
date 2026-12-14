@@ -41,12 +41,12 @@ namespace cuopt::mathematical_optimization::mip {
 template <typename i_t, typename f_t>
 struct detect_infeas_redun_t {
   __device__ __forceinline__ thrust::tuple<i_t, i_t> operator()(
-    thrust::tuple<typename type_2<f_t>::type, typename type_2<f_t>::type, f_t, f_t> t) const
+    thrust::tuple<f_t, i_t, f_t, i_t, f_t, f_t> t) const
   {
-    auto min_act = min_activity_value(thrust::get<0>(t));
-    auto max_act = max_activity_value(thrust::get<1>(t));
-    auto cnst_lb = thrust::get<2>(t);
-    auto cnst_ub = thrust::get<3>(t);
+    auto min_act = min_activity_value(thrust::get<0>(t), thrust::get<1>(t));
+    auto max_act = max_activity_value(thrust::get<2>(t), thrust::get<3>(t));
+    auto cnst_lb = thrust::get<4>(t);
+    auto cnst_ub = thrust::get<5>(t);
     auto infeas  = check_infeasibility<i_t, f_t>(min_act,
                                                 max_act,
                                                 cnst_lb,
@@ -90,6 +90,7 @@ void bound_presolve_t<i_t, f_t>::resize(problem_t<i_t, f_t>& problem)
 }
 
 template <typename i_t, typename f_t>
+template <bool count_infinite_terms>
 void bound_presolve_t<i_t, f_t>::calculate_activity(problem_t<i_t, f_t>& pb)
 {
   cuopt_assert(pb.n_variables == upd.lb.size(), "bounds array size inconsistent");
@@ -98,7 +99,7 @@ void bound_presolve_t<i_t, f_t>::calculate_activity(problem_t<i_t, f_t>& pb)
   cuopt_assert(pb.n_constraints == upd.max_activity.size(), "activity array size inconsistent");
 
   constexpr auto n_threads = 256;
-  calc_activity_kernel<i_t, f_t, n_threads>
+  calc_activity_kernel<i_t, f_t, n_threads, count_infinite_terms>
     <<<pb.n_constraints, n_threads, 0, pb.handle_ptr->get_stream().get()>>>(pb.view(), upd.view());
 }
 
@@ -176,7 +177,11 @@ termination_criterion_t bound_presolve_t<i_t, f_t>::bound_update_loop(problem_t<
   i_t iter;
   upd.init_changed_constraints(pb.handle_ptr);
   for (iter = 0; iter < settings.iteration_limit; ++iter) {
-    calculate_activity(pb);
+    if (iter == 0) {
+      calculate_activity<true>(pb);
+    } else {
+      calculate_activity<false>(pb);
+    }
     if (timer.check_time_limit()) {
       criteria = termination_criterion_t::TIME_LIMIT;
       CUOPT_LOG_TRACE("Exiting bounds prop because of time limit at iter %d", iter);
@@ -205,7 +210,7 @@ void bound_presolve_t<i_t, f_t>::calculate_activity_on_problem_bounds(problem_t<
   auto& handle_ptr = pb.handle_ptr;
   upd.init_changed_constraints(handle_ptr);
   copy_input_bounds(pb);
-  calculate_activity(pb);
+  calculate_activity<true>(pb);
 }
 
 template <typename i_t, typename f_t>
@@ -270,7 +275,9 @@ bool bound_presolve_t<i_t, f_t>::calculate_infeasible_redundant_constraints(prob
 {
   auto detect_iter = thrust::make_transform_iterator(
     thrust::make_zip_iterator(thrust::make_tuple(upd.min_activity.begin(),
+                                                 upd.min_activity_infinite_count.begin(),
                                                  upd.max_activity.begin(),
+                                                 upd.max_activity_infinite_count.begin(),
                                                  pb.constraint_lower_bounds.begin(),
                                                  pb.constraint_upper_bounds.begin())),
     detect_infeas_redun_t<i_t, f_t>{pb.tolerances});
@@ -337,11 +344,13 @@ void bound_presolve_t<i_t, f_t>::calc_and_set_updated_constraint_bounds(problem_
                    thrust::make_counting_iterator(pb.n_constraints),
                    [pb      = pb.view(),
                     min_act = make_span(upd.min_activity),
+                    min_inf = make_span(upd.min_activity_infinite_count),
                     max_act = make_span(upd.max_activity),
+                    max_inf = make_span(upd.max_activity_infinite_count),
                     cnst_lb = make_span(pb.constraint_lower_bounds),
                     cnst_ub = make_span(pb.constraint_upper_bounds)] __device__(i_t idx) {
-                     auto min_a    = min_activity_value(min_act[idx]);
-                     auto max_a    = max_activity_value(max_act[idx]);
+                     auto min_a    = min_activity_value(min_act[idx], min_inf[idx]);
+                     auto max_a    = max_activity_value(max_act[idx], max_inf[idx]);
                      auto c_lb     = cnst_lb[idx];
                      auto c_ub     = cnst_ub[idx];
                      auto new_c_lb = max(c_lb, min_a);

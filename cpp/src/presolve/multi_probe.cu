@@ -37,16 +37,15 @@ namespace cuopt::mathematical_optimization::mip {
 
 template <typename i_t, typename f_t>
 struct detect_infeas_redun_t {
-  using f_t2 = typename type_2<f_t>::type;
   __device__ __forceinline__ thrust::tuple<i_t, i_t, i_t, i_t> operator()(
-    thrust::tuple<f_t2, f_t2, f_t2, f_t2, f_t, f_t> t) const
+    thrust::tuple<f_t, i_t, f_t, i_t, f_t, i_t, f_t, i_t, f_t, f_t> t) const
   {
-    auto min_act_0 = min_activity_value(thrust::get<0>(t));
-    auto max_act_0 = max_activity_value(thrust::get<1>(t));
-    auto min_act_1 = min_activity_value(thrust::get<2>(t));
-    auto max_act_1 = max_activity_value(thrust::get<3>(t));
-    auto cnst_ub   = thrust::get<4>(t);
-    auto cnst_lb   = thrust::get<5>(t);
+    auto min_act_0 = min_activity_value(thrust::get<0>(t), thrust::get<1>(t));
+    auto max_act_0 = max_activity_value(thrust::get<2>(t), thrust::get<3>(t));
+    auto min_act_1 = min_activity_value(thrust::get<4>(t), thrust::get<5>(t));
+    auto max_act_1 = max_activity_value(thrust::get<6>(t), thrust::get<7>(t));
+    auto cnst_ub   = thrust::get<8>(t);
+    auto cnst_lb   = thrust::get<9>(t);
     f_t eps        = get_cstr_tolerance<i_t, f_t>(
       cnst_lb, cnst_ub, tolerances.absolute_tolerance, tolerances.relative_tolerance);
     auto infeas_0 = (min_act_0 > cnst_ub + eps) || (max_act_0 < cnst_lb - eps);
@@ -88,6 +87,7 @@ void multi_probe_t<i_t, f_t>::resize(problem_t<i_t, f_t>& problem)
 }
 
 template <typename i_t, typename f_t>
+template <bool count_infinite_terms>
 void multi_probe_t<i_t, f_t>::calculate_activity(problem_t<i_t, f_t>& pb,
                                                  const raft::handle_t* handle_ptr)
 {
@@ -114,11 +114,11 @@ void multi_probe_t<i_t, f_t>::calculate_activity(problem_t<i_t, f_t>& pb,
   if (skip_0 ^ skip_1) {
     auto& upd                = skip_0 ? upd_1 : upd_0;
     constexpr auto n_threads = 256;
-    calc_activity_kernel<i_t, f_t, n_threads>
+    calc_activity_kernel<i_t, f_t, n_threads, count_infinite_terms>
       <<<pb.n_constraints, n_threads, 0, handle_ptr->get_stream().get()>>>(pb.view(), upd.view());
   } else {
     constexpr auto n_threads = 256;
-    calc_activity_kernel<i_t, f_t, n_threads>
+    calc_activity_kernel<i_t, f_t, n_threads, count_infinite_terms>
       <<<pb.n_constraints, n_threads, 0, handle_ptr->get_stream().get()>>>(
         pb.view(), upd_0.view(), upd_1.view());
   }
@@ -290,7 +290,11 @@ termination_criterion_t multi_probe_t<i_t, f_t>::bound_update_loop(problem_t<i_t
       break;
     }
     // calculate activity for both probes
-    calculate_activity(pb, handle_ptr);
+    if (iter == 0) {
+      calculate_activity<true>(pb, handle_ptr);
+    } else {
+      calculate_activity<false>(pb, handle_ptr);
+    }
     if (!calculate_bounds_update(pb, handle_ptr)) {
       if (iter == 0) {
         criteria = termination_criterion_t::NO_UPDATE;
@@ -311,7 +315,7 @@ termination_criterion_t multi_probe_t<i_t, f_t>::bound_update_loop(problem_t<i_t
   if (compute_stats) {
     upd_0.init_changed_constraints(handle_ptr);
     upd_1.init_changed_constraints(handle_ptr);
-    calculate_activity(pb, handle_ptr);
+    calculate_activity<true>(pb, handle_ptr);
     constraint_stats(pb, handle_ptr);
   }
 
@@ -373,6 +377,17 @@ void multi_probe_t<i_t, f_t>::copy_problem_into_probing_buffers(problem_t<i_t, f
     [] __device__(auto i) {
       return thrust::make_tuple(get_lower(i), get_upper(i), get_lower(i), get_upper(i));
     });
+  if (root_min_activity_infinite_count.empty()) { return; }
+  for (auto* upd : {&upd_0, &upd_1}) {
+    raft::copy(upd->min_activity_infinite_count.data(),
+               root_min_activity_infinite_count.data(),
+               root_min_activity_infinite_count.size(),
+               handle_ptr->get_stream());
+    raft::copy(upd->max_activity_infinite_count.data(),
+               root_max_activity_infinite_count.data(),
+               root_max_activity_infinite_count.size(),
+               handle_ptr->get_stream());
+  }
 }
 
 template <typename i_t, typename f_t>
@@ -382,6 +397,9 @@ termination_criterion_t multi_probe_t<i_t, f_t>::solve_for_interval(
   const raft::handle_t* handle_ptr)
 {
   timer_t timer(settings.time_limit);
+  cuopt_assert(root_min_activity_infinite_count.size() == size_t(pb.n_constraints) &&
+                 root_max_activity_infinite_count.size() == size_t(pb.n_constraints),
+               "solve_for_interval needs the infinite counts on the problem bounds");
 
   copy_problem_into_probing_buffers(pb, handle_ptr);
   set_interval_bounds(var_interval_vals, pb, handle_ptr);
@@ -448,9 +466,13 @@ void multi_probe_t<i_t, f_t>::constraint_stats(problem_t<i_t, f_t>& pb,
 {
   auto detect_iter = thrust::make_transform_iterator(
     thrust::make_zip_iterator(thrust::make_tuple(upd_0.min_activity.begin(),
+                                                 upd_0.min_activity_infinite_count.begin(),
                                                  upd_0.max_activity.begin(),
+                                                 upd_0.max_activity_infinite_count.begin(),
                                                  upd_1.min_activity.begin(),
+                                                 upd_1.min_activity_infinite_count.begin(),
                                                  upd_1.max_activity.begin(),
+                                                 upd_1.max_activity_infinite_count.begin(),
                                                  pb.constraint_upper_bounds.begin(),
                                                  pb.constraint_lower_bounds.begin())),
     detect_infeas_redun_t<i_t, f_t>(pb.tolerances));

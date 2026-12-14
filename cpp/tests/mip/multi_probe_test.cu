@@ -179,16 +179,20 @@ void test_multi_probe(std::string path)
   auto mlp_min_act_1 = host_copy(multi_probe_prs.upd_1.min_activity, stream);
   auto mlp_max_act_1 = host_copy(multi_probe_prs.upd_1.max_activity, stream);
 
-  auto expect_same_activity = [](double2 expected, double2 actual) {
-    EXPECT_DOUBLE_EQ(expected.x, actual.x);
-    EXPECT_EQ(expected.y, actual.y);
-  };
   for (int i = 0; i < (int)bnd_min_act_0.size(); ++i) {
-    expect_same_activity(bnd_min_act_0[i], mlp_min_act_0[i]);
-    expect_same_activity(bnd_max_act_0[i], mlp_max_act_0[i]);
-    expect_same_activity(bnd_min_act_1[i], mlp_min_act_1[i]);
-    expect_same_activity(bnd_max_act_1[i], mlp_max_act_1[i]);
+    EXPECT_DOUBLE_EQ(bnd_min_act_0[i], mlp_min_act_0[i]);
+    EXPECT_DOUBLE_EQ(bnd_max_act_0[i], mlp_max_act_0[i]);
+    EXPECT_DOUBLE_EQ(bnd_min_act_1[i], mlp_min_act_1[i]);
+    EXPECT_DOUBLE_EQ(bnd_max_act_1[i], mlp_max_act_1[i]);
   }
+  EXPECT_EQ(host_copy(bnd_prb_0.upd.min_activity_infinite_count, stream),
+            host_copy(multi_probe_prs.upd_0.min_activity_infinite_count, stream));
+  EXPECT_EQ(host_copy(bnd_prb_0.upd.max_activity_infinite_count, stream),
+            host_copy(multi_probe_prs.upd_0.max_activity_infinite_count, stream));
+  EXPECT_EQ(host_copy(bnd_prb_1.upd.min_activity_infinite_count, stream),
+            host_copy(multi_probe_prs.upd_1.min_activity_infinite_count, stream));
+  EXPECT_EQ(host_copy(bnd_prb_1.upd.max_activity_infinite_count, stream),
+            host_copy(multi_probe_prs.upd_1.max_activity_infinite_count, stream));
 
   for (int i = 0; i < (int)bnd_lb_0.size(); ++i) {
     EXPECT_DOUBLE_EQ(bnd_lb_0[i], m_lb_0[i]);
@@ -209,13 +213,14 @@ TEST(presolve, multi_probe)
   }
 }
 
-// Propagates sum_j coefficients[j] * x_j <= row_upper over continuous variables with
-// bound_presolve_t and returns the resulting {lower, upper} bounds.
+// Propagates sum_j coefficients[j] * x_j <= row_upper with bound_presolve_t and returns the
+// resulting {lower, upper} bounds. At least one variable should be INTEGER so the problem is a MIP.
 static std::pair<std::vector<double>, std::vector<double>> propagate_single_row(
   const std::vector<double>& coefficients,
   double row_upper,
   const std::vector<double>& lower,
-  const std::vector<double>& upper)
+  const std::vector<double>& upper,
+  const std::vector<var_t>& types)
 {
   const raft::handle_t handle_{};
   const double inf = std::numeric_limits<double>::infinity();
@@ -225,7 +230,6 @@ static std::pair<std::vector<double>, std::vector<double>> propagate_single_row(
   std::iota(variables.begin(), variables.end(), 0);
   const std::vector<double> row_lower{-inf}, row_uppers{row_upper};
   const std::vector<double> objective(n, 0);
-  const std::vector<var_t> types(n, var_t::CONTINUOUS);
   op_problem.set_csr_constraint_matrix(coefficients.data(),
                                        coefficients.size(),
                                        variables.data(),
@@ -250,24 +254,122 @@ static std::pair<std::vector<double>, std::vector<double>> propagate_single_row(
   return {host_copy(bound_presolve.upd.lb, stream), host_copy(bound_presolve.upd.ub, stream)};
 }
 
-// x1 + x2 + x3 <= 10 with x1 = 2, x2 = 3 fixed and x3 free. x3's own term is the only infinite one
-// in the minimum activity, so propagation must derive x3 <= 5.
+// x1 + x2 + x3 <= 10 with integer x1 = 2, x2 = 3 fixed and continuous x3 free. x3's own term is the
+// only infinite one in the minimum activity, so propagation must derive x3 <= 5.
 TEST(presolve, bound_presolve_tightens_single_free_variable)
 {
   const double inf    = std::numeric_limits<double>::infinity();
-  const auto [lb, ub] = propagate_single_row({1, 1, 1}, 10, {2, 3, -inf}, {2, 3, inf});
+  const auto [lb, ub] = propagate_single_row(
+    {1, 1, 1}, 10, {2, 3, -inf}, {2, 3, inf}, {var_t::INTEGER, var_t::INTEGER, var_t::CONTINUOUS});
   EXPECT_EQ(lb, (std::vector<double>{2, 3, -inf}));
   EXPECT_EQ(ub, (std::vector<double>{2, 3, 5}));
 }
 
-// x + y <= 1 with x in [-2^54, 10] and y in [0, 1]. The minimum activity is dominated by x's own
-// term, so x <= 1 must not lose the 1 to rounding (1 + 2^54 - 2^54 would give x <= 0).
+// x + y <= 1 with continuous x in [-2^54, 10] and integer y in [0, 1]. The minimum activity is
+// dominated by x's own term, so x <= 1 must not lose the 1 to rounding (1 + 2^54 - 2^54 would give
+// x <= 0).
 TEST(presolve, bound_presolve_keeps_residual_precision_with_dominant_own_term)
 {
-  const double big    = std::ldexp(1.0, 54);
-  const auto [lb, ub] = propagate_single_row({1, 1}, 1, {-big, 0}, {10, 1});
+  const double big = std::ldexp(1.0, 54);
+  const auto [lb, ub] =
+    propagate_single_row({1, 1}, 1, {-big, 0}, {10, 1}, {var_t::CONTINUOUS, var_t::INTEGER});
   EXPECT_EQ(lb, (std::vector<double>{-big, 0}));
   EXPECT_EQ(ub, (std::vector<double>{1, 1}));
+}
+
+// Builds the MIP -inf <= rows * x <= row_upper, with rows given densely, and calls
+// body(problem, solver).
+template <typename body_t>
+static void with_rows_problem(const std::vector<std::vector<double>>& rows,
+                              const std::vector<double>& row_upper,
+                              const std::vector<double>& lower,
+                              const std::vector<double>& upper,
+                              const std::vector<var_t>& types,
+                              body_t body)
+{
+  const raft::handle_t handle_{};
+  const double inf = std::numeric_limits<double>::infinity();
+  std::vector<double> coefficients;
+  std::vector<int> variables, offsets{0};
+  for (const auto& row : rows) {
+    for (int var = 0; var < (int)row.size(); ++var) {
+      if (row[var] == 0) { continue; }
+      coefficients.push_back(row[var]);
+      variables.push_back(var);
+    }
+    offsets.push_back((int)coefficients.size());
+  }
+  const std::vector<double> row_lower(rows.size(), -inf);
+  const std::vector<double> objective(lower.size(), 0);
+  optimization_problem_t<int, double> op_problem(&handle_);
+  op_problem.set_csr_constraint_matrix(coefficients.data(),
+                                       coefficients.size(),
+                                       variables.data(),
+                                       variables.size(),
+                                       offsets.data(),
+                                       offsets.size());
+  op_problem.set_constraint_lower_bounds(row_lower.data(), row_lower.size());
+  op_problem.set_constraint_upper_bounds(row_upper.data(), row_upper.size());
+  op_problem.set_variable_lower_bounds(lower.data(), lower.size());
+  op_problem.set_variable_upper_bounds(upper.data(), upper.size());
+  op_problem.set_variable_types(types.data(), types.size());
+  op_problem.set_objective_coefficients(objective.data(), objective.size());
+
+  mip::problem_t<int, double> problem(op_problem);
+  mip_solver_settings_t<int, double> settings{};
+  mip::mip_solver_t<int, double> solver(problem, settings, cuopt::timer_t(0));
+  body(problem, solver);
+}
+
+// x + z <= 4 and -x + y <= 0 with x free, y >= 0 and integer z in [0, 10]. Round 0 bounds x to
+// [0, 4]; only with both of x's infinite terms removed from the counts can round 1 derive
+// y <= 4 and z <= 4.
+TEST(presolve, bound_presolve_uses_terms_that_became_finite)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  with_rows_problem(
+    {{1, 0, 1}, {-1, 1, 0}},
+    {4, 0},
+    {-inf, 0, 0},
+    {inf, inf, 10},
+    {var_t::CONTINUOUS, var_t::CONTINUOUS, var_t::INTEGER},
+    [](auto& problem, auto& solver) {
+      mip::bound_presolve_t<int, double> bound_presolve(solver.context);
+      bound_presolve.solve(problem);
+      EXPECT_EQ(bound_presolve.infeas_constraints_count, 0);
+      auto stream = problem.handle_ptr->get_stream();
+      EXPECT_EQ(host_copy(bound_presolve.upd.lb, stream), (std::vector<double>{0, 0, 0}));
+      EXPECT_EQ(host_copy(bound_presolve.upd.ub, stream), (std::vector<double>{4, 4, 4}));
+    });
+}
+
+// Integer p <= 1, binaries q and v, x free, y >= 0; rows x + p <= 0, q + v <= 1, v - x + y <= 0.
+// Fixing p bounds x, so the last row ends with no infinite term. Probing q then reaches that row
+// only through v, and must count x's infinite term again: y stays unbounded.
+TEST(presolve, multi_probe_restores_infinite_counts_between_probes)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  with_rows_problem(
+    {{1, 0, 0, 1, 0}, {0, 1, 1, 0, 0}, {0, 0, 1, -1, 1}},
+    {0, 1, 0},
+    {-inf, 0, 0, -inf, 0},
+    {1, 1, 1, inf, inf},
+    {var_t::INTEGER, var_t::INTEGER, var_t::INTEGER, var_t::CONTINUOUS, var_t::CONTINUOUS},
+    [inf](auto& problem, auto& solver) {
+      mip::bound_presolve_t<int, double> bound_presolve(solver.context);
+      bound_presolve.calculate_activity_on_problem_bounds(problem);
+      mip::multi_probe_t<int, double> multi_probe(solver.context);
+      multi_probe.root_min_activity_infinite_count =
+        make_span(bound_presolve.upd.min_activity_infinite_count);
+      multi_probe.root_max_activity_infinite_count =
+        make_span(bound_presolve.upd.max_activity_infinite_count);
+      const int p = 0, q = 1, y = 4;
+      multi_probe.solve_for_interval(problem, {p, {0.0, 0.0}, {0.0, 0.0}}, problem.handle_ptr);
+      multi_probe.solve_for_interval(problem, {q, {1.0, 1.0}, {1.0, 1.0}}, problem.handle_ptr);
+      auto stream = problem.handle_ptr->get_stream();
+      EXPECT_EQ(host_copy(multi_probe.upd_0.ub, stream)[y], inf);
+      EXPECT_EQ(host_copy(multi_probe.upd_1.ub, stream)[y], inf);
+    });
 }
 
 }  // namespace cuopt::mathematical_optimization::test

@@ -51,6 +51,7 @@ class bound_presolve_t {
                                 const std::vector<thrust::pair<i_t, f_t>>& var_probe_val_pairs,
                                 bool use_host_bounds = false);
 
+  template <bool count_infinite_terms>
   void calculate_activity(problem_t<i_t, f_t>& pb);
   void calculate_activity_on_problem_bounds(problem_t<i_t, f_t>& pb);
   bool calculate_bounds_update(problem_t<i_t, f_t>& pb);

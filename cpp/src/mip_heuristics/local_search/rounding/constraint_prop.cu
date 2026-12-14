@@ -117,8 +117,10 @@ template <typename i_t, typename f_t>
 __global__ void compute_implied_slack_consumption_per_var(
   typename problem_t<i_t, f_t>::view_t pb,
   raft::device_span<i_t> var_indices,
-  raft::device_span<typename type_2<f_t>::type> min_activity,
-  raft::device_span<typename type_2<f_t>::type> max_activity,
+  raft::device_span<f_t> min_activity,
+  raft::device_span<i_t> min_activity_infinite_count,
+  raft::device_span<f_t> max_activity,
+  raft::device_span<i_t> max_activity_infinite_count,
   raft::device_span<f_t> implied_var_slack_consumption,
   bool is_problem_ii,
   typename mip_solver_settings_t<i_t, f_t>::tolerances_t tols)
@@ -134,8 +136,8 @@ __global__ void compute_implied_slack_consumption_per_var(
   for (i_t i = threadIdx.x; i < var_degree; i += blockDim.x) {
     auto a        = pb.reverse_coefficients[var_offset + i];
     auto cnst_idx = pb.reverse_constraints[var_offset + i];
-    auto min_a    = min_activity_value(min_activity[cnst_idx]);
-    auto max_a    = max_activity_value(max_activity[cnst_idx]);
+    auto min_a = min_activity_value(min_activity[cnst_idx], min_activity_infinite_count[cnst_idx]);
+    auto max_a = max_activity_value(max_activity[cnst_idx], max_activity_infinite_count[cnst_idx]);
     auto cnstr_ub = pb.constraint_upper_bounds[cnst_idx];
     auto cnstr_lb = pb.constraint_lower_bounds[cnst_idx];
     // don't consider constraints that are infeasible
@@ -176,16 +178,15 @@ void constraint_prop_t<i_t, f_t>::sort_by_implied_slack_consumption(solution_t<i
   rmm::device_uvector<f_t> implied_slack_consumption_per_var(vars.size(),
                                                              sol.handle_ptr->get_stream());
   const i_t block_dim = 128;
-  auto min_activity   = selected_update ? make_span(multi_probe.upd_1.min_activity)
-                                        : make_span(multi_probe.upd_0.min_activity);
-  auto max_activity   = selected_update ? make_span(multi_probe.upd_1.max_activity)
-                                        : make_span(multi_probe.upd_0.max_activity);
+  auto& upd           = selected_update ? multi_probe.upd_1 : multi_probe.upd_0;
   compute_implied_slack_consumption_per_var<i_t, f_t>
     <<<vars.size(), block_dim, 0, sol.handle_ptr->get_stream().get()>>>(
       sol.problem_ptr->view(),
       vars,
-      min_activity,
-      max_activity,
+      make_span(upd.min_activity),
+      make_span(upd.min_activity_infinite_count),
+      make_span(upd.max_activity),
+      make_span(upd.max_activity_infinite_count),
       make_span(implied_slack_consumption_per_var),
       problem_ii,
       context.settings.get_tolerances());

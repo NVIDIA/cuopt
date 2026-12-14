@@ -40,6 +40,7 @@ class multi_probe_t {
     const std::tuple<i_t, std::pair<f_t, f_t>, std::pair<f_t, f_t>>& var_interval_vals,
     const raft::handle_t* handle_ptr);
 
+  template <bool count_infinite_terms>
   void calculate_activity(problem_t<i_t, f_t>& pb, const raft::handle_t* handle_ptr);
   bool calculate_bounds_update(problem_t<i_t, f_t>& pb, const raft::handle_t* handle_ptr);
   void set_updated_bounds(problem_t<i_t, f_t>& pb,
@@ -79,6 +80,10 @@ class multi_probe_t {
   double* local_iter_accumulator = nullptr;
   bool compute_stats             = true;
   bool init_changed_constraints  = true;
+  // Infinite counts on the problem bounds, restored with them; solve_for_interval recounts only
+  // the probed variable's rows.
+  raft::device_span<const i_t> root_min_activity_infinite_count;
+  raft::device_span<const i_t> root_max_activity_infinite_count;
   i_t infeas_constraints_count_0 = 0;
   i_t redund_constraints_count_0 = 0;
   i_t infeas_constraints_count_1 = 0;

@@ -40,6 +40,31 @@ inline __device__ void add_activity_term(f_t2& activity, f_t term)
   }
 }
 
+// A term that is finite again leaves the side's infinite count. A zero coefficient's term was NaN,
+// never counted.
+template <typename i_t, typename f_t>
+inline __device__ void subtract_now_finite_terms(
+  typename bounds_update_data_t<i_t, f_t>::view_t upd,
+  i_t cnst_idx,
+  i_t var_idx,
+  f_t coeff,
+  f_t min_term,
+  f_t max_term)
+{
+  if (coeff == 0) { return; }
+  const i_t var_change     = upd.var_state[var_idx];
+  const bool lb_now_finite = var_change == lb_became_finite || var_change == both_became_finite;
+  const bool ub_now_finite = var_change == ub_became_finite || var_change == both_became_finite;
+  if ((coeff > 0 ? lb_now_finite : ub_now_finite) && isfinite(min_term)) {
+    [[maybe_unused]] const i_t old_count = atomicSub(&upd.min_activity_infinite_count[cnst_idx], 1);
+    cuopt_assert(old_count > 0, "a counted infinite term became finite");
+  }
+  if ((coeff > 0 ? ub_now_finite : lb_now_finite) && isfinite(max_term)) {
+    [[maybe_unused]] const i_t old_count = atomicSub(&upd.max_activity_infinite_count[cnst_idx], 1);
+    cuopt_assert(old_count > 0, "a counted infinite term became finite");
+  }
+}
+
 template <typename f_t>
 inline __device__ bool accept_candidate_bound_update(f_t bound,
                                                      f_t abs_tol,
@@ -57,7 +82,8 @@ bound_candidate(f_t beta, f_t2 activity, f_t coeff, f_t own_bound, f_t no_candid
   return (beta - (activity.x - coeff * own_bound)) / coeff;
 }
 
-template <typename i_t, typename f_t, i_t BDIM>
+// A counting round recounts the infinite terms; later rounds keep the counts by decrements.
+template <typename i_t, typename f_t, i_t BDIM, bool count_infinite_terms>
 __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
                                      typename bounds_update_data_t<i_t, f_t>::view_t upd_0,
                                      typename bounds_update_data_t<i_t, f_t>::view_t upd_1)
@@ -79,53 +105,77 @@ __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
     auto coeff   = pb.coefficients[cnst_offset + i];
     auto var_idx = pb.variables[cnst_offset + i];
     if (changed_0) {
-      auto var_lb_0 = upd_0.lb[var_idx];
-      auto var_ub_0 = upd_0.ub[var_idx];
-      add_activity_term(min_act_0, min_act_of_var(coeff, var_lb_0, var_ub_0));
-      add_activity_term(max_act_0, max_act_of_var(coeff, var_lb_0, var_ub_0));
+      auto var_lb_0   = upd_0.lb[var_idx];
+      auto var_ub_0   = upd_0.ub[var_idx];
+      auto min_term_0 = min_act_of_var(coeff, var_lb_0, var_ub_0);
+      auto max_term_0 = max_act_of_var(coeff, var_lb_0, var_ub_0);
+      add_activity_term(min_act_0, min_term_0);
+      add_activity_term(max_act_0, max_term_0);
+      if constexpr (!count_infinite_terms) {
+        subtract_now_finite_terms<i_t, f_t>(
+          upd_0, cnst_idx, var_idx, coeff, min_term_0, max_term_0);
+      }
       atomicExch(&upd_0.changed_variables[var_idx], 1);
     }
     if (changed_1) {
-      auto var_lb_1 = upd_1.lb[var_idx];
-      auto var_ub_1 = upd_1.ub[var_idx];
-      add_activity_term(min_act_1, min_act_of_var(coeff, var_lb_1, var_ub_1));
-      add_activity_term(max_act_1, max_act_of_var(coeff, var_lb_1, var_ub_1));
+      auto var_lb_1   = upd_1.lb[var_idx];
+      auto var_ub_1   = upd_1.ub[var_idx];
+      auto min_term_1 = min_act_of_var(coeff, var_lb_1, var_ub_1);
+      auto max_term_1 = max_act_of_var(coeff, var_lb_1, var_ub_1);
+      add_activity_term(min_act_1, min_term_1);
+      add_activity_term(max_act_1, max_term_1);
+      if constexpr (!count_infinite_terms) {
+        subtract_now_finite_terms<i_t, f_t>(
+          upd_1, cnst_idx, var_idx, coeff, min_term_1, max_term_1);
+      }
       atomicExch(&upd_1.changed_variables[var_idx], 1);
     }
   }
   if (changed_0) {
     min_act_0.x = BlockReduce(temp_storage).Sum(min_act_0.x);
     __syncthreads();
-    min_act_0.y = BlockReduce(temp_storage).Sum(min_act_0.y);
-    __syncthreads();
     max_act_0.x = BlockReduce(temp_storage).Sum(max_act_0.x);
-    __syncthreads();
-    max_act_0.y = BlockReduce(temp_storage).Sum(max_act_0.y);
+    if constexpr (count_infinite_terms) {
+      __syncthreads();
+      min_act_0.y = BlockReduce(temp_storage).Sum(min_act_0.y);
+      __syncthreads();
+      max_act_0.y = BlockReduce(temp_storage).Sum(max_act_0.y);
+    }
     __syncthreads();
   }
   if (changed_1) {
     min_act_1.x = BlockReduce(temp_storage).Sum(min_act_1.x);
     __syncthreads();
-    min_act_1.y = BlockReduce(temp_storage).Sum(min_act_1.y);
-    __syncthreads();
     max_act_1.x = BlockReduce(temp_storage).Sum(max_act_1.x);
-    __syncthreads();
-    max_act_1.y = BlockReduce(temp_storage).Sum(max_act_1.y);
+    if constexpr (count_infinite_terms) {
+      __syncthreads();
+      min_act_1.y = BlockReduce(temp_storage).Sum(min_act_1.y);
+      __syncthreads();
+      max_act_1.y = BlockReduce(temp_storage).Sum(max_act_1.y);
+    }
   }
 
   if (threadIdx.x == 0) {
     if (changed_0) {
-      upd_0.min_activity[cnst_idx] = min_act_0;
-      upd_0.max_activity[cnst_idx] = max_act_0;
+      upd_0.min_activity[cnst_idx] = min_act_0.x;
+      upd_0.max_activity[cnst_idx] = max_act_0.x;
+      if constexpr (count_infinite_terms) {
+        upd_0.min_activity_infinite_count[cnst_idx] = i_t(min_act_0.y);
+        upd_0.max_activity_infinite_count[cnst_idx] = i_t(max_act_0.y);
+      }
     }
     if (changed_1) {
-      upd_1.min_activity[cnst_idx] = min_act_1;
-      upd_1.max_activity[cnst_idx] = max_act_1;
+      upd_1.min_activity[cnst_idx] = min_act_1.x;
+      upd_1.max_activity[cnst_idx] = max_act_1.x;
+      if constexpr (count_infinite_terms) {
+        upd_1.min_activity_infinite_count[cnst_idx] = i_t(min_act_1.y);
+        upd_1.max_activity_infinite_count[cnst_idx] = i_t(max_act_1.y);
+      }
     }
   }
 }
 
-template <typename i_t, typename f_t, i_t BDIM>
+template <typename i_t, typename f_t, i_t BDIM, bool count_infinite_terms>
 __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
                                      typename bounds_update_data_t<i_t, f_t>::view_t upd)
 {
@@ -140,25 +190,36 @@ __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
   if (upd.changed_constraints[cnst_idx] == 0) { return; }
 
   for (i_t i = threadIdx.x; i < cnst_degree; i += blockDim.x) {
-    auto coeff   = pb.coefficients[cnst_offset + i];
-    auto var_idx = pb.variables[cnst_offset + i];
-    auto var_lb  = upd.lb[var_idx];
-    auto var_ub  = upd.ub[var_idx];
-    add_activity_term(min_act, min_act_of_var(coeff, var_lb, var_ub));
-    add_activity_term(max_act, max_act_of_var(coeff, var_lb, var_ub));
+    auto coeff    = pb.coefficients[cnst_offset + i];
+    auto var_idx  = pb.variables[cnst_offset + i];
+    auto var_lb   = upd.lb[var_idx];
+    auto var_ub   = upd.ub[var_idx];
+    auto min_term = min_act_of_var(coeff, var_lb, var_ub);
+    auto max_term = max_act_of_var(coeff, var_lb, var_ub);
+    add_activity_term(min_act, min_term);
+    add_activity_term(max_act, max_term);
+    if constexpr (!count_infinite_terms) {
+      subtract_now_finite_terms<i_t, f_t>(upd, cnst_idx, var_idx, coeff, min_term, max_term);
+    }
     atomicExch(&upd.changed_variables[var_idx], 1);
   }
   min_act.x = BlockReduce(temp_storage).Sum(min_act.x);
   __syncthreads();
-  min_act.y = BlockReduce(temp_storage).Sum(min_act.y);
-  __syncthreads();
   max_act.x = BlockReduce(temp_storage).Sum(max_act.x);
-  __syncthreads();
-  max_act.y = BlockReduce(temp_storage).Sum(max_act.y);
+  if constexpr (count_infinite_terms) {
+    __syncthreads();
+    min_act.y = BlockReduce(temp_storage).Sum(min_act.y);
+    __syncthreads();
+    max_act.y = BlockReduce(temp_storage).Sum(max_act.y);
+  }
 
   if (threadIdx.x == 0) {
-    upd.min_activity[cnst_idx] = min_act;
-    upd.max_activity[cnst_idx] = max_act;
+    upd.min_activity[cnst_idx] = min_act.x;
+    upd.max_activity[cnst_idx] = max_act.x;
+    if constexpr (count_infinite_terms) {
+      upd.min_activity_infinite_count[cnst_idx] = i_t(min_act.y);
+      upd.max_activity_infinite_count[cnst_idx] = i_t(max_act.y);
+    }
   }
 }
 
@@ -203,11 +264,12 @@ inline __device__ thrust::pair<f_t, f_t> update_bounds_per_cnst(
   thrust::pair<f_t, f_t> bnd,
   thrust::pair<f_t, f_t> old_bnd)
 {
-  const auto min_act = upd.min_activity[cnst_idx];
-  const auto max_act = upd.max_activity[cnst_idx];
+  using f_t2         = typename type_2<f_t>::type;
+  const f_t2 min_act = {upd.min_activity[cnst_idx], f_t(upd.min_activity_infinite_count[cnst_idx])};
+  const f_t2 max_act = {upd.max_activity[cnst_idx], f_t(upd.max_activity_infinite_count[cnst_idx])};
   // don't propagate over constraints that are infeasible
-  if (check_infeasibility<i_t, f_t>(min_activity_value(min_act),
-                                    max_activity_value(max_act),
+  if (check_infeasibility<i_t, f_t>(min_activity_value(min_act.x, min_act.y),
+                                    max_activity_value(max_act.x, max_act.y),
                                     cnst_lb,
                                     cnst_ub,
                                     pb.tolerances.absolute_tolerance,
@@ -255,6 +317,13 @@ inline __device__ bool write_updated_bounds(typename problem_t<i_t, f_t>::view_t
 
   if (lb_updated) { upd.lb[var_idx] = new_lb; }
   if (ub_updated) { upd.ub[var_idx] = new_ub; }
+  const bool lb_now_finite = lb_updated && isinf(thrust::get<0>(old_bnd)) && isfinite(new_lb);
+  const bool ub_now_finite = ub_updated && isinf(thrust::get<1>(old_bnd)) && isfinite(new_ub);
+  if (lb_now_finite || ub_now_finite) {
+    upd.var_state[var_idx] = lb_now_finite && ub_now_finite ? both_became_finite
+                             : lb_now_finite                ? lb_became_finite
+                                                            : ub_became_finite;
+  }
 
   if (lb_updated || ub_updated) { atomicAdd(upd.bounds_changed, 1); }
   // bounds_changed tracks the number of significantly changed bounds, we want any small change to
@@ -381,6 +450,8 @@ __global__ void update_bounds_kernel(typename problem_t<i_t, f_t>::view_t pb,
   bool is_int    = (pb.variable_types[var_idx] == var_t::INTEGER);
 
   auto old_bnd = thrust::make_pair(upd.lb[var_idx], upd.ub[var_idx]);
+  // The rows read this round's state in calc_activity_kernel before this launch.
+  if (threadIdx.x == 0) { upd.var_state[var_idx] = no_candidate; }
 
   // if it is a set variable then don't propagate the bound
   // consider continuous vars as set if their bounds cross or equal
@@ -407,6 +478,11 @@ __global__ void update_bounds_kernel(typename problem_t<i_t, f_t>::view_t pb,
 
   auto old_bnd_0 = thrust::make_pair(upd_0.lb[var_idx], upd_0.ub[var_idx]);
   auto old_bnd_1 = thrust::make_pair(upd_1.lb[var_idx], upd_1.ub[var_idx]);
+  // The rows read this round's state in calc_activity_kernel before this launch.
+  if (threadIdx.x == 0) {
+    upd_0.var_state[var_idx] = no_candidate;
+    upd_1.var_state[var_idx] = no_candidate;
+  }
 
   // if it is a set variable then don't propagate the bound
   // consider continuous vars as set if their bounds cross or equal

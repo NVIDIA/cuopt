@@ -208,14 +208,15 @@ void inline insert_current_probing_to_cache(i_t var_idx,
 }
 
 template <typename i_t, typename f_t>
-__global__ void compute_min_slack_per_var(
-  typename problem_t<i_t, f_t>::view_t pb,
-  raft::device_span<typename type_2<f_t>::type> min_activity,
-  raft::device_span<typename type_2<f_t>::type> max_activity,
-  raft::device_span<f_t> var_slack,
-  raft::device_span<bool> different_coefficient,
-  raft::device_span<f_t> max_excess_per_var,
-  raft::device_span<i_t> max_n_violated_per_constraint)
+__global__ void compute_min_slack_per_var(typename problem_t<i_t, f_t>::view_t pb,
+                                          raft::device_span<f_t> min_activity,
+                                          raft::device_span<i_t> min_activity_infinite_count,
+                                          raft::device_span<f_t> max_activity,
+                                          raft::device_span<i_t> max_activity_infinite_count,
+                                          raft::device_span<f_t> var_slack,
+                                          raft::device_span<bool> different_coefficient,
+                                          raft::device_span<f_t> max_excess_per_var,
+                                          raft::device_span<i_t> max_n_violated_per_constraint)
 {
   i_t var_idx           = pb.integer_indices[blockIdx.x];
   i_t var_offset        = pb.reverse_offsets[var_idx];
@@ -230,8 +231,8 @@ __global__ void compute_min_slack_per_var(
     auto a = pb.reverse_coefficients[var_offset + i];
     if (std::signbit(a) != std::signbit(first_coeff)) { different_coeff = true; }
     auto cnst_idx = pb.reverse_constraints[var_offset + i];
-    auto min_a    = min_activity_value(min_activity[cnst_idx]);
-    auto max_a    = max_activity_value(max_activity[cnst_idx]);
+    auto min_a = min_activity_value(min_activity[cnst_idx], min_activity_infinite_count[cnst_idx]);
+    auto max_a = max_activity_value(max_activity[cnst_idx], max_activity_infinite_count[cnst_idx]);
     auto cnstr_ub = pb.constraint_upper_bounds[cnst_idx];
     auto cnstr_lb = pb.constraint_lower_bounds[cnst_idx];
     min_a -= (a < 0) ? a * ub : a * lb;
@@ -268,8 +269,8 @@ __global__ void compute_min_slack_per_var(
   for (i_t i = threadIdx.x; i < var_degree; i += blockDim.x) {
     auto a        = pb.reverse_coefficients[var_offset + i];
     auto cnst_idx = pb.reverse_constraints[var_offset + i];
-    auto min_a    = min_activity_value(min_activity[cnst_idx]);
-    auto max_a    = max_activity_value(max_activity[cnst_idx]);
+    auto min_a = min_activity_value(min_activity[cnst_idx], min_activity_infinite_count[cnst_idx]);
+    auto max_a = max_activity_value(max_activity[cnst_idx], max_activity_infinite_count[cnst_idx]);
     auto cnstr_ub = pb.constraint_upper_bounds[cnst_idx];
     auto cnstr_lb = pb.constraint_lower_bounds[cnst_idx];
     min_a -= (a < 0) ? a * ub : a * lb;
@@ -344,7 +345,9 @@ inline std::vector<i_t> compute_prioritized_integer_indices(
     <<<problem.n_integer_vars, 128, 0, problem.handle_ptr->get_stream().get()>>>(
       problem.view(),
       make_span(bound_presolve.upd.min_activity),
+      make_span(bound_presolve.upd.min_activity_infinite_count),
       make_span(bound_presolve.upd.max_activity),
+      make_span(bound_presolve.upd.max_activity_infinite_count),
       make_span(min_slack_per_var),
       make_span(different_coefficient),
       make_span(max_excess_per_var),
@@ -931,12 +934,20 @@ bool compute_probing_cache(bound_presolve_t<i_t, f_t>& bound_presolve,
 
   std::vector<double> iter_accum_pool(num_tasks, 0.0);
 
+  // The probes restore these infinite counts with the problem bounds.
+  bound_presolve.resize(problem);
+  bound_presolve.calculate_activity_on_problem_bounds(problem);
+
   // Initialize multi_probe_presolve_pool
   for (size_t i = 0; i < num_tasks; i++) {
     multi_probe_presolve_pool.emplace_back(bound_presolve.context);
     multi_probe_presolve_pool[i].resize(problem);
     multi_probe_presolve_pool[i].compute_stats          = true;
     multi_probe_presolve_pool[i].local_iter_accumulator = &iter_accum_pool[i];
+    multi_probe_presolve_pool[i].root_min_activity_infinite_count =
+      make_span(bound_presolve.upd.min_activity_infinite_count);
+    multi_probe_presolve_pool[i].root_max_activity_infinite_count =
+      make_span(bound_presolve.upd.max_activity_infinite_count);
   }
 
   // Atomic variables for tracking progress
@@ -1013,6 +1024,7 @@ bool compute_probing_cache(bound_presolve_t<i_t, f_t>& bound_presolve,
     work_used = iters_done * iter_cost + (double)probes_done * probe_cost;
 
     apply_modification_queue_to_problem(modification_vector_pool, problem);
+    bound_presolve.calculate_activity_on_problem_bounds(problem);
     // copy host bounds again, because we changed some problem bounds
     raft::copy(h_var_bounds.data(),
                problem.variable_bounds.data(),

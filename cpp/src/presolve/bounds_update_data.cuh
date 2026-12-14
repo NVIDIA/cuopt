@@ -17,43 +17,53 @@
 
 namespace cuopt::mathematical_optimization::mip {
 
-template <typename f_t2>
-inline __host__ __device__ auto min_activity_value(const f_t2& activity) -> decltype(activity.x)
+template <typename i_t, typename f_t>
+inline __host__ __device__ f_t min_activity_value(f_t finite_sum, i_t infinite_count)
 {
-  using f_t = decltype(activity.x);
-  return activity.y > 0 ? -std::numeric_limits<f_t>::infinity() : activity.x;
-}
-
-template <typename f_t2>
-inline __host__ __device__ auto max_activity_value(const f_t2& activity) -> decltype(activity.x)
-{
-  using f_t = decltype(activity.x);
-  return activity.y > 0 ? std::numeric_limits<f_t>::infinity() : activity.x;
+  return infinite_count > 0 ? -std::numeric_limits<f_t>::infinity() : finite_sum;
 }
 
 template <typename i_t, typename f_t>
-struct bounds_update_data_t {
-  using f_t2 = typename type_2<f_t>::type;
+inline __host__ __device__ f_t max_activity_value(f_t finite_sum, i_t infinite_count)
+{
+  return infinite_count > 0 ? std::numeric_limits<f_t>::infinity() : finite_sum;
+}
 
+enum var_state_t : int {
+  no_candidate       = 0,
+  has_candidate      = 1,
+  ub_became_finite   = 2,
+  lb_became_finite   = 3,
+  both_became_finite = 4,
+};
+
+template <typename i_t, typename f_t>
+struct bounds_update_data_t {
   rmm::device_scalar<i_t> bounds_changed;
-  rmm::device_uvector<f_t2> min_activity;
-  rmm::device_uvector<f_t2> max_activity;
+  rmm::device_uvector<f_t> min_activity;
+  rmm::device_uvector<i_t> min_activity_infinite_count;
+  rmm::device_uvector<f_t> max_activity;
+  rmm::device_uvector<i_t> max_activity_infinite_count;
   rmm::device_uvector<f_t> lb;
   rmm::device_uvector<f_t> ub;
   rmm::device_uvector<i_t> changed_constraints;
   rmm::device_uvector<i_t> next_changed_constraints;
   rmm::device_uvector<i_t> changed_variables;
+  rmm::device_uvector<i_t> var_state;
   f_t candidate_bound_scale;
 
   struct view_t {
     i_t* bounds_changed;
-    raft::device_span<f_t2> min_activity;
-    raft::device_span<f_t2> max_activity;
+    raft::device_span<f_t> min_activity;
+    raft::device_span<i_t> min_activity_infinite_count;
+    raft::device_span<f_t> max_activity;
+    raft::device_span<i_t> max_activity_infinite_count;
     raft::device_span<f_t> lb;
     raft::device_span<f_t> ub;
     raft::device_span<i_t> changed_constraints;
     raft::device_span<i_t> next_changed_constraints;
     raft::device_span<i_t> changed_variables;
+    raft::device_span<i_t> var_state;  // a var_state_t
     f_t candidate_bound_scale;
   };
 
