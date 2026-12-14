@@ -5,7 +5,7 @@
  */
 /* clang-format on */
 
-#include <branch_and_bound/lns.cuh>
+#include <branch_and_bound/recursive_submip.cuh>
 
 #include <branch_and_bound/branch_and_bound.hpp>
 #include <branch_and_bound/fractional.hpp>

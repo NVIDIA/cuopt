@@ -37,7 +37,7 @@
 
 #include <branch_and_bound/diving_heuristics.hpp>
 #include <branch_and_bound/heuristic_worker.hpp>
-#include <branch_and_bound/lns.cuh>
+#include <branch_and_bound/recursive_submip.cuh>
 #include <branch_and_bound/root_heuristics.hpp>
 #include <presolve/third_party_presolve.hpp>
 
