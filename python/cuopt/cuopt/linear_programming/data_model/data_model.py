@@ -289,6 +289,12 @@ class DataModel(data_model_wrapper.DataModel):
         """
         super().update_rhs(b)
 
+    def clear_barrier_cache(self):
+        """
+        Release the barrier cache so the next solve runs in full.
+        """
+        super().clear_barrier_cache()
+
     @catch_cuopt_exception
     def set_objective_scaling_factor(self, objective_scaling_factor):
         """
