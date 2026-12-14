@@ -4,10 +4,13 @@
  */
 
 #include <pdlp/distributed_pdlp/multi_gpu_engine.hpp>
+#include <pdlp/distributed_pdlp/nccl_helpers.hpp>
 #include <pdlp/pdlp.cuh>
 
 #include <cuopt/error.hpp>
 
+#include <cuda/experimental/mgmn/nccl_communicators>
+#include <cuda/std/functional>
 #include <cuda/stream>
 #include <raft/core/device_setter.hpp>
 
@@ -37,18 +40,17 @@ multi_gpu_engine_t<i_t, f_t>::multi_gpu_engine_t(
   std::vector<int> devices(nb_parts);
   std::iota(devices.begin(), devices.end(), 0);
 
-  // Create NCCL Comms, then immediately wrap each in a RAII owner so they are
-  // destroyed on any exception (e.g. a shard ctor throwing) before being
-  // handed off to a shard.
-  std::vector<nccl_comm_unique_ptr_t> comms;
+  // Create NCCL communicators, then immediately wrap each in CCCL's RAII
+  // nccl_communicator so they are destroyed on any exception (e.g. a shard ctor
+  // throwing) before being handed off to a shard.
+  std::vector<cuda::experimental::mgmn::nccl_communicator> comms;
   comms.reserve(nb_parts);
   std::vector<ncclComm_t> raw_comms(nb_parts, nullptr);
-  cuopt_expects(ncclCommInitAll(raw_comms.data(), nb_parts, devices.data()) == ncclSuccess,
-                error_type_t::RuntimeError,
-                "ncclCommInitAll failed");
+  CUOPT_NCCL_TRY(ncclCommInitAll(raw_comms.data(), nb_parts, devices.data()));
 
   for (int r = 0; r < nb_parts; ++r) {
-    comms.emplace_back(raw_comms[r], nccl_comm_deleter_t{devices[r]});
+    comms.emplace_back(
+      cuda::experimental::mgmn::nccl_communicator::from_native_handle(raw_comms[r]));
   }
 
   // 3. Construct one shard per rank, pinned to its device. Ownership of each
@@ -178,34 +180,27 @@ void multi_gpu_engine_t<i_t, f_t>::halo_exchange_bufs_impl(
   });
 
   // Step 2: matched send / recv across the whole topology in one NCCL group.
-  CUOPT_NCCL_TRY(ncclGroupStart());
-  for_each_shard([&](auto& s, int r) {
-    auto const& ax = axes[r];
-    for (int peer = 0; peer < nb; ++peer) {
-      if (peer == r) continue;
-      CUOPT_NCCL_TRY(ncclSend(ax.send_buf[peer].data(),
-                              ax.send_buf[peer].size(),
-                              nccl_data_type<f_t>(),
-                              peer,
-                              s.comm.get(),
-                              s.stream.value()));
-    }
-  });
-  for_each_shard([&](auto& s, int r) {
-    auto const& ax = axes[r];
-    auto x         = bufs[r];
-    for (int peer = 0; peer < nb; ++peer) {
-      if (peer == r) continue;
-      f_t* recv_ptr = x.data() + ax.owned_size + ax.recv_offsets[peer];
-      CUOPT_NCCL_TRY(ncclRecv(recv_ptr,
-                              static_cast<size_t>(ax.recv_counts[peer]),
-                              nccl_data_type<f_t>(),
-                              peer,
-                              s.comm.get(),
-                              s.stream.value()));
-    }
-  });
-  CUOPT_NCCL_TRY(ncclGroupEnd());
+  {
+    // Scoped ncclGroup[Start/End]()
+    auto group = shards.front()->comm.group_guard();
+    for_each_shard([&](auto& s, int r) {
+      auto const& ax = axes[r];
+      for (int peer = 0; peer < nb; ++peer) {
+        if (peer == r) continue;
+        s.comm.send(group, ax.send_buf[peer].data(), ax.send_buf[peer].size(), peer, s.stream);
+      }
+    });
+    for_each_shard([&](auto& s, int r) {
+      auto const& ax = axes[r];
+      auto x         = bufs[r];
+      for (int peer = 0; peer < nb; ++peer) {
+        if (peer == r) continue;
+        f_t* recv_ptr = x.data() + ax.owned_size + ax.recv_offsets[peer];
+        s.comm.recv(
+          group, recv_ptr, static_cast<std::size_t>(ax.recv_counts[peer]), peer, s.stream);
+      }
+    });
+  }
 }
 
 template <typename i_t, typename f_t>
@@ -311,18 +306,11 @@ void multi_gpu_engine_t<i_t, f_t>::allreduce_sum_inplace_bufs(
                 "allreduce_sum_inplace_bufs: scalars.size() must equal shards.size()");
   if (nb == 0) return;
 
-  CUOPT_NCCL_TRY(ncclGroupStart());
+  auto group = shards.front()->comm.group_guard();
   for_each_shard([&](auto& s, int r) {
     f_t* p = scalars[r].data_handle();
-    CUOPT_NCCL_TRY(ncclAllReduce(p,
-                                 p,
-                                 /*count=*/1,
-                                 nccl_data_type<f_t>(),
-                                 ncclSum,
-                                 s.comm.get(),
-                                 s.stream.value()));
+    s.comm.all_reduce(group, p, p, /*count=*/1, cuda::std::plus<>{}, s.stream);
   });
-  CUOPT_NCCL_TRY(ncclGroupEnd());
 }
 
 template <typename i_t, typename f_t>

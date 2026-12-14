@@ -4,7 +4,6 @@
  */
 #pragma once
 
-#include <pdlp/distributed_pdlp/nccl_helpers.hpp>
 #include <pdlp/distributed_pdlp/rank_data.hpp>
 #include <utilities/macros.cuh>
 
@@ -13,12 +12,11 @@
 #include <cuopt/mathematical_optimization/pdlp/solver_settings.hpp>
 #include <mip_heuristics/problem/problem.cuh>
 
+#include <cuda/experimental/mgmn/nccl_communicators>
 #include <raft/core/device_setter.hpp>
 #include <raft/core/handle.hpp>
 #include <rmm/cuda_stream.hpp>
 #include <rmm/device_uvector.hpp>
-
-#include <nccl.h>
 
 #include <memory>
 #include <optional>
@@ -32,19 +30,6 @@ namespace cuopt::mathematical_optimization::pdlp {
 template <typename i_t, typename f_t>
 class pdlp_solver_t;
 
-// RAII deleter for ncclComm_t; sets the right device before destroy.
-struct nccl_comm_deleter_t {
-  int device_id{-1};
-  void operator()(ncclComm* comm) const noexcept
-  {
-    if (comm == nullptr) return;
-    cuopt_assert(device_id >= 0, "nccl_comm_deleter_t: device_id not set");
-    raft::device_setter guard(device_id);
-    CUOPT_NCCL_TRY_NO_THROW(ncclCommDestroy(comm));
-  }
-};
-using nccl_comm_unique_ptr_t = std::unique_ptr<ncclComm, nccl_comm_deleter_t>;
-
 template <typename i_t, typename f_t>
 struct pdlp_shard_t {
   // Out-of-line (in shard.cu) because pdlp_solver_t is incomplete here.
@@ -57,7 +42,7 @@ struct pdlp_shard_t {
   template <typename index_t>
   pdlp_shard_t(int device_id,
                rank_data_t<i_t, f_t>&& rd,
-               nccl_comm_unique_ptr_t&& comm,
+               cuda::experimental::mgmn::nccl_communicator&& comm,
                io::mps_data_model_t<index_t, f_t> const& mps,
                pdlp_solver_settings_t<i_t, f_t> const& settings);
 
@@ -67,13 +52,13 @@ struct pdlp_shard_t {
   int device_id{-1};
   rmm::cuda_stream stream;
   raft::handle_t handle;
-  nccl_comm_unique_ptr_t comm;
+  cuda::experimental::mgmn::nccl_communicator comm;
   rank_data_t<i_t, f_t> rank_data;
   optimization_problem_t<i_t, f_t> opt_problem;
   std::optional<mip::problem_t<i_t, f_t>> sub_problem;
   std::unique_ptr<pdlp_solver_t<i_t, f_t>> sub_pdlp;
 
-  // var_send_indices_d[peer] : local indices into primal vector to gather and ncclSend
+  // var_send_indices_d[peer] : local indices into primal vector to gather and send
   // var_send_buf_d    [peer] : staging buffer for outgoing variable values
   // cstr_send_indices_d/cstr_send_buf_d : same, for dual vector
   std::vector<rmm::device_uvector<i_t>> var_send_indices_d;
