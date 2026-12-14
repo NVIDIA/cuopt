@@ -29,6 +29,15 @@ project(
         LANGUAGES CXX CUDA C
 )
 
+# Find CMake packages provided by installed wheels.
+find_package(Python COMPONENTS Interpreter)
+if(Python_FOUND)
+  include(${rapids-cmake-dir}/cython-core/find_prefix_paths.cmake)
+  rapids_cython_find_prefix_paths("${Python_EXECUTABLE}" wheel_prefix_paths)
+  set_property(GLOBAL PROPERTY FIND_LIBRARY_USE_LIB64_PATHS TRUE)
+  list(APPEND CMAKE_PREFIX_PATH ${wheel_prefix_paths})
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_STANDARD 20)
@@ -230,7 +239,7 @@ message(VERBOSE "cuOpt: OpenMP found in ${OpenMP_CXX_INCLUDE_DIRS}")
 # MPS/QPS parser supports compressed inputs via bzip2, zlib and lz4
 option(CUOPT_PARSER_WITH_BZIP2 "Build MPS parser with bzip2 decompression" ON)
 option(CUOPT_PARSER_WITH_ZLIB "Build MPS parser with zlib decompression" ON)
-option(CUOPT_PARSER_WITH_LZ4 "Build experimental fast MPS parser with LZ4 decompression" ON)
+option(CUOPT_PARSER_WITH_LZ4 "Build parallel MPS parser with LZ4 decompression" ON)
 if (CUOPT_PARSER_WITH_BZIP2)
     find_package(BZip2 REQUIRED)
     add_compile_definitions(MPS_PARSER_WITH_BZIP2)
@@ -240,7 +249,7 @@ if (CUOPT_PARSER_WITH_ZLIB)
     add_compile_definitions(MPS_PARSER_WITH_ZLIB)
 endif ()
 if (CUOPT_PARSER_WITH_LZ4)
-    # No headers or link target needed; the experimental reader loads one liblz4 symbol at runtime.
+    # No headers or link target needed; the parallel reader loads one liblz4 symbol at runtime.
     add_compile_definitions(MPS_PARSER_WITH_LZ4)
 endif ()
 

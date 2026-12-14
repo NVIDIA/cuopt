@@ -69,7 +69,6 @@ jobs:
       packages: read
       pull-requests: read
     needs: [build-details]
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/conda-cpp-build.yaml@release/26.12
     with:
       build_type: ${{ inputs.build_type || 'branch' }}
@@ -97,7 +96,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/custom-job.yaml@release/26.12
     strategy:
       fail-fast: false
@@ -177,8 +175,6 @@ jobs:
       # 'inputs' context at all, so fall back to github.sha or the retained bundle name ends
       # in a trailing "-" with nothing after it.
       source-git-sha: ${{ inputs.sha || github.sha }}
-      # false = validate + drop (safe). true = stage PENDING for manual publish.
-      stage-for-maven-central-publish: true
 
   java-build:
     needs: cpp-build
@@ -188,7 +184,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/custom-job.yaml@release/26.12
     with:
       build_type: ${{ inputs.build_type || 'branch' }}
@@ -209,7 +204,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/conda-python-build.yaml@release/26.12
     with:
       build_type: ${{ inputs.build_type || 'branch' }}
@@ -247,7 +241,6 @@ jobs:
       pull-requests: read
     # Links against the client/mathopt/routing wheels' installed .so's instead of recompiling them.
     needs: [build-details, wheel-build-libcuopt-client, wheel-build-libcuopt-mathopt, wheel-build-libcuopt-routing]
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       build_type: ${{ inputs.build_type || 'branch' }}
@@ -289,7 +282,6 @@ jobs:
       packages: read
       pull-requests: read
     needs: [build-details]
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       build_type: ${{ inputs.build_type || 'branch' }}
@@ -335,7 +327,6 @@ jobs:
       pull-requests: read
     # Links against the client wheel's installed libcuopt_client.so instead of recompiling it.
     needs: [build-details, wheel-build-libcuopt-client]
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       build_type: ${{ inputs.build_type || 'branch' }}
@@ -378,7 +369,6 @@ jobs:
       pull-requests: read
     # Links against the client wheel's installed libcuopt_client.so instead of recompiling it.
     needs: [build-details, wheel-build-libcuopt-client]
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       build_type: ${{ inputs.build_type || 'branch' }}
@@ -425,7 +415,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       build_type: ${{ inputs.build_type || 'branch' }}
@@ -468,7 +457,6 @@ jobs:
       packages: read
       pull-requests: read
     needs: [build-details]
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       build_type: ${{ inputs.build_type || 'branch' }}
@@ -519,7 +507,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/custom-job.yaml@release/26.12
     strategy:
       fail-fast: false
@@ -543,7 +530,6 @@ jobs:
       packages: read
       pull-requests: read
     needs: [build-details]
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       build_type: ${{ inputs.build_type || 'branch' }}
