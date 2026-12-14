@@ -108,8 +108,9 @@ Example Response (build time varies by machine):
    Expected return = 0.058749
    Constant in objective = 0.0
 
-A constraint or objective stores its own copy of the expression when it is
-added, so changing the expression afterwards does not change the problem.
+A constraint takes its own copy of the expression when it is created, so the
+same ``LinearExpression`` object can be reused to build the next constraint
+without affecting the ones already created.
 
 Re-solving After Changing the Objective
 ---------------------------------------

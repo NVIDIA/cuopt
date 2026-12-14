@@ -103,9 +103,9 @@ Building Large Models
 ``plus`` and ``minus`` copy the whole expression on every call, so summing many
 terms with them takes time proportional to the square of the number of terms. For
 large models, use the in-place methods on ``LinearExpression`` and the bulk
-methods on ``Problem``. Expressions, constraints, and the objective are copied
-when they are added to a problem, so changing an expression afterwards does not
-change the problem.
+methods on ``Problem``. A constraint takes its own copy of its expression when it
+is created, so the same ``LinearExpression`` object can be reused to build the
+next constraint without affecting the ones already created.
 
 ``LinearExpression``
 ~~~~~~~~~~~~~~~~~~~~
@@ -237,7 +237,8 @@ Creates one linear constraint per expression and returns them in the same
 order. Constraint ``i`` is ``expressions[i] senses[i] rhs[i]``. A constant term
 in an expression moves to the right-hand side, as it does for a single
 ``addConstraint``. ``names`` can be ``null`` for empty names. Each constraint
-keeps its own copy of its expression.
+takes its own copy of its expression, so the expression objects can be reused
+afterwards.
 
 The call is all or nothing. It throws ``IllegalArgumentException`` and adds no
 constraints if:

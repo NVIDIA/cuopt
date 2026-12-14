@@ -30,10 +30,6 @@ public class InPlaceExpressions {
       problem.addConstraint(budget.le(1.0), "budget");
       problem.setObjective(expectedReturn, ObjectiveSense.MAXIMIZE);
 
-      // The problem keeps its own copy, so editing an expression afterwards does not change it.
-      budget.addTerm(weight[0], 1000.0);
-      expectedReturn.addConstant(1000.0);
-
       double buildMillis = (System.nanoTime() - start) / 1e6;
       System.out.printf("Built %d variables in %.0f ms%n", assets, buildMillis);
 
