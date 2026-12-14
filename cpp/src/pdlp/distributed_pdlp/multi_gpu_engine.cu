@@ -49,8 +49,7 @@ multi_gpu_engine_t<i_t, f_t>::multi_gpu_engine_t(
   CUOPT_NCCL_TRY(ncclCommInitAll(raw_comms.data(), nb_parts, devices.data()));
 
   for (int r = 0; r < nb_parts; ++r) {
-    comms.emplace_back(
-      cudax::mgmn::nccl_communicator::from_native_handle(raw_comms[r]));
+    comms.emplace_back(cudax::mgmn::nccl_communicator::from_native_handle(raw_comms[r]));
   }
 
   // 3. Construct one shard per rank, pinned to its device. Ownership of each
