@@ -317,7 +317,7 @@ AI-assisted contributions are welcome and must meet the same requirements as oth
 - **You are responsible:** Review and understand the change before submission. Be able to explain it. For submissions from a bot or agent account, identify the responsible human.
 - **Verify correctness:** AI-generated code may contain bugs or security issues. Run the applicable tests and review the diff carefully.
 - **No AI-generated sensitive content:** Do not use AI to generate security policies, legal, or license text.
-- **Disclose AI assistance:** If you used AI, name the tool and briefly describe what it helped with. Include this note in the pull request description.
+- **Disclose AI assistance:** If you used AI, name the agent and model, in the pull request description. Reviewers use it during review; it can be dropped once the PR is ready to merge.
 - **Own review responses:** Review AI-assisted replies before posting them. You remain responsible for their content and your review decisions.
 
 See [AGENTS.md](AGENTS.md) for instructions for coding agents working in this repository.
