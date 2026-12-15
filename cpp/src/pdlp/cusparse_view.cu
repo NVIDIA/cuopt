@@ -1112,6 +1112,38 @@ void cusparse_view_t<i_t, f_t>::redirect_cusparse_csr_structure_pointers(
                                A_T_float_.data()));
     }
   }
+
+#if CUDA_VER_12_4_UP
+  // A cuSPARSE that drops the SpMV preprocess when the offsets or indices pointers change (newer
+  // than the CUDA 13.3 toolkit's) leaves the CSR_ALG2 calls on A and A_T unpreprocessed after the
+  // re-pointing above, which makes every call slower. Redo it on the final arrays: one pass over
+  // the offsets, and a no-op for a library that keeps the preprocess.
+  if (!batch_mode_) {
+    const auto stream = handle_ptr_->get_stream();
+    const rmm::device_scalar<f_t> alpha{one_v<f_t>, stream};
+    const rmm::device_scalar<f_t> beta{zero_v<f_t>, stream};
+    my_cusparsespmv_preprocess(handle_ptr_->get_cusparse_handle(),
+                               CUSPARSE_OPERATION_NON_TRANSPOSE,
+                               alpha.data(),
+                               A.get(),
+                               c.get(),
+                               beta.data(),
+                               dual_solution.get(),
+                               CUSPARSE_SPMV_CSR_ALG2,
+                               buffer_non_transpose.data(),
+                               stream.get());
+    my_cusparsespmv_preprocess(handle_ptr_->get_cusparse_handle(),
+                               CUSPARSE_OPERATION_NON_TRANSPOSE,
+                               alpha.data(),
+                               A_T.get(),
+                               dual_solution.get(),
+                               beta.data(),
+                               c.get(),
+                               CUSPARSE_SPMV_CSR_ALG2,
+                               buffer_transpose.data(),
+                               stream.get());
+  }
+#endif
 }
 
 // Mixed precision SpMV implementation: FP32 matrix with FP64 vectors and FP64 compute type
