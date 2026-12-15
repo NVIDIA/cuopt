@@ -310,6 +310,18 @@ Please refer to the [dependencies.yaml](dependencies.yaml) file for details on h
 Add any new dependencies in the `dependencies.yaml` file. It takes care of conda, requirements (pip based dependencies) and pyproject.
 Please don't try to add dependencies directly to environment.yaml files under `conda/environments` directory and pyproject.toml files under `python` directories.
 
+## AI-assisted contributions
+
+AI-assisted contributions are welcome and must meet the same requirements as other contributions.
+
+- **You are responsible:** Review and understand the change before submission. Be able to explain it. For submissions from a bot or agent account, identify the responsible human.
+- **Verify correctness:** AI-generated code may contain bugs or security issues. Run the applicable tests and review the diff carefully.
+- **No AI-generated sensitive content:** Do not use AI to generate security policies, legal, or license text.
+- **Disclose AI assistance:** If you used AI, name the tool and briefly describe what it helped with. Include this note in the pull request description.
+- **Own review responses:** Review AI-assisted replies before posting them. You remain responsible for their content and your review decisions.
+
+See [AGENTS.md](AGENTS.md) for instructions for coding agents working in this repository.
+
 ## Third-Party Code
 
 When copying or adapting files from external projects into the repository:
