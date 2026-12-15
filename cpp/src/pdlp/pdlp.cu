@@ -3259,6 +3259,9 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
           /*include_average=*/false);  // No need to scale the average solution here
       }
 
+      // Increment iteration counters AFTER termination  and restart to follow internal logic
+      increment_pdhg_iteration_counters();
+
       const bool checkpoint_restarted = std::any_of(
         has_restarted_.begin(), has_restarted_.end(), [](int restarted) { return restarted == 1; });
       if (use_reduced_matrix) {
@@ -3271,10 +3274,12 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       // In batch mode, after having checked for termination and restart
       // We transpose back to row for the PDHG iterations
       if (batch_mode_) { restore_batch_layout_for_pdhg(); }
-      
+
       // perform a major step if we had a restart this iteration
-      if (checkpoint_restarted)
+      if (checkpoint_restarted) {
         take_step(total_pdlp_iterations_, /*major*/true);
+        increment_pdhg_iteration_counters();
+      }
     }
 
     // Trailing minor step(s). When eligible, batch `iterations_per_graph` ordinary
@@ -3306,6 +3311,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       internal_solver_iterations_ += iteration_graph.iterations_per_graph;
     } else {
       take_step(total_pdlp_iterations_, /*major*/false);
+      increment_pdhg_iteration_counters();
     }
   }
   return optimization_problem_solution_t<i_t, f_t>{pdlp_termination_status_t::NumericalError,
@@ -3388,7 +3394,11 @@ void pdlp_solver_t<i_t, f_t>::take_step([[maybe_unused]] i_t total_pdlp_iteratio
       settings_.hyper_params.use_fixed_point_error) {
     finalize_fixed_point_error();
   }
+}
 
+template <typename i_t, typename f_t>
+void pdlp_solver_t<i_t, f_t>::increment_pdhg_iteration_counters()
+{
   ++total_pdlp_iterations_;
   ++internal_solver_iterations_;
   if (settings_.hyper_params.never_restart_to_average) {

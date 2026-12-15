@@ -158,6 +158,12 @@ class pdlp_solver_t {
 
   void take_step([[maybe_unused]] i_t total_pdlp_iterations,
                  [[maybe_unused]] bool is_major_iteration);
+  // Advance the iteration counters for the single PDHG step that was just taken by
+  // take_step: ++total_pdlp_iterations_ / ++internal_solver_iterations_ and, in
+  // never_restart_to_average mode, bump restart_strategy_'s iteration counter on
+  // master + every shard. Called explicitly from run_solver after termination/restart
+  // so that those checks observe the pre-step counter value.
+  void increment_pdhg_iteration_counters();
   void take_adaptive_step(i_t total_pdlp_iterations, bool is_major_iteration);
   void take_constant_step(bool is_major_iteration);
   void project_initial_primal_transform();
