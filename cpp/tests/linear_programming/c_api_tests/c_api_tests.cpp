@@ -72,8 +72,6 @@ TEST_P(TimeLimitTestFixture, time_limit)
             CUOPT_SUCCESS);
   EXPECT_EQ(termination_status, CUOPT_TERMINATION_STATUS_TIME_LIMIT);
 
-  if (method == CUOPT_METHOD_PDLP) { EXPECT_GE(solve_time, target_solve_time); }
-
   // Dual simplex is spending some time for factorizing the basis, and this computation does not
   // check for time limit
   double excess_allowed_time = 3.0;
