@@ -3161,9 +3161,8 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
   ordinary_iteration_graph_t<f_t> iteration_graph{stream_view_, iterations_per_graph};
 
   // Evaluate the initial iterate once before the main loop. The in-loop major block takes a
-  const bool initial_solution_supplied = settings_.has_initial_primal_solution() ||
-                                         settings_.has_initial_dual_solution() ||
-                                         settings_.get_pdlp_warm_start_data().is_populated();
+  const bool initial_solution_supplied =
+    !is_warm_start && (initial_primal_.size() != 0 || initial_dual_.size() != 0);
   if (initial_solution_supplied) {
     const bool should_rescale_average = prepare_average_solution();
     if (batch_mode_) { prepare_batch_layout_for_evaluation(); }
