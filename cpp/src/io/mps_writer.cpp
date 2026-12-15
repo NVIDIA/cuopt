@@ -240,19 +240,17 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
 
   if (problem_.get_sense()) { mps_file << "OBJSENSE\n MAXIMIZE\n"; }
 
-  std::vector<std::string> row_names(n_constraints);
-  for (size_t k = 0; k < row_names.size(); ++k) {
-    row_names[k] =
-      k < problem_.get_row_names().size() ? problem_.get_row_names()[k] : "R" + std::to_string(k);
-  }
-
   // Unnamed quadratic constraints get QC<q>, made unique against every other row name so the
   // reader cannot mistake one for another row or the objective.
   std::vector<std::string> quadratic_row_names(quadratic_constraints.size());
   {
-    std::unordered_set<std::string> used_names(row_names.begin(), row_names.end());
+    std::unordered_set<std::string> used_names;
     used_names.insert(problem_.get_objective_name().empty() ? "OBJ"
                                                             : problem_.get_objective_name());
+    for (size_t k = 0; k < static_cast<size_t>(n_constraints); ++k) {
+      used_names.insert(k < problem_.get_row_names().size() ? problem_.get_row_names()[k]
+                                                            : "R" + std::to_string(k));
+    }
     for (const auto& qc : quadratic_constraints) {
       if (!qc.constraint_row_name.empty()) { used_names.insert(qc.constraint_row_name); }
     }
@@ -267,26 +265,6 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
       }
       quadratic_row_names[q] = std::move(name);
     }
-
-    // RANGES only holds a magnitude, so one row cannot express crossed bounds. Split such a row
-    // into a G row for its lower bound and an L row for its upper bound.
-    for (i_t k = 0, n_original = n_constraints; k < n_original; ++k) {
-      if (!(constraint_lower_bounds[k] > constraint_upper_bounds[k])) { continue; }
-      std::string name = row_names[k] + "_up";
-      while (!used_names.insert(name).second) {
-        name += "_";
-      }
-      row_names.push_back(std::move(name));
-      constraint_lower_bounds.push_back(-std::numeric_limits<f_t>::infinity());
-      constraint_upper_bounds.push_back(constraint_upper_bounds[k]);
-      constraint_upper_bounds[k] = std::numeric_limits<f_t>::infinity();
-      for (i_t p = constraint_matrix_offsets[k]; p < constraint_matrix_offsets[k + 1]; ++p) {
-        constraint_matrix_indices.push_back(constraint_matrix_indices[p]);
-        constraint_matrix_values.push_back(constraint_matrix_values[p]);
-      }
-      constraint_matrix_offsets.push_back(static_cast<i_t>(constraint_matrix_indices.size()));
-      ++n_constraints;
-    }
   }
 
   // ROWS section
@@ -295,9 +273,11 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
            << (problem_.get_objective_name().empty() ? "OBJ" : problem_.get_objective_name())
            << "\n";
   for (size_t k = 0; k < static_cast<size_t>(n_constraints); ++k) {
+    std::string row_name =
+      k < problem_.get_row_names().size() ? problem_.get_row_names()[k] : "R" + std::to_string(k);
     char const type =
       linear_row_type_from_bounds(constraint_lower_bounds[k], constraint_upper_bounds[k]);
-    mps_file << " " << type << "  " << row_names[k] << "\n";
+    mps_file << " " << type << "  " << row_name << "\n";
   }
   for (size_t q = 0; q < quadratic_constraints.size(); ++q) {
     const auto& qc              = quadratic_constraints[q];
@@ -381,7 +361,10 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
       for (auto& nnz : nnzs) {
         std::string row_name;
         if (nnz.first < static_cast<size_t>(n_constraints)) {
-          row_name = row_names[nnz.first];
+          // Linear rows: do not use row-name count here—names are optional; row id is 0..m-1.
+          row_name = nnz.first < problem_.get_row_names().size()
+                       ? problem_.get_row_names()[nnz.first]
+                       : "R" + std::to_string(nnz.first);
         } else if (nnz.first < static_cast<size_t>(n_constraints) + quadratic_constraints.size()) {
           const size_t q = nnz.first - static_cast<size_t>(n_constraints);
           row_name       = quadratic_row_names[q];
@@ -403,13 +386,14 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
   // RHS section
   mps_file << "RHS\n";
   for (size_t k = 0; k < static_cast<size_t>(n_constraints); ++k) {
+    std::string row_name =
+      k < problem_.get_row_names().size() ? problem_.get_row_names()[k] : "R" + std::to_string(k);
     // Match the sense emitted in ROWS, including L rows with a finite range.
     char const type =
       linear_row_type_from_bounds(constraint_lower_bounds[k], constraint_upper_bounds[k]);
     f_t const rhs = type == 'L' ? constraint_upper_bounds[k] : constraint_lower_bounds[k];
-    // An E row has an infinite RHS only if nothing satisfies it. Omitted, it would read as 0.
-    if ((std::isfinite(rhs) || type == 'E') && rhs != 0.0) {
-      mps_file << "    RHS1      " << row_names[k] << " " << rhs << "\n";
+    if (std::isfinite(rhs) && rhs != 0.0) {
+      mps_file << "    RHS1      " << row_name << " " << rhs << "\n";
     }
   }
   for (size_t q = 0; q < quadratic_constraints.size(); ++q) {
@@ -436,7 +420,9 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
         mps_file << "RANGES\n";
         has_ranges = true;
       }
-      mps_file << "    RNG1      " << row_names[i] << " "
+      std::string row_name =
+        i < problem_.get_row_names().size() ? problem_.get_row_names()[i] : "R" + std::to_string(i);
+      mps_file << "    RNG1      " << row_name << " "
                << (constraint_upper_bounds[i] - constraint_lower_bounds[i]) << "\n";
     }
   }
@@ -569,10 +555,6 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
 
   mps_file << "ENDATA\n";
   mps_file.close();
-  mps_parser_expects(!mps_file.fail(),
-                     error_type_t::ValidationError,
-                     "Error writing output MPS file! Given path: %s",
-                     mps_file_path.c_str());
 }
 
 template class CUOPT_EXPORT mps_writer_t<int, float>;

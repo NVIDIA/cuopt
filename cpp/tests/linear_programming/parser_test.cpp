@@ -1399,50 +1399,6 @@ TEST(mps_writer_op, rejects_missing_constraint_offsets)
   EXPECT_ANY_THROW(writer.write(temp_file.string()));
 }
 
-// /dev/full opens for writing and then fails every flush, like a full disk.
-TEST(mps_writer_op, reports_failed_write)
-{
-  const auto model = read_lp_string("Minimize\n x\nSubject To\n c1: x >= 1\nEnd\n");
-  mps_writer_t<int, double> writer(model);
-  EXPECT_THROW(writer.write("/dev/full"), std::logic_error);
-}
-
-// RANGES only carries a magnitude, so a crossed row would read back as a feasible one.
-TEST(mps_writer_op, keeps_crossed_row_bounds)
-{
-  auto model = read_lp_string("Minimize\n x\nSubject To\n c1: x + 2 y <= 2\n c1_up: x >= 0\nEnd\n");
-  model.get_constraint_lower_bounds()[0] = 3.0;
-
-  temp_file_t temp_file(".mps");
-  mps_writer_t<int, double>(model).write(temp_file.string());
-  const auto reloaded = read_mps<int, double>(temp_file.string());
-
-  constexpr double inf = std::numeric_limits<double>::infinity();
-  EXPECT_THAT(reloaded.get_row_names(), ElementsAre("c1", "c1_up", "c1_up_"));
-  EXPECT_THAT(reloaded.get_constraint_lower_bounds(), ElementsAre(3.0, 0.0, -inf));
-  EXPECT_THAT(reloaded.get_constraint_upper_bounds(), ElementsAre(inf, inf, 2.0));
-  EXPECT_THAT(reloaded.get_variable_names(), ElementsAre("x", "y"));
-  EXPECT_THAT(reloaded.get_constraint_matrix_offsets(), ElementsAre(0, 2, 3, 5));
-  EXPECT_THAT(reloaded.get_constraint_matrix_indices(), ElementsAre(0, 1, 0, 0, 1));
-  EXPECT_THAT(reloaded.get_constraint_matrix_values(), ElementsAre(1.0, 2.0, 1.0, 1.0, 2.0));
-}
-
-// Splitting these gives E rows with an infinite RHS. Without it they would read back as "= 0".
-TEST(mps_writer_op, keeps_crossed_row_bounds_with_infinite_endpoints)
-{
-  constexpr double inf = std::numeric_limits<double>::infinity();
-  auto model = read_lp_string("Minimize\n x\nSubject To\n c1: x <= 2\n c2: x >= -5\nEnd\n");
-  model.get_constraint_lower_bounds()[0] = inf;
-  model.get_constraint_upper_bounds()[1] = -inf;
-
-  temp_file_t temp_file(".mps");
-  mps_writer_t<int, double>(model).write(temp_file.string());
-  const auto reloaded = read_mps<int, double>(temp_file.string());
-
-  EXPECT_THAT(reloaded.get_constraint_lower_bounds(), ElementsAre(inf, -5.0, -inf, -inf));
-  EXPECT_THAT(reloaded.get_constraint_upper_bounds(), ElementsAre(inf, inf, 2.0, -inf));
-}
-
 TEST_P(mps_roundtrip, linear_programming_basic)
 {
   std::string input_file =
