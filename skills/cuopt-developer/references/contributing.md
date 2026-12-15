@@ -80,6 +80,21 @@ This applies to both human contributors and AI agents. Agents must never push to
 
 When an AI agent creates a pull request, it **must be a draft PR** (`gh pr create --draft`). This gives the developer time to review and iterate on the changes before any reviewers get pinged. The developer marks it as ready for review when satisfied.
 
+### Keep Agent PRs Small
+
+Agents tend to do more than the task needs and put it all in one PR. A large PR is hard to
+review and hides the change that matters.
+
+- **Plan the split first.** For work that spans more than one layer (C++, bindings, server,
+  docs), list the steps and make each one its own PR that builds and passes tests alone.
+  Put preparation (refactors, renames) before the feature, and link a tracking issue for
+  the series. Show the user the split before writing code.
+- **Do only what was asked.** No extra examples, docs, tests, options or cleanups beyond
+  the request. Note useful extras as follow-up issues instead.
+- **Trim before opening.** Run `git diff --stat origin/main...HEAD` and justify every file.
+  Remove what the task does not need, and split the PR if it is still more than a reviewer
+  can read in one sitting.
+
 ### PR Descriptions
 
 Keep summaries short — a paragraph or 3–5 bullets stating *what* and *why*. Skim recent merges on the target branch to calibrate.

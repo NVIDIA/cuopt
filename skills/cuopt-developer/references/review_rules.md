@@ -21,6 +21,11 @@ Before the line-by-line rules, look at the PR as a whole.
   versions does this change touch or depend on? Does each need a matching change?
 - **One coherent change.** Read the full diff as a reviewer would. Does everything in it
   belong, and do the code, comments and description agree?
+- **One purpose per PR.** A refactor, a feature and an unrelated fix are separate PRs. If
+  the description needs "and", or a reviewer cannot read the diff in one sitting, split it.
+- **Smallest diff that does the task.** For each file and hunk, ask whether the task still
+  works without it, and drop it if so. No speculative options, helpers or abstractions, no
+  extra examples, docs or tests beyond what the change needs, no drive-by cleanups.
 - **Reuse first.** Is there an existing utility or pattern for this? See Reuse and placement.
 - **No secrets or private details.** No keys, tokens, passwords, signed URLs, internal
   hostnames, internal paths or personal data in code, tests, docs or the commit message.
