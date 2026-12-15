@@ -15,6 +15,8 @@ Contributions to NVIDIA cuOpt fall into the following categories:
    contributions](#code-contributions) guide below. If you need more context on a particular issue,
    please ask in a comment or create a question in issues.
 
+Every pull request should link a GitHub issue that states the problem, the proposed approach and the scope. If none exists, open one before starting work.
+
 
 ## Code contributions
 
