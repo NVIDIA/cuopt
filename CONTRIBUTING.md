@@ -317,7 +317,7 @@ Please don't try to add dependencies directly to environment.yaml files under `c
 AI-assisted contributions are welcome and must meet the same requirements as other contributions.
 
 - **You are responsible:** Review and understand the change before submission. Be able to explain it. For submissions from a bot or agent account, identify the responsible human.
-- **Build and test it yourself:** AI-generated code may contain bugs or security issues. Build the change, run the applicable tests, and review the diff carefully. Share the test results, and any performance measurements for performance-sensitive changes, in the pull request before asking for review. You own the testing and performance.
+- **Build and test it yourself:** AI-generated code may contain bugs or security issues. Build the change, run the applicable tests, and review the diff carefully. Share the test results, and any performance measurements for performance-sensitive changes, in the pull request before asking for review.
 - **No AI-generated sensitive content:** Do not use AI to generate security policies, legal, or license text.
 - **Disclose AI assistance:** If you used AI, name the agent and model in the pull request description.
 - **Own review responses:** Review AI-assisted replies before posting them. You remain responsible for their content and your review decisions.
