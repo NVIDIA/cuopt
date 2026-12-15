@@ -3160,6 +3160,22 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
   const int iterations_per_graph = iteration_graph_eligible ? requested_iterations_per_graph : 1;
   ordinary_iteration_graph_t<f_t> iteration_graph{stream_view_, iterations_per_graph};
 
+  // Evaluate the initial iterate once before the main loop. The in-loop major block takes a
+  const bool initial_solution_supplied = settings_.has_initial_primal_solution() ||
+                                         settings_.has_initial_dual_solution() ||
+                                         settings_.get_pdlp_warm_start_data().is_populated();
+  if (initial_solution_supplied) {
+    const bool should_rescale_average = prepare_average_solution();
+    if (batch_mode_) { prepare_batch_layout_for_evaluation(); }
+    unscale_iterates_for_evaluation(should_rescale_average);
+    if (auto termination_solution = check_termination(timer)) {
+      return std::move(*termination_solution);
+    }
+    // Undo the evaluation-side state so the loop body starts in PDHG-ready layout.
+    scale_iterates_for_solver(should_rescale_average);
+    if (batch_mode_) { restore_batch_layout_for_pdhg(); }
+  }
+
   while (true) {
     PDLP_DEBUG_LOG("Step", total_pdlp_iterations_);
     bool is_major_iteration =
