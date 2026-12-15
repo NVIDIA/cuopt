@@ -19,9 +19,9 @@ Before the line-by-line rules, look at the PR as a whole.
 
 - **Other parts affected.** Which other code, bindings, the server, docs, CI, packaging and
   versions does this change touch or depend on? Does each need a matching change?
-- **One coherent change.** Read the full diff as a reviewer would. Does everything in it
-  belong, and do the code, comments and description agree? Split anything a reviewer
-  cannot read in one sitting.
+- **One purpose per PR.** Read the full diff as a reviewer would. If it needs "and" to
+  describe, or cannot be read in one sitting, split it. Do the code, comments and
+  description agree?
 - **Reuse first.** Is there an existing utility or pattern for this? See Reuse and placement.
 - **No secrets or private details.** No keys, tokens, passwords, signed URLs, internal
   hostnames, internal paths or personal data in code, tests, docs or the commit message.

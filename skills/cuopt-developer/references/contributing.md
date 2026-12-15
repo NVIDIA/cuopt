@@ -82,7 +82,7 @@ When an AI agent creates a pull request, it **must be a draft PR** (`gh pr creat
 
 - **Show before posting.** Show the user the PR title and description, commit messages, and any review reply or issue comment, and publish only after they approve.
 - **Name the agent.** Say in the PR description which agent and model produced the change, as [CONTRIBUTING.md](../../../CONTRIBUTING.md#ai-assisted-contributions) requires.
-- **Split large changes.** If a PR is getting large or hard to review, split it into smaller PRs that each build and pass tests alone, even within one layer. Put preparation (refactors, renames) first. For a large task, propose the split to the user before writing code, and put the plan for a series in a GitHub issue the user reviews and posts, linked from every PR.
+- **One purpose per PR.** If a PR needs "and" to describe or is hard to review, split it into PRs that each build and pass tests alone, preparation (refactors, renames) first. For a large task, propose the split to the user before writing code, and put the plan in a GitHub issue the user reviews and posts, linked from every PR.
 - **Trim before opening.** Run `git diff --stat origin/main...HEAD`; every file must be needed for the task ([Minimal diff](review_rules.md)).
 
 ### PR Descriptions
