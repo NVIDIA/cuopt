@@ -47,7 +47,22 @@ rapids-logger "Installing a JDK (dnf's own maven package is too old; see MAVEN_V
 MAVEN_VERSION="3.9.16"
 # Matches maven.compiler.release in java/cuopt/pom.xml (bumped to 17 in #1865); an older JDK
 # cannot target a newer --release version.
-dnf install -y java-17-openjdk-devel
+# The Rocky mirror occasionally serves a non-XML body (e.g. a proxy error page) in place of repo
+# metadata, which dnf reports as a repomd.xml parse error and exits 1. Clear the cached metadata
+# and retry with backoff so one bad response does not fail the job.
+DNF_MAX_ATTEMPTS=5
+for attempt in $(seq 1 "${DNF_MAX_ATTEMPTS}"); do
+  if dnf install -y java-17-openjdk-devel; then
+    break
+  fi
+  if [[ "${attempt}" -ge "${DNF_MAX_ATTEMPTS}" ]]; then
+    echo "dnf install failed after ${DNF_MAX_ATTEMPTS} attempts" >&2
+    exit 1
+  fi
+  echo "dnf install attempt ${attempt}/${DNF_MAX_ATTEMPTS} failed; clearing metadata and retrying" >&2
+  dnf clean metadata
+  sleep $((attempt * 15))
+done
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk
 MAVEN_HOME="$(mktemp -d)"
 MAVEN_TARBALL="$(mktemp)"

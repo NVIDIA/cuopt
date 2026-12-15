@@ -244,10 +244,10 @@ bool fix_and_propagate_t<i_t, f_t>::run()
   if (problem_ptr->n_integer_vars == 0 || problem_ptr->n_integer_vars == problem_ptr->n_variables) {
     return false;
   }
-  const auto& heuristic_params = context.settings.heuristic_params;
+  const auto& hyper_params = context.settings.mip_hyper_params;
   const f_t max_budget =
-    std::min<f_t>(heuristic_params.fix_propagate_max_time,
-                  heuristic_params.fix_propagate_time_ratio * context.settings.time_limit);
+    std::min<f_t>(hyper_params.heuristic_fix_propagate_max_time,
+                  hyper_params.heuristic_fix_propagate_time_ratio * context.settings.time_limit);
   if (max_budget <= 1.) { return false; }
   CUOPT_LOG_DEBUG(
     "Root fix-and-propagate start: budget=%.1fs elapsed=%.2f", max_budget, timer.elapsed_time());
@@ -272,7 +272,10 @@ bool fix_and_propagate_t<i_t, f_t>::run()
   h_fix_propagate.absolute_tolerance = problem_ptr->tolerances.absolute_tolerance;
   h_fix_propagate.integrality_tolerance = problem_ptr->tolerances.integrality_tolerance;
   h_fix_propagate.continuous_min_improvement =
-    heuristic_params.fix_propagate_continuous_min_improvement;
+    hyper_params.heuristic_fix_propagate_continuous_min_improvement;
+  // the propagation uses the solver's bound propagation thresholds (build_domain then applies the
+  // continuous one above)
+  h_fix_propagate.settings.mip_hyper_params = hyper_params;
   {
     simplex::user_problem_t<i_t, f_t> user_problem(problem_ptr->handle_ptr);
     problem_ptr->get_host_user_problem(user_problem);
@@ -418,7 +421,7 @@ bool fix_and_propagate_t<i_t, f_t>::run()
     }
     // feasibility jump hand-off of a pattern the pass or its evaluation left infeasible
     auto fj_repair = [&]() {
-      if (heuristic_params.fix_propagate_repair == 0 ||
+      if (hyper_params.heuristic_fix_propagate_repair == 0 ||
           fix_and_propagate_timer.check_time_limit() || timer.check_time_limit() ||
           check_b_b_preemption()) {
         return;
@@ -477,13 +480,13 @@ bool fix_and_propagate_t<i_t, f_t>::run()
       fj_repair();
     }
   };
-  const candidate_t configured{
-    "lp_guided",
-    static_cast<fix_propagate_variable_strategy_t>(
-      heuristic_params.fix_propagate_variable_strategy),
-    static_cast<fix_propagate_value_strategy_t>(heuristic_params.fix_propagate_value_strategy),
-    heuristic_params.fix_propagate_value_param,
-    12u};
+  const candidate_t configured{"lp_guided",
+                               static_cast<fix_propagate_variable_strategy_t>(
+                                 hyper_params.heuristic_fix_propagate_variable_strategy),
+                               static_cast<fix_propagate_value_strategy_t>(
+                                 hyper_params.heuristic_fix_propagate_value_strategy),
+                               hyper_params.heuristic_fix_propagate_value_param,
+                               12u};
   run_candidate(configured, h_lp_solution);
   if (best_repaired.empty()) {
     CUOPT_LOG_DEBUG("Root fix-and-propagate: no repaired pattern (evaluated %d) elapsed=%.2f",

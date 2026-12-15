@@ -3,8 +3,17 @@
 This directory contains a source module for cuOpt LP, MIP, QP,
 QCQP, and SOCP Java bindings. The repository CI and release workflows build
 and test the module against the matching `libcuopt` conda artifact and retain
-the Maven `target/` output as a workflow artifact. Publication to a supported
-Maven repository has not been defined.
+the Maven `target/` output as a workflow artifact. Classifier jars are published
+to the Sonatype snapshot and release repositories; see the Java quick start in
+the cuOpt documentation.
+
+## Runtime requirements
+
+The classifier jars embed cuOpt but not the CUDA math libraries. `libcublas`,
+`libcusparse` and `libnvJitLink` come from the host, so the host needs CUDA
+Toolkit 13.3 or newer (cuSPARSE 12.8 or newer) for the CUDA 13 jars. With an
+older cuSPARSE, cuOpt logs a warning and runs PDLP without SpMVOp, which may be
+slower.
 
 ## Building
 

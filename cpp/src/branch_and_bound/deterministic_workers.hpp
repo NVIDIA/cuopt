@@ -93,9 +93,18 @@ class deterministic_worker_base_t : public branch_and_bound_worker_t<i_t, f_t> {
                               const std::vector<f_t>& root_solution,
                               const std::vector<f_t>& root_edge_norm,
                               const std::vector<i_t>& new_slacks,
+                              splitmix64_t& seed_gen,
                               const std::string& context_name)
-    : base_t(
-        id, original_lp, Arow, var_types, settings, pc, root_solution, root_edge_norm, new_slacks),
+    : base_t(id,
+             original_lp,
+             Arow,
+             var_types,
+             settings,
+             pc,
+             root_solution,
+             root_edge_norm,
+             new_slacks,
+             seed_gen),
       work_context(context_name),
       pc_snapshot(1, settings)
   {
@@ -148,7 +157,8 @@ class deterministic_bfs_worker_t
                                       pseudo_costs_t<i_t, f_t>& pc,
                                       const std::vector<f_t>& root_solution,
                                       const std::vector<f_t>& root_edge_norm,
-                                      const std::vector<i_t>& new_slacks)
+                                      const std::vector<i_t>& new_slacks,
+                                      splitmix64_t& seed_gen)
     : base_t(id,
              original_lp,
              Arow,
@@ -158,6 +168,7 @@ class deterministic_bfs_worker_t
              root_solution,
              root_edge_norm,
              new_slacks,
+             seed_gen,
              "BB_Worker_" + std::to_string(id))
   {
   }
@@ -261,6 +272,15 @@ class deterministic_bfs_worker_t
     ++total_nodes_pruned;
   }
 
+  void record_infeasible(mip_node_t<i_t, f_t>* node)
+  {
+    record_event(
+      bb_event_t<i_t, f_t>::make_infeasible(this->clock, this->worker_id, node->creation_seq));
+    ++nodes_processed_this_horizon;
+    ++this->total_nodes_processed;
+    ++total_nodes_infeasible;
+  }
+
   void record_numerical(mip_node_t<i_t, f_t>* node)
   {
     record_event(
@@ -303,7 +323,8 @@ class deterministic_diving_worker_t
     pseudo_costs_t<i_t, f_t>& pc,
     const std::vector<f_t>& root_solution,
     const std::vector<f_t>& root_edge_norm,
-    const std::vector<i_t>& new_slacks)
+    const std::vector<i_t>& new_slacks,
+    splitmix64_t& seed_gen)
     : base_t(id,
              original_lp,
              Arow,
@@ -313,6 +334,7 @@ class deterministic_diving_worker_t
              root_solution,
              root_edge_norm,
              new_slacks,
+             seed_gen,
              "Diving_Worker_" + std::to_string(id)),
       diving_type(type)
   {
@@ -331,9 +353,9 @@ class deterministic_diving_worker_t
     dive_queue_entry_t<i_t, f_t> entry;
     entry.resolved_lower = original_lp.lower;
     entry.resolved_upper = original_lp.upper;
-    simplex::domain_t<i_t, f_t> path;
-    node->rebuild_variable_bounds(path);
-    path.apply_stack(entry.resolved_lower, entry.resolved_upper);
+    domain_propagation_t<i_t, f_t> domain_propagation;
+    domain_propagation.rebuild_variable_bounds(node->get_path_to_root());
+    domain_propagation.apply_stack(entry.resolved_lower, entry.resolved_upper);
     entry.node = node->detach_copy();
     dive_queue.push_back(std::move(entry));
   }
@@ -421,12 +443,21 @@ class deterministic_bfs_worker_pool_t
                                   pseudo_costs_t<i_t, f_t>& pc,
                                   const std::vector<f_t>& root_solution,
                                   const std::vector<f_t>& root_edge_norm,
-                                  const std::vector<i_t>& new_slacks)
+                                  const std::vector<i_t>& new_slacks,
+                                  splitmix64_t& seed_gen)
   {
     this->workers_.reserve(num_workers);
     for (int i = 0; i < num_workers; ++i) {
-      this->workers_.emplace_back(
-        i, original_lp, Arow, var_types, settings, pc, root_solution, root_edge_norm, new_slacks);
+      this->workers_.emplace_back(i,
+                                  original_lp,
+                                  Arow,
+                                  var_types,
+                                  settings,
+                                  pc,
+                                  root_solution,
+                                  root_edge_norm,
+                                  new_slacks,
+                                  seed_gen);
     }
   }
 
@@ -461,7 +492,8 @@ class deterministic_diving_worker_pool_t
                                      pseudo_costs_t<i_t, f_t>& pc,
                                      const std::vector<f_t>& root_solution,
                                      const std::vector<f_t>& root_edge_norm,
-                                     const std::vector<i_t>& new_slacks)
+                                     const std::vector<i_t>& new_slacks,
+                                     splitmix64_t& seed_gen)
   {
     this->workers_.reserve(num_workers);
     for (int i = 0; i < num_workers; ++i) {
@@ -475,7 +507,8 @@ class deterministic_diving_worker_pool_t
                                   pc,
                                   root_solution,
                                   root_edge_norm,
-                                  new_slacks);
+                                  new_slacks,
+                                  seed_gen);
     }
   }
 

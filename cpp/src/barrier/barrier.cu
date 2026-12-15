@@ -949,8 +949,8 @@ class iteration_data_t {
   {
     // Dense-column ADAT solves do not use iterative refinement. A cached solve may
     // enable refinement later, but the selected linear system's dimensions stay fixed.
-    if (settings_.barrier_iterative_refinement && (use_augmented || n_dense_columns == 0) &&
-        !gmres_workspace_) {
+    if (settings_.barrier_iterative_refinement != CUOPT_BARRIER_ITERATIVE_REFINEMENT_OFF &&
+        (use_augmented || n_dense_columns == 0) && !gmres_workspace_) {
       gmres_workspace_.emplace(use_augmented ? augmented_system_size(A.n, A.m) : A.m, stream_view_);
     }
   }
@@ -2311,7 +2311,41 @@ class iteration_data_t {
   f_t dual_residual_norm_save;
   f_t complementarity_residual_norm_save;
 
-  bool use_high_accuracy_ir = false;
+  dynamic_iterative_refinement_t<i_t, f_t> dynamic_ir;
+
+  bool dynamic_iterative_refinement() const
+  {
+    return settings_.barrier_iterative_refinement == CUOPT_BARRIER_ITERATIVE_REFINEMENT_DYNAMIC;
+  }
+
+  // Whether KKT solves are refined: always in the automatic and always-on modes, in dynamic mode
+  // once dynamic_ir switched on.
+  bool refine_kkt_solves() const
+  {
+    if (settings_.barrier_iterative_refinement == CUOPT_BARRIER_ITERATIVE_REFINEMENT_OFF) {
+      return false;
+    }
+    return !dynamic_iterative_refinement() || dynamic_ir.is_on();
+  }
+
+  bool use_high_accuracy_ir_ = false;
+
+  // KKT iterative-refinement tolerance. By default LP/QP use 1e-8 throughout, dense-cone problems
+  // start at 1e-8 and tighten to 1e-12 once use_high_accuracy_ir_ is set, and sparse SOCs use 1e-12
+  // throughout. barrier_adaptive_iterative_refinement applies the adaptive 1e-8 -> 1e-12 tolerance
+  // to every problem.
+  f_t kkt_ir_tol() const
+  {
+    const bool always_high = has_sparse_cones() && !settings_.barrier_adaptive_iterative_refinement;
+    return (always_high || use_high_accuracy_ir_) ? f_t(1e-12) : f_t(1e-8);
+  }
+  // ADAT (normal equations) IR tolerance: 1e-8 throughout unless
+  // barrier_adaptive_iterative_refinement.
+  f_t adat_ir_tol() const
+  {
+    return (settings_.barrier_adaptive_iterative_refinement && use_high_accuracy_ir_) ? f_t(1e-12)
+                                                                                      : f_t(1e-8);
+  }
 
   dense_vector_t<i_t, f_t> diag;
   pinned_dense_vector_t<i_t, f_t> inv_diag;
@@ -2697,9 +2731,8 @@ int barrier_solver_t<i_t, f_t>::initial_point(iteration_data_t<i_t, f_t>& data)
       }
     } op(data);
 
-    if (settings.barrier_iterative_refinement) {
-      const f_t ir_tol =
-        (data.has_sparse_cones() || data.use_high_accuracy_ir) ? f_t(1e-12) : f_t(1e-8);
+    if (data.refine_kkt_solves()) {
+      const f_t ir_tol = data.kkt_ir_tol();
       iterative_refinement<i_t, f_t, op_t>(op, rhs, soln, ir_tol);
     }
 
@@ -2753,14 +2786,13 @@ int barrier_solver_t<i_t, f_t>::initial_point(iteration_data_t<i_t, f_t>& data)
     }
   }
 
+#ifdef PRINT_INFO
   // Verify A*x = b
   dense_vector_t<i_t, f_t> init_primal_residual(lp.num_rows);
   init_primal_residual = lp.rhs;
   data.cusparse_view_.spmv(1.0, data.x, -1.0, init_primal_residual);
   data.handle_ptr->get_stream().sync();
-#ifdef PRINT_INFO
   settings.log.printf("||b - A * x||: %.16e\n", vector_norm2<i_t, f_t>(init_primal_residual));
-#endif
 
   if (data.n_upper_bounds > 0) {
     dense_vector_t<i_t, f_t> init_bound_residual(data.n_upper_bounds);
@@ -2768,10 +2800,9 @@ int barrier_solver_t<i_t, f_t>::initial_point(iteration_data_t<i_t, f_t>& data)
       i_t j                  = data.upper_bounds[k];
       init_bound_residual[k] = lp.upper[j] - data.w[k] - data.x[j];
     }
-#ifdef PRINT_INFO
     settings.log.printf("|| u - w - x||: %e\n", vector_norm2<i_t, f_t>(init_bound_residual));
-#endif
   }
+#endif
 
   const f_t epsilon_adjust = settings.barrier_initial_point_safeguard;
   // Push entries into interior of nonnegative orthant and second-order cone.
@@ -2873,6 +2904,7 @@ int barrier_solver_t<i_t, f_t>::initial_point(iteration_data_t<i_t, f_t>& data)
     data.v.ensure_positive(epsilon_adjust);
   }
 
+#ifdef PRINT_INFO
   // Verify A'*y + z - E*v  - Q*x = c
   dense_vector_t<i_t, f_t> init_dual_residual(lp.num_cols);
   data.z.pairwise_subtract(data.c, init_dual_residual);
@@ -2884,7 +2916,6 @@ int barrier_solver_t<i_t, f_t>::initial_point(iteration_data_t<i_t, f_t>& data)
       init_dual_residual[j] -= data.v[k];
     }
   }
-#ifdef PRINT_INFO
   settings.log.printf("||A^T y + z - E*v - Q*x - c ||: %e\n",
                       vector_norm2<i_t, f_t>(init_dual_residual));
 #endif
@@ -3291,10 +3322,9 @@ i_t barrier_solver_t<i_t, f_t>::gpu_compute_search_direction(iteration_data_t<i_
         data_.chol->solve(b, x);
       }
     } op(data);
-    if (settings.barrier_iterative_refinement) {
+    if (data.refine_kkt_solves()) {
       raft::common::nvtx::range fun_scope("Barrier: iterative_refinement");
-      const f_t ir_tol =
-        (data.has_sparse_cones() || data.use_high_accuracy_ir) ? f_t(1e-12) : f_t(1e-8);
+      const f_t ir_tol    = data.kkt_ir_tol();
       const f_t solve_err = iterative_refinement<i_t, f_t, op_t>(
         op, data.d_augmented_rhs_, data.d_augmented_soln_, ir_tol);
       if (solve_err > 1e-1) {
@@ -3362,7 +3392,7 @@ i_t barrier_solver_t<i_t, f_t>::gpu_compute_search_direction(iteration_data_t<i_
       // GMRES can handle large, potentially ill-conditioned systems better than simple Richardson
       // or classical iterative refinement, at the potential cost of higher computational work and
       // memory. This is only used on the pure Schur-complement (n_dense_columns == 0).
-      if (settings.barrier_iterative_refinement && data.n_dense_columns == 0) {
+      if (data.refine_kkt_solves() && data.n_dense_columns == 0) {
         struct adat_op_t {
           adat_op_t(iteration_data_t<i_t, f_t>& data) : data_(data) {}
           iteration_data_t<i_t, f_t>& data_;
@@ -3378,7 +3408,7 @@ i_t barrier_solver_t<i_t, f_t>::gpu_compute_search_direction(iteration_data_t<i_
             data_.gpu_solve_adat(b, x);
           }
         } adat_op(data);
-        const f_t ir_tol = 1e-8;
+        const f_t ir_tol = data.adat_ir_tol();
         const f_t adat_solve_err =
           iterative_refinement<i_t, f_t, adat_op_t>(adat_op, data.d_h_, data.d_dy_, ir_tol);
         if (adat_solve_err > 1e-1) {
@@ -4536,6 +4566,10 @@ lp_status_t barrier_solver_t<i_t, f_t>::barrier_advanced_solve(f_t start_time,
       settings.log.printf("Adaptive regularization enabled\n");
     }
 
+    // Refinement state is per solve; a cached iteration_data still holds the previous solve's.
+    data.dynamic_ir            = dynamic_iterative_refinement_t<i_t, f_t>{};
+    data.use_high_accuracy_ir_ = false;
+
     i_t initial_status = initial_point(data);
     if (toc(start_time) > settings.time_limit) {
       settings.log.printf("Barrier time limit exceeded\n");
@@ -4765,9 +4799,10 @@ lp_status_t barrier_solver_t<i_t, f_t>::barrier_advanced_solve(f_t start_time,
       compute_objective_gap(
         lp, primal_objective, dual_objective, objective_gap, relative_objective_gap);
 
-      if (data.has_cones() && !data.use_high_accuracy_ir && relative_primal_residual < 1e-6 &&
+      if ((data.has_cones() || settings.barrier_adaptive_iterative_refinement) &&
+          !data.use_high_accuracy_ir_ && relative_primal_residual < 1e-6 &&
           relative_dual_residual < 1e-6 && relative_complementarity_residual < 1e-6) {
-        data.use_high_accuracy_ir = true;
+        data.use_high_accuracy_ir_ = true;
       }
 
       const iterate_residuals_t<f_t> current_residuals{relative_primal_residual,
@@ -4884,6 +4919,14 @@ lp_status_t barrier_solver_t<i_t, f_t>::barrier_advanced_solve(f_t start_time,
                          data.cusparse_view_,
                          solution);
         return lp_status_t::OPTIMAL;
+      }
+
+      if (data.dynamic_iterative_refinement()) {
+        data.dynamic_ir.update(settings,
+                               relative_primal_residual,
+                               relative_dual_residual,
+                               relative_complementarity_residual,
+                               std::min(step_primal, step_dual));
       }
 
       // Check if the solution is getting worse

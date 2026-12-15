@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # cmake-format: on
 
-cmake_minimum_required(VERSION 4.0 FATAL_ERROR)
+cmake_minimum_required(VERSION 4.3 FATAL_ERROR)
 
 # Add our custom Find modules to the module path
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/thirdparty")
@@ -28,6 +28,15 @@ project(
         VERSION "${RAPIDS_VERSION}"
         LANGUAGES CXX CUDA C
 )
+
+# Find CMake packages provided by installed wheels.
+find_package(Python COMPONENTS Interpreter)
+if(Python_FOUND)
+  include(${rapids-cmake-dir}/cython-core/find_prefix_paths.cmake)
+  rapids_cython_find_prefix_paths("${Python_EXECUTABLE}" wheel_prefix_paths)
+  set_property(GLOBAL PROPERTY FIND_LIBRARY_USE_LIB64_PATHS TRUE)
+  list(APPEND CMAKE_PREFIX_PATH ${wheel_prefix_paths})
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -230,7 +239,7 @@ message(VERBOSE "cuOpt: OpenMP found in ${OpenMP_CXX_INCLUDE_DIRS}")
 # MPS/QPS parser supports compressed inputs via bzip2, zlib and lz4
 option(CUOPT_PARSER_WITH_BZIP2 "Build MPS parser with bzip2 decompression" ON)
 option(CUOPT_PARSER_WITH_ZLIB "Build MPS parser with zlib decompression" ON)
-option(CUOPT_PARSER_WITH_LZ4 "Build experimental fast MPS parser with LZ4 decompression" ON)
+option(CUOPT_PARSER_WITH_LZ4 "Build parallel MPS parser with LZ4 decompression" ON)
 if (CUOPT_PARSER_WITH_BZIP2)
     find_package(BZip2 REQUIRED)
     add_compile_definitions(MPS_PARSER_WITH_BZIP2)
@@ -240,7 +249,7 @@ if (CUOPT_PARSER_WITH_ZLIB)
     add_compile_definitions(MPS_PARSER_WITH_ZLIB)
 endif ()
 if (CUOPT_PARSER_WITH_LZ4)
-    # No headers or link target needed; the experimental reader loads one liblz4 symbol at runtime.
+    # No headers or link target needed; the parallel reader loads one liblz4 symbol at runtime.
     add_compile_definitions(MPS_PARSER_WITH_LZ4)
 endif ()
 
@@ -297,7 +306,7 @@ endif ()
 FetchContent_Declare(
         papilo
         GIT_REPOSITORY "https://github.com/scipopt/papilo.git"
-        GIT_TAG "178364c774210a2c049e38b7a5a03a3f83eec2f7"
+        GIT_TAG "815a2cc77597d9a07d6d6aadf0ba23fb52ae5117"
         GIT_PROGRESS TRUE
         EXCLUDE_FROM_ALL
         SYSTEM
@@ -315,7 +324,7 @@ FetchContent_MakeAvailable(papilo)
 FetchContent_Declare(
         pslp
         GIT_REPOSITORY "https://github.com/dance858/PSLP.git"
-        GIT_TAG "v0.1.0"
+        GIT_TAG "v0.3.1"
         GIT_PROGRESS TRUE
         EXCLUDE_FROM_ALL
         SYSTEM

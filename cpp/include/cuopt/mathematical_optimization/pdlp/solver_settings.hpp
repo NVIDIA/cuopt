@@ -19,6 +19,7 @@
 #include <rmm/device_uvector.hpp>
 
 #include <atomic>
+#include <functional>
 #include <tuple>
 
 #include <cuda/std/span>
@@ -300,6 +301,8 @@ class pdlp_solver_settings_t {
   bool per_constraint_residual{false};
   bool crossover{false};
   bool cudss_deterministic{false};
+  i_t cudss_nd_nlevels{-1};
+  i_t cudss_hybrid_execute_mode{-1};
   i_t project_initial_primal_override{-1};
   i_t folding{-1};
   i_t augmented{-1};
@@ -308,6 +311,7 @@ class pdlp_solver_settings_t {
   i_t initial_perturbation{-1};
   i_t remove_perturbation{-1};
   i_t primal_pricing{1};
+  bool dual_simplex_scale_rows{true};
   barrier_dual_initial_point_t barrier_dual_initial_point{barrier_dual_initial_point_t::Automatic};
   i_t postsolve_info{-1};
   i_t barrier_presolve_bound_free_variables{-1};  // -1 automatic, 0 disabled, 1 enabled
@@ -323,7 +327,9 @@ class pdlp_solver_settings_t {
   f_t barrier_initial_point_safeguard{10.0};
   bool eliminate_dense_columns{true};
   pdlp_precision_t pdlp_precision{pdlp_precision_t::DefaultPrecision};
-  bool barrier_iterative_refinement{true};
+  // -1 automatic, 0 off, 1 always on, 2 dynamic
+  i_t barrier_iterative_refinement{-1};
+  bool barrier_adaptive_iterative_refinement{false};
   i_t barrier_adaptive_regularization{-1};  // -1 automatic, 0 disabled, 1 enabled
   // Initial regularization for the barrier method's augmented KKT system, applied to the first
   // factorization only (adaptive regularization, if enabled, still scales it up/down on later
@@ -370,6 +376,11 @@ class pdlp_solver_settings_t {
   bool inside_mip{false};
   // For concurrent termination
   std::atomic<int>* concurrent_halt{nullptr};
+  // Optional valid lower bound reporting: with the iteration log (iteration 0, then every 1000
+  // iterations), the current dual iterate is turned into a Lagrangian lower bound on the objective
+  // (user space: offset and scaling applied) and passed here when it improves on the last reported
+  // one. Used by the MIP root LP to report a bound before PDLP converges.
+  std::function<void(f_t)> dual_bound_callback{};
   // Shared strong branching solved flags for cooperative DS + PDLP
   cuda::std::span<std::atomic<int>> shared_sb_solved;
   static constexpr f_t minimal_absolute_tolerance = 1.0e-12;

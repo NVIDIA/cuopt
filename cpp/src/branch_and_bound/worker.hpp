@@ -9,14 +9,15 @@
 
 #include <branch_and_bound/constants.hpp>
 #include <branch_and_bound/diving_heuristics.hpp>
+#include <branch_and_bound/domain_propagation.hpp>
 #include <branch_and_bound/mip_node.hpp>
 #include <branch_and_bound/node_queue.hpp>
 #include <branch_and_bound/symmetry.hpp>
 
 #include <dual_simplex/basis_updates.hpp>
-#include <dual_simplex/domain.hpp>
 
 #include <utilities/pcgenerator.hpp>
+#include <utilities/splitmix64.hpp>
 
 #include <vector>
 
@@ -70,7 +71,7 @@ class branch_and_bound_worker_t {
   std::vector<i_t> basic_list;
   std::vector<i_t> nonbasic_list;
 
-  simplex::domain_t<i_t, f_t> domain;
+  domain_propagation_t<i_t, f_t> domain_propagation;
 
   // The incumbent may change while we are still constructing RINS
   // sub-MIP or doing guided diving. Save it here so we always use
@@ -121,7 +122,7 @@ class branch_and_bound_worker_t {
                             const std::vector<f_t>& root_solution,
                             const std::vector<f_t>& root_edge_norm,
                             const std::vector<i_t>& new_slacks,
-                            uint64_t rng_offset = 0)
+                            splitmix64_t& seed_gen)
     : worker_id(worker_id),
       search_strategy(search_strategy_t::BEST_FIRST),
       is_active(false),
@@ -132,8 +133,7 @@ class branch_and_bound_worker_t {
       Arow(Arow),
       basis_factors(original_lp.num_rows, settings.refactor_frequency),
       basic_list(original_lp.num_rows),
-      rng(settings.random_seed + pcgenerator_t::default_seed + rng_offset + worker_id,
-          pcgenerator_t::default_stream ^ (worker_id + rng_offset)),
+      rng{seed_gen.next_u64(), seed_gen.generate_stream()},
       root_solution(root_solution),
       root_edge_norm(root_edge_norm),
       var_types(var_type),
@@ -148,11 +148,11 @@ class branch_and_bound_worker_t {
   {
     // A root re-solved in place (e.g., the RINS/RENS rounds) already holds its bounds.
     if (node_ptr->parent == nullptr) {
-      domain.last_nnz_processed = 0;
+      domain_propagation.last_nnz_processed = 0;
       return true;
     }
-    return domain.apply_and_propagate(
-      Arow, var_types, settings, node_ptr->update_variable_bounds(), leaf_problem);
+    return domain_propagation.apply_and_propagate(
+      Arow, var_types, settings, node_ptr->get_bound_change(), leaf_problem);
   }
 
   // Set variable bounds based on the bound changes stack.
@@ -164,14 +164,14 @@ class branch_and_bound_worker_t {
         search_strategy != search_strategy_t::MUTATION) {
       leaf_problem.lower = original_lp.lower;
       leaf_problem.upper = original_lp.upper;
-      domain.apply_stack(leaf_problem.lower, leaf_problem.upper);
+      domain_propagation.apply_stack(leaf_problem.lower, leaf_problem.upper);
     }
 
-    domain.compute_activities(Arow, leaf_problem);
-    return domain.propagate_from_stack(Arow, var_types, settings, leaf_problem);
+    domain_propagation.compute_activities(leaf_problem, Arow);
+    return domain_propagation.propagate_from_stack(Arow, var_types, settings, leaf_problem);
   }
 
-  void backtrack_bound_changes() { domain.backtrack_to_parent(leaf_problem); }
+  void backtrack_bound_changes() { domain_propagation.backtrack_to_parent(leaf_problem); }
 
   void set_active() { is_active = true; }
 };
@@ -189,7 +189,7 @@ class bfs_worker_t : public branch_and_bound_worker_t<i_t, f_t> {
                const std::vector<f_t>& root_solution,
                const std::vector<f_t>& root_edge_norm,
                const std::vector<i_t>& new_slacks,
-               uint64_t rng_offset = 0)
+               splitmix64_t& seed_gen)
     : Base(worker_id,
            original_lp,
            Arow,
@@ -199,7 +199,7 @@ class bfs_worker_t : public branch_and_bound_worker_t<i_t, f_t> {
            root_solution,
            root_edge_norm,
            new_slacks,
-           rng_offset)
+           seed_gen)
   {
     this->search_strategy = search_strategy_t::BEST_FIRST;
     max_diving_workers    = 0;
@@ -209,7 +209,7 @@ class bfs_worker_t : public branch_and_bound_worker_t<i_t, f_t> {
 
   void cleanup()
   {
-    this->domain.clear();
+    this->domain_propagation.clear();
     this->is_active = false;
   }
 
@@ -234,7 +234,7 @@ class bfs_worker_t : public branch_and_bound_worker_t<i_t, f_t> {
 
   // Calculate the number of diving workers that this worker can launch. And update the list
   // with all active diving heuristics.
-  void update_diving_heuristic_list(const mip_diving_hyper_params_t<i_t, f_t>& settings)
+  void update_diving_heuristic_list(const mip_hyper_params_t<i_t, f_t>& settings)
   {
     get_diving_heuristic_list(settings, diving_heuristics);
   }
@@ -279,7 +279,7 @@ class diving_worker_t : public branch_and_bound_worker_t<i_t, f_t> {
                   const std::vector<f_t>& root_solution,
                   const std::vector<f_t>& root_edge_norm,
                   const std::vector<i_t>& new_slacks,
-                  uint64_t rng_offset = 0)
+                  splitmix64_t& seed_gen)
     : Base(worker_id,
            original_lp,
            Arow,
@@ -289,7 +289,7 @@ class diving_worker_t : public branch_and_bound_worker_t<i_t, f_t> {
            root_solution,
            root_edge_norm,
            new_slacks,
-           rng_offset)
+           seed_gen)
   {
     this->search_strategy = search_strategy_t::COEFFICIENT_DIVING;
   }
@@ -297,12 +297,12 @@ class diving_worker_t : public branch_and_bound_worker_t<i_t, f_t> {
   // Set this node inactive
   void cleanup()
   {
-    if (!this->is_active.load()) { return; }
+    if (!this->is_active.load(std::memory_order::relaxed)) { return; }
     this->is_active = false;
-    this->domain.clear();
+    this->domain_propagation.clear();
 
     if (bfs_worker) {
-      assert(bfs_worker->active_diving_workers.load() > 0);
+      assert(bfs_worker->active_diving_workers.load(std::memory_order::relaxed) > 0);
       --bfs_worker->active_diving_workers;
     }
   }

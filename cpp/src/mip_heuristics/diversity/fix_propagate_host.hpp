@@ -8,10 +8,10 @@
 #pragma once
 
 // Host-side fix-and-propagate. Integer variables are fixed one at a time in a caller-given order
-// and value preference; after each fixing the branch-and-bound bound propagation (domain_t: all
-// rows, incremental activities, clique implications) propagates the change. A conflict triggers a
-// one-level backtrack (try the other value); if both values conflict the pattern is reported as
-// conflicting.
+// and value preference; after each fixing the branch-and-bound bound propagation
+// (domain_propagation_t: all rows, incremental activities, clique implications) propagates the
+// change. A conflict triggers a one-level backtrack (try the other value); if both values conflict
+// the pattern is reported as conflicting.
 //
 // References
 //   [KK]  N.-C. Kempke, T. Koch. Fix-and-Propagate Heuristics Using Low-Precision First-Order LP
@@ -32,10 +32,10 @@
 #include <limits>
 #include <vector>
 
-#include <dual_simplex/domain.hpp>
+#include <branch_and_bound/domain_propagation.hpp>
 #include <dual_simplex/presolve.hpp>
 #include <dual_simplex/user_problem.hpp>
-#include <mip_heuristics/presolve/conflict_graph/clique_table.cuh>
+#include <presolve/conflict_graph/clique_table.cuh>
 
 #include <memory>
 
@@ -159,14 +159,14 @@ struct h_fix_propagate_t {
   f_t continuous_min_improvement   = 0.3;
   int64_t n_continuous_tightenings = 0;
 
-  // propagation engine: the branch-and-bound bound propagation (simplex::domain_t) on the problem
-  // in its LP form (equality rows with slack columns appended after the original columns)
+  // propagation engine: the branch-and-bound bound propagation (domain_propagation_t) on the
+  // problem in its LP form (equality rows with slack columns appended after the original columns)
   simplex::simplex_solver_settings_t<i_t, f_t> settings;
   std::unique_ptr<simplex::lp_problem_t<i_t, f_t>> lp;
   csr_matrix_t<i_t, f_t> Arow{1, 1, 0};
   std::vector<simplex::variable_type_t> var_types;
   std::vector<f_t> initial_lower, initial_upper;
-  simplex::domain_t<i_t, f_t> domain;
+  domain_propagation_t<i_t, f_t> domain;
   i_t n_original_columns = 0;
 
   // Builds the propagation domain from the problem (same conversion as branch and bound).
@@ -188,9 +188,10 @@ struct h_fix_propagate_t {
     lp->A.to_compressed_row(Arow);
     initial_lower = lp->lower;
     initial_upper = lp->upper;
-    simplex::domain_params domain_parameters;
-    domain_parameters.min_relative_improvement = continuous_min_improvement;
-    domain.set_params(domain_parameters);
+    // the propagation reads its thresholds from the settings; only the domain reduction a
+    // continuous tightening must reach is this heuristic's own
+    settings.mip_hyper_params.bound_prop_min_domain_reduction = continuous_min_improvement;
+
     domain.implied_bounds = nullptr;
     domain.clique_table   = clique_table;
   }
@@ -198,16 +199,16 @@ struct h_fix_propagate_t {
   // fix variable to value and propagate; false (state restored) on conflict
   bool try_fix(i_t variable, f_t value)
   {
-    simplex::bound_change_t<i_t, f_t> change{.var       = variable,
-                                             .new_upper = value,
-                                             .new_lower = value,
-                                             .origin    = simplex::bound_change_origin_t::BRANCH};
+    bound_change_t<i_t, f_t> change{.var       = variable,
+                                    .new_upper = value,
+                                    .new_lower = value,
+                                    .origin    = bound_change_origin_t::BRANCH};
     const bool propagated = domain.apply_and_propagate(Arow, var_types, settings, change, *lp);
     work += (int64_t)domain.last_nnz_processed;
     if (propagated) {
       for (size_t k = 0; k < domain.size(); ++k) {
         const i_t changed_variable = domain[k].var;
-        if (domain[k].origin == simplex::bound_change_origin_t::BOUND_PROPAGATION &&
+        if (domain[k].origin == bound_change_origin_t::BOUND_PROPAGATION &&
             changed_variable < n_original_columns &&
             var_types[changed_variable] == simplex::variable_type_t::CONTINUOUS) {
           n_continuous_tightenings++;

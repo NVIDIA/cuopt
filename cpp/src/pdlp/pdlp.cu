@@ -16,6 +16,7 @@
 #include <pdlp/pdlp.cuh>
 #include <pdlp/problem_memory.cuh>
 #include <pdlp/swap_and_resize_helper.cuh>
+#include <pdlp/utilities/pdlp_debug.hpp>
 #include <pdlp/utils.cuh>
 
 #include <linear_algebra/sparse_matrix.hpp>
@@ -33,6 +34,7 @@
 #include <raft/core/nvtx.hpp>
 #include <raft/linalg/eltwise.cuh>
 #include <raft/linalg/ternary_op.cuh>
+#include <raft/util/cudart_utils.hpp>
 
 #include <rmm/device_buffer.hpp>
 #include <rmm/device_scalar.hpp>
@@ -40,6 +42,9 @@
 
 #include <cub/device/device_reduce.cuh>
 #include <cub/device/device_transform.cuh>
+
+#include <cstdint>
+#include <limits>
 
 #include <thrust/count.h>
 #include <thrust/extrema.h>
@@ -49,7 +54,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <new>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -408,9 +415,10 @@ static pdlp_solver_settings_t<i_t, f_t> without_distributed_reduction(
 // builds internal attributes from the placeholder_problem
 // builds the engine from the mps_data_model
 template <typename i_t, typename f_t>
+template <typename index_t>
 pdlp_solver_t<i_t, f_t>::pdlp_solver_t(
   mip::problem_t<i_t, f_t>& placeholder_problem,
-  cuopt::mathematical_optimization::io::mps_data_model_t<i_t, f_t> const& mps,
+  cuopt::mathematical_optimization::io::mps_data_model_t<index_t, f_t> const& mps,
   pdlp_solver_settings_t<i_t, f_t> const& settings)
   // Makes all inner feilds of master 0 size
   : pdlp_solver_t(placeholder_problem,
@@ -434,9 +442,9 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(
     return;
   }
   // ----- 1. Read problem shape and bulk data directly from mps (host) -----
-  const i_t n_vars = static_cast<i_t>(mps.get_objective_coefficients().size());
-  const i_t n_cstr = static_cast<i_t>(mps.get_constraint_lower_bounds().size());
-  const i_t nnz    = static_cast<i_t>(mps.get_constraint_matrix_values().size());
+  const i_t n_vars  = static_cast<i_t>(mps.get_objective_coefficients().size());
+  const i_t n_cstr  = static_cast<i_t>(mps.get_constraint_lower_bounds().size());
+  const index_t nnz = static_cast<index_t>(mps.get_constraint_matrix_values().size());
   cuopt_expects(n_vars > 0,
                 error_type_t::ValidationError,
                 "Multi-GPU PDLP from mps requires a non-empty objective");
@@ -447,7 +455,7 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(
                 error_type_t::ValidationError,
                 "mps constraint_matrix_offsets size must equal n_constraints + 1");
   cuopt_expects(
-    static_cast<i_t>(mps.get_constraint_matrix_indices().size()) == nnz,
+    static_cast<index_t>(mps.get_constraint_matrix_indices().size()) == nnz,
     error_type_t::ValidationError,
     "mps constraint_matrix_indices size must equal nnz (constraint_matrix_values size)");
   cuopt_expects(static_cast<i_t>(mps.get_constraint_upper_bounds().size()) == n_cstr,
@@ -461,28 +469,28 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(
                 "mps variable_upper_bounds size must equal n_variables");
 
   // A (CSR) — mutable copies for the engine + partitioner consumers below.
-  std::vector<i_t> h_A_row_offsets = mps.get_constraint_matrix_offsets();
-  std::vector<i_t> h_A_col_indices = mps.get_constraint_matrix_indices();
-  std::vector<f_t> h_A_values      = mps.get_constraint_matrix_values();
+  std::vector<index_t> h_A_row_offsets = mps.get_constraint_matrix_offsets();
+  std::vector<index_t> h_A_col_indices = mps.get_constraint_matrix_indices();
+  std::vector<f_t> h_A_values          = mps.get_constraint_matrix_values();
 
   // ----- 2. Transpose A -> A^T on the host (one-shot CSR transpose) -----
   // CSC(A) and CSR(A^T) share the same memory layout, so the CSC produced
   // by csr_matrix_t::to_compressed_col IS the CSR of A^T.
   // O(nnz + n_vars) counting sort, same as problem_t::compute_transpose.
   namespace ds = cuopt::mathematical_optimization;
-  ds::csr_matrix_t<i_t, f_t> A_csr(n_cstr, n_vars, nnz);
+  ds::csr_matrix_t<index_t, f_t> A_csr(n_cstr, n_vars, nnz);
   A_csr.row_start = h_A_row_offsets;
   A_csr.j         = h_A_col_indices;
   A_csr.x         = h_A_values;
-  ds::csc_matrix_t<i_t, f_t> AT_as_csc(n_vars, n_cstr, nnz);
+  ds::csc_matrix_t<index_t, f_t> AT_as_csc(n_vars, n_cstr, nnz);
   A_csr.to_compressed_col(AT_as_csc);
-  std::vector<i_t> h_A_t_row_offsets = std::move(AT_as_csc.col_start);
-  std::vector<i_t> h_A_t_col_indices = std::move(AT_as_csc.i);
-  std::vector<f_t> h_A_t_values      = std::move(AT_as_csc.x);
+  std::vector<index_t> h_A_t_row_offsets = std::move(AT_as_csc.col_start);
+  std::vector<index_t> h_A_t_col_indices = std::move(AT_as_csc.i);
+  std::vector<f_t> h_A_t_values          = std::move(AT_as_csc.x);
 
   // ----- 3. Partition -----
-  std::vector<i_t> parts;
-  partitioner_input_t<i_t, f_t> partition_input;
+  std::vector<int> parts;
+  partitioner_input_t<index_t, f_t> partition_input;
   partition_input.nb_cstr  = n_cstr;
   partition_input.nb_vars  = n_vars;
   partition_input.nb_parts = distributed_pdlp_num_gpus;
@@ -526,22 +534,29 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(
     (kind == partitioner_kind_t::RoundRobin) ? "round_robin"
     : (kind == partitioner_kind_t::KaMinPar) ? "kaminpar"
                                              : "unknown");
-  auto partitioner = make_partitioner<i_t, f_t>(kind);
-  parts            = partitioner->partition(partition_input);
+  auto partitioner = make_partitioner<index_t, f_t>(kind);
+  CUOPT_LOG_INFO("Partitioning dependency graph of the Linear Problem");
+  const auto partition_start = std::chrono::steady_clock::now();
+  parts                      = partitioner->partition(partition_input);
+  CUOPT_LOG_INFO(
+    "Partitioned in %.3fs",
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - partition_start).count());
 
   // ----- 4. Build per-rank data -----
+  CUOPT_LOG_INFO("Loading sub-problems on %d GPUs", distributed_pdlp_num_gpus);
+  const auto shards_start = std::chrono::steady_clock::now();
   std::vector<rank_data_t<i_t, f_t>> sub_pdlp_rank_data =
-    create_rank_data_from_parts<i_t, f_t>(parts,
-                                          h_A_row_offsets,
-                                          h_A_col_indices,
-                                          h_A_values,
-                                          h_A_t_row_offsets,
-                                          h_A_t_col_indices,
-                                          h_A_t_values,
-                                          settings.num_gpus,
-                                          n_cstr,
-                                          n_vars,
-                                          nnz);
+    create_rank_data_from_parts<i_t, index_t, f_t>(parts,
+                                                   h_A_row_offsets,
+                                                   h_A_col_indices,
+                                                   h_A_values,
+                                                   h_A_t_row_offsets,
+                                                   h_A_t_col_indices,
+                                                   h_A_t_values,
+                                                   settings.num_gpus,
+                                                   n_cstr,
+                                                   n_vars,
+                                                   nnz);
 
   // ----- 5. Per-shard settings -----
   pdlp_solver_settings_t<i_t, f_t> sub_pdlp_settings = settings;
@@ -556,6 +571,9 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(
 
   // ----- 6. Construct the engine: NCCL comms + per-shard pdlp_solver_t -----
   multi_gpu_engine.emplace(std::move(sub_pdlp_rank_data), mps, sub_pdlp_settings);
+  CUOPT_LOG_INFO(
+    "Sub-problems loaded in %.3fs",
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - shards_start).count());
 
   // Non-owning back-pointer so engine helpers (e.g. allreduce_sum_inplace_to_master)
   // can apply a single pdlp_solver_t-shaped accessor lambda to master too.
@@ -743,18 +761,15 @@ const pdlp_solver_t<i_t, f_t>::primal_quality_adapter_t& pdlp_solver_t<i_t, f_t>
   const pdlp_solver_t<i_t, f_t>::primal_quality_adapter_t& current,
   const pdlp_solver_t<i_t, f_t>::primal_quality_adapter_t& other)
 {
-#ifdef PDLP_DEBUG_MODE
-  RAFT_CUDA_TRY(cudaDeviceSynchronize());
-  std::cout << "  current.is_primal_feasible = " << current.is_primal_feasible << std::endl;
-  std::cout << "  current.nb_violated_constraints = " << current.nb_violated_constraints
-            << std::endl;
-  std::cout << "  current.primal_residual = " << current.primal_residual << std::endl;
-  std::cout << "  current.primal_objective = " << current.primal_objective << std::endl;
-  std::cout << "  other.is_primal_feasible = " << other.is_primal_feasible << std::endl;
-  std::cout << "  other.nb_violated_constraints = " << other.nb_violated_constraints << std::endl;
-  std::cout << "  other.primal_residual = " << other.primal_residual << std::endl;
-  std::cout << "  other.primal_objective = " << other.primal_objective << std::endl;
-#endif
+  PDLP_DEBUG_SYNC();
+  PDLP_DEBUG_LOG("  current.is_primal_feasible", current.is_primal_feasible);
+  PDLP_DEBUG_LOG("  current.nb_violated_constraints", current.nb_violated_constraints);
+  PDLP_DEBUG_LOG("  current.primal_residual", current.primal_residual);
+  PDLP_DEBUG_LOG("  current.primal_objective", current.primal_objective);
+  PDLP_DEBUG_LOG("  other.is_primal_feasible", other.is_primal_feasible);
+  PDLP_DEBUG_LOG("  other.nb_violated_constraints", other.nb_violated_constraints);
+  PDLP_DEBUG_LOG("  other.primal_residual", other.primal_residual);
+  PDLP_DEBUG_LOG("  other.primal_objective", other.primal_objective);
 
   // Primal feasiblity is best
 
@@ -817,10 +832,8 @@ void pdlp_solver_t<i_t, f_t>::record_best_primal_so_far(
 
   // Best overall is different (better) than last found
   if (best_overall != best_primal_quality_so_far_) {
-#ifdef PDLP_DEBUG_MODE
-    RAFT_CUDA_TRY(cudaDeviceSynchronize());
-    std::cout << "New best primal found" << std::endl;
-#endif
+    PDLP_DEBUG_SYNC();
+    PDLP_DEBUG_LOG("New best primal found");
     best_primal_quality_so_far_ = best_overall;
 
     // Record the new solution
@@ -828,24 +841,20 @@ void pdlp_solver_t<i_t, f_t>::record_best_primal_so_far(
     rmm::device_uvector<f_t>* primal_to_set;
     rmm::device_uvector<f_t>* dual_to_set;
     pdlp::pdlp_termination_strategy_t<i_t, f_t>* termination_strategy_to_use;
-    std::string_view debug_string;
 
     if (best_overall == current_quality) {
       primal_to_set               = &pdhg_solver_.get_primal_solution();
       dual_to_set                 = &pdhg_solver_.get_dual_solution();
       termination_strategy_to_use = &current_termination_strategy_;
-      debug_string                = "  current is better";
+      PDLP_DEBUG_LOG("  current is better");
     } else {
       primal_to_set               = &unscaled_primal_avg_solution_;
       dual_to_set                 = &unscaled_dual_avg_solution_;
       termination_strategy_to_use = &average_termination_strategy_;
-      debug_string                = "  average is better";
+      PDLP_DEBUG_LOG("  average is better");
     }
 
-#ifdef PDLP_DEBUG_MODE
-    RAFT_CUDA_TRY(cudaDeviceSynchronize());
-    std::cout << debug_string << std::endl;
-#endif
+    PDLP_DEBUG_SYNC();
 
     best_primal_solution_so_far = termination_strategy_to_use->fill_return_problem_solution(
       internal_solver_iterations_,
@@ -856,10 +865,8 @@ void pdlp_solver_t<i_t, f_t>::record_best_primal_so_far(
                                              pdlp_termination_status_t::TimeLimit),
       true);
   } else {
-#ifdef PDLP_DEBUG_MODE
-    RAFT_CUDA_TRY(cudaDeviceSynchronize());
-    std::cout << "Last best primal is still best" << std::endl;
-#endif
+    PDLP_DEBUG_SYNC();
+    PDLP_DEBUG_LOG("Last best primal is still best");
   }
 }
 
@@ -1205,6 +1212,38 @@ std::optional<optimization_problem_solution_t<i_t, f_t>> pdlp_solver_t<i_t, f_t>
   // enough) We still need to check iteration and time limit prior without breaking the logic below
   // of first checking termination before the limit
   if (internal_solver_iterations_ <= 1) {
+    report_dual_bound();
+    // Accept a feasible supplied primal start before steps can worsen it, but do not claim
+    // optimality yet. The primal residual does not check variable bounds, and not every start
+    // (e.g. PDLP warm start data) is clamped to them, so check the bounds explicitly. new_bounds
+    // overrides are not reflected in problem_ptr->variable_bounds, so skip when they are present.
+    const auto status = current_termination_strategy_.get_termination_status(0);
+    if (!batch_mode_ && settings_.new_bounds.empty() && settings_.first_primal_feasible &&
+        !initial_primal_.is_empty() &&
+        (status == pdlp_termination_status_t::PrimalFeasible ||
+         status == pdlp_termination_status_t::Optimal)) {
+      using f_t2   = typename type_2<f_t>::type;
+      auto& primal = (settings_.hyper_params.use_adaptive_step_size_strategy)
+                       ? pdhg_solver_.get_primal_solution()
+                       : pdhg_solver_.get_potential_next_primal_solution();
+      auto primal_and_bounds =
+        thrust::make_zip_iterator(primal.data(), problem_ptr->variable_bounds.data());
+      if (thrust::all_of(
+            handle_ptr_->get_thrust_policy(),
+            primal_and_bounds,
+            primal_and_bounds + primal_size_h_,
+            within_bounds<f_t, f_t2>(settings_.tolerances.absolute_primal_tolerance))) {
+        return current_termination_strategy_.fill_return_problem_solution(
+          internal_solver_iterations_,
+          pdhg_solver_,
+          primal,
+          (settings_.hyper_params.use_adaptive_step_size_strategy)
+            ? pdhg_solver_.get_dual_solution()
+            : pdhg_solver_.get_potential_next_dual_solution(),
+          get_filled_warmed_start_data(),
+          {pdlp_termination_status_t::PrimalFeasible});
+      }
+    }
     print_termination_criteria(timer);
     return check_limits(timer);
   }
@@ -1466,7 +1505,10 @@ std::optional<optimization_problem_solution_t<i_t, f_t>> pdlp_solver_t<i_t, f_t>
                               average_termination_strategy_,
                               termination_current,
                               termination_average);
-  if (total_pdlp_iterations_ % 1000 == 0) { print_termination_criteria(timer); }
+  if (total_pdlp_iterations_ % 1000 == 0) {
+    report_dual_bound();
+    print_termination_criteria(timer);
+  }
 
   // No reason to terminate
   return check_limits(timer);
@@ -1573,9 +1615,7 @@ void pdlp_solver_t<i_t, f_t>::update_primal_dual_solutions(
   std::optional<const rmm::device_uvector<f_t>*> primal,
   std::optional<const rmm::device_uvector<f_t>*> dual)
 {
-#ifdef PDLP_DEBUG_MODE
-  std::cout << "  Updating primal and dual solution" << std::endl;
-#endif
+  PDLP_DEBUG_LOG("  Updating primal and dual solution");
 
   // Copy the initial solution in pdhg as a first solution
   if (primal) {
@@ -1618,9 +1658,7 @@ void pdlp_solver_t<i_t, f_t>::update_primal_dual_solutions(
   // Handle initial step size if needed
 
   if (settings_.hyper_params.update_step_size_on_initial_solution) {
-#ifdef PDLP_DEBUG_MODE
-    std::cout << "    Updating initial step size on initial solution" << std::endl;
-#endif
+    PDLP_DEBUG_LOG("    Updating initial step size on initial solution");
 
     // Computing a new step size only make sense if both are set and not all 0
     const bool both_initial_set = primal && dual;
@@ -1663,9 +1701,7 @@ void pdlp_solver_t<i_t, f_t>::update_primal_dual_solutions(
 
       // Scale if should compute initial step size after scaling
       if (!settings_.hyper_params.compute_initial_step_size_before_scaling) {
-#ifdef PDLP_DEBUG_MODE
-        std::cout << "      Scaling before computing initial step size" << std::endl;
-#endif
+        PDLP_DEBUG_LOG("      Scaling before computing initial step size");
         initial_scaling_strategy_.scale_solutions(saddle.get_delta_primal(),
                                                   saddle.get_delta_dual());
         initial_scaling_strategy_.scale_dual(pdhg_solver_.get_potential_next_dual_solution());
@@ -1679,9 +1715,7 @@ void pdlp_solver_t<i_t, f_t>::update_primal_dual_solutions(
 
       // Else scale after computing initial step size
       if (settings_.hyper_params.compute_initial_step_size_before_scaling) {
-#ifdef PDLP_DEBUG_MODE
-        std::cout << "      Scaling after computing initial step size" << std::endl;
-#endif
+        PDLP_DEBUG_LOG("      Scaling after computing initial step size");
         initial_scaling_strategy_.scale_solutions(saddle.get_delta_primal(),
                                                   saddle.get_delta_dual());
         initial_scaling_strategy_.scale_dual(pdhg_solver_.get_potential_next_dual_solution());
@@ -1697,9 +1731,7 @@ void pdlp_solver_t<i_t, f_t>::update_primal_dual_solutions(
 
   // Scale if should compute primal weight after scaling
   if (!settings_.hyper_params.compute_initial_primal_weight_before_scaling) {
-#ifdef PDLP_DEBUG_MODE
-    std::cout << "      Scaling before computing initial primal weight:" << std::endl;
-#endif
+    PDLP_DEBUG_LOG("      Scaling before computing initial primal weight:");
     initial_scaling_strategy_.scale_solutions(pdhg_solver_.get_primal_solution(),
                                               pdhg_solver_.get_dual_solution());
     if (settings_.hyper_params.use_reflected_primal_dual) {
@@ -1713,9 +1745,7 @@ void pdlp_solver_t<i_t, f_t>::update_primal_dual_solutions(
 
   // If only primal or dual is set, the primal weight wont (as it can't) be updated
   if (settings_.hyper_params.update_primal_weight_on_initial_solution) {
-#ifdef PDLP_DEBUG_MODE
-    std::cout << "      Updating the initial primal weight on initial solution" << std::endl;
-#endif
+    PDLP_DEBUG_LOG("      Updating the initial primal weight on initial solution");
     restart_strategy_.update_distance(
       pdhg_solver_, primal_weight_, primal_step_size_, dual_step_size_, step_size_);
   }
@@ -1759,11 +1789,9 @@ HDI void fixed_error_computation(const f_t norm_squared_delta_primal,
   // Clamp to 0 to avoid NaN
   *fixed_point_error = cuda::std::sqrt(cuda::std::max(f_t(0.0), movement + computed_interaction));
 
-#ifdef CUPDLP_DEBUG_MODE
-  printf("movement %lf\n", movement);
-  printf("interaction %lf\n", interaction);
-  printf("state->fixed_point_error %lf\n", *fixed_point_error);
-#endif
+  PDLP_DEBUG_DEVICE_LOG("movement %lf\n", movement);
+  PDLP_DEBUG_DEVICE_LOG("interaction %lf\n", interaction);
+  PDLP_DEBUG_DEVICE_LOG("state->fixed_point_error %lf\n", *fixed_point_error);
 }
 
 template <typename f_t>
@@ -2229,9 +2257,7 @@ void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarte
 {
   raft::common::nvtx::range fun_scope("compute_fixed_error");
 
-#ifdef CUPDLP_DEBUG_MODE
-  printf("Computing compute_fixed_point_error \n");
-#endif
+  PDLP_DEBUG_LOG("Computing compute_fixed_point_error");
   if (is_distributed_master()) {
     // The master's own pdhg_solver_ buffers are built from a shape-0 placeholder and must be empty
     cuopt_assert(pdhg_solver_.get_reflected_primal().size() == 0,
@@ -2345,9 +2371,7 @@ void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarte
       stream_view_.get()));  // To make sure all the data is written from device to host
     RAFT_CUDA_TRY(cudaPeekAtLastError());
 
-#ifdef CUPDLP_DEBUG_MODE
-    RAFT_CUDA_TRY(cudaDeviceSynchronize());
-#endif
+    PDLP_DEBUG_SYNC();
   } else {
     fixed_error_computation<f_t>(step_size_strategy_.get_norm_squared_delta_primal(0),
                                  step_size_strategy_.get_norm_squared_delta_dual(0),
@@ -2373,9 +2397,9 @@ void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarte
                              (void*)pdhg_solver_.get_potential_next_dual_solution().data()));
   }
 
-#ifdef CUPDLP_DEBUG_MODE
+#ifdef PDLP_DEBUG_MODE
   for (size_t i = 0; i < climber_strategies_.size(); ++i) {
-    printf("fixed_point_error %lf\n", restart_strategy_.fixed_point_error_[i]);
+    PDLP_DEBUG_LOG("fixed_point_error", restart_strategy_.fixed_point_error_[i]);
   }
 #endif
 
@@ -2612,6 +2636,242 @@ void pdlp_solver_t<i_t, f_t>::project_initial_primal_transform()
       stream_view_.get());
   }
 }
+
+template <typename i_t, typename f_t>
+void pdlp_solver_t<i_t, f_t>::prepare_batch_layout_for_evaluation()
+{
+  cuopt_assert(batch_mode_, "prepare_batch_layout_for_evaluation requires batch mode");
+  // Primal/dual iterates and scaled problem fields are row-major for PDHG.
+  // Termination, restart, and swap_context / resize_context read column-major blocks.
+  // The unscaled problem fields (problem_ptr->) stay column-major permanently.
+  rmm::device_uvector<f_t> dummy(0, stream_view_);
+  transpose_primal_dual_back_to_col(pdhg_solver_.get_potential_next_primal_solution(),
+                                    pdhg_solver_.get_potential_next_dual_solution(),
+                                    pdhg_solver_.get_dual_slack());
+  transpose_primal_dual_back_to_col(restart_strategy_.last_restart_duality_gap_.primal_solution_,
+                                    restart_strategy_.last_restart_duality_gap_.dual_solution_,
+                                    dummy);
+  transpose_primal_dual_back_to_col(
+    pdhg_solver_.get_primal_solution(), pdhg_solver_.get_dual_solution(), dummy);
+  transpose_problem_fields(/*to_row=*/false);
+}
+
+template <typename i_t, typename f_t>
+void pdlp_solver_t<i_t, f_t>::restore_batch_layout_for_pdhg()
+{
+  cuopt_assert(batch_mode_, "restore_batch_layout_for_pdhg requires batch mode");
+
+  // Termination and restart are done. PDHG iterates in row-major layout.
+  transpose_primal_dual_to_row(pdhg_solver_.get_potential_next_primal_solution(),
+                               pdhg_solver_.get_potential_next_dual_solution(),
+                               pdhg_solver_.get_dual_slack());
+  rmm::device_uvector<f_t> dummy(0, stream_view_);
+  transpose_primal_dual_to_row(restart_strategy_.last_restart_duality_gap_.primal_solution_,
+                               restart_strategy_.last_restart_duality_gap_.dual_solution_,
+                               dummy);
+  transpose_primal_dual_to_row(
+    pdhg_solver_.get_primal_solution(), pdhg_solver_.get_dual_solution(), dummy);
+  transpose_problem_fields(/*to_row=*/true);
+}
+
+template <typename i_t, typename f_t>
+bool pdlp_solver_t<i_t, f_t>::prepare_average_solution()
+{
+  // Nothing to do if never_restart_to_average
+  if (settings_.hyper_params.never_restart_to_average) { return false; }
+
+  // A warm start already filled the average on the first step.
+  const bool warm_start_was_given = settings_.get_pdlp_warm_start_data().is_populated();
+  const bool rescale_average      = internal_solver_iterations_ > 0 || !warm_start_was_given;
+
+  // We were given a warm_start average and we are on the first iteration
+  if (!rescale_average) { return false; }
+
+  // Scaling the weighted average and unscaling it again is not exact in floating point
+  // (a * x / x can differ from x). That makes the current and average KKT scores look
+  // different when they must be equal:
+  // 1. At the start, before any step has been taken.
+  // 2. After a single step, where the average of one iterate is that iterate.
+  if (internal_solver_iterations_ <= 1) {
+    raft::copy(unscaled_primal_avg_solution_.data(),
+               pdhg_solver_.get_primal_solution().data(),
+               primal_size_h_,
+               stream_view_);
+    raft::copy(unscaled_dual_avg_solution_.data(),
+               pdhg_solver_.get_dual_solution().data(),
+               dual_size_h_,
+               stream_view_);
+  } else {
+    restart_strategy_.get_average_solutions(unscaled_primal_avg_solution_,
+                                            unscaled_dual_avg_solution_);
+  }
+  return true;
+}
+
+template <typename i_t, typename f_t>
+void pdlp_solver_t<i_t, f_t>::unscale_iterates_for_evaluation(bool include_average)
+{
+  if (include_average) {
+    initial_scaling_strategy_.unscale_solutions(unscaled_primal_avg_solution_,
+                                                unscaled_dual_avg_solution_);
+  }
+
+  if (settings_.hyper_params.use_adaptive_step_size_strategy) {
+    initial_scaling_strategy_.unscale_solutions(pdhg_solver_.get_primal_solution(),
+                                                pdhg_solver_.get_dual_solution());
+  } else if (is_distributed_master()) {
+    multi_gpu_engine->for_each_shard([&](auto& shard) {
+      auto& sub = *shard.sub_pdlp;
+      sub.get_initial_scaling_strategy().unscale_solutions(
+        sub.pdhg_solver_.get_potential_next_primal_solution(),
+        sub.pdhg_solver_.get_potential_next_dual_solution(),
+        sub.pdhg_solver_.get_dual_slack());
+    });
+  } else {
+    initial_scaling_strategy_.unscale_solutions(pdhg_solver_.get_potential_next_primal_solution(),
+                                                pdhg_solver_.get_potential_next_dual_solution(),
+                                                pdhg_solver_.get_dual_slack());
+  }
+}
+
+template <typename i_t, typename f_t>
+void pdlp_solver_t<i_t, f_t>::scale_iterates_for_solver(bool include_average)
+{
+  if (include_average) {
+    initial_scaling_strategy_.scale_solutions(unscaled_primal_avg_solution_,
+                                              unscaled_dual_avg_solution_);
+  }
+
+  if (settings_.hyper_params.use_adaptive_step_size_strategy) {
+    initial_scaling_strategy_.scale_solutions(pdhg_solver_.get_primal_solution(),
+                                              pdhg_solver_.get_dual_solution());
+  } else if (is_distributed_master()) {
+    multi_gpu_engine->for_each_shard([&](auto& shard) {
+      auto& sub = *shard.sub_pdlp;
+      sub.get_initial_scaling_strategy().scale_solutions(
+        sub.pdhg_solver_.get_potential_next_primal_solution(),
+        sub.pdhg_solver_.get_potential_next_dual_solution(),
+        sub.pdhg_solver_.get_dual_slack());
+    });
+  } else {
+    initial_scaling_strategy_.scale_solutions(pdhg_solver_.get_potential_next_primal_solution(),
+                                              pdhg_solver_.get_potential_next_dual_solution(),
+                                              pdhg_solver_.get_dual_slack());
+  }
+}
+
+template <typename i_t, typename f_t>
+void pdlp_solver_t<i_t, f_t>::pdlp_try_restart(bool is_major_iteration,
+                                               bool artificial_restart,
+                                               std::vector<int>& has_restarted)
+{
+  if (settings_.hyper_params.restart_strategy ==
+        static_cast<int>(pdlp::pdlp_restart_strategy_t<i_t, f_t>::restart_strategy_t::NO_RESTART) ||
+      !(is_major_iteration || artificial_restart)) {
+    return;
+  }
+
+  restart_strategy_.compute_restart(pdhg_solver_,
+                                    unscaled_primal_avg_solution_,
+                                    unscaled_dual_avg_solution_,
+                                    total_pdlp_iterations_,
+                                    primal_step_size_,
+                                    dual_step_size_,
+                                    primal_weight_,
+                                    step_size_,
+                                    current_termination_strategy_.get_convergence_information(),
+                                    average_termination_strategy_.get_convergence_information(),
+                                    best_primal_weight_,
+                                    has_restarted);
+}
+
+template <typename f_t>
+struct ordinary_iteration_graph_t {
+  ordinary_iteration_graph_t(cuda::stream_ref stream, int iterations_per_graph)
+    : stream{stream},
+      iterations_per_graph{iterations_per_graph},
+      halpern_weights{static_cast<size_t>(iterations_per_graph > 1 ? iterations_per_graph : 0),
+                      stream}
+  {
+  }
+  ~ordinary_iteration_graph_t()
+  {
+    if (iterations_per_graph > 1) {
+      // The local graph must not outlive pending use of the solver's buffers.
+      // cuda::stream_ref::sync() can throw, so teardown uses the no-throw CUDA wrapper.
+      RAFT_CUDA_TRY_NO_THROW(cudaStreamSynchronize(stream.get()));
+    }
+  }
+  cuda::stream_ref stream;
+  int iterations_per_graph;
+  rmm::device_uvector<f_t> halpern_weights;
+  manual_cuda_graph_t graph;
+};
+
+template <typename i_t>
+static bool ordinary_iteration_graph_fits(i_t total,
+                                          i_t internal,
+                                          i_t limit,
+                                          int iterations_per_graph,
+                                          const pdlp_hyper_params_t& hyper_params)
+{
+  if (iterations_per_graph <= 1 || hyper_params.major_iteration <= 0 ||
+      total > std::numeric_limits<i_t>::max() - iterations_per_graph - 2 || internal > limit ||
+      limit - internal < iterations_per_graph) {
+    return false;
+  }
+  for (int offset = 0; offset < iterations_per_graph; ++offset) {
+    const i_t iteration = total + offset;
+    // Preserve every host checkpoint and both independent major-step triggers.
+    // PDHG's (iteration + 2) trigger is unconditional even when conditional
+    // termination checks are disabled. Recompute the period at each step.
+    if (iteration <= hyper_params.min_iteration_restart ||
+        iteration % hyper_params.major_iteration == 0 ||
+        (iteration + 1) % hyper_params.major_iteration == 0 ||
+        (iteration + 2) % conditional_major<i_t>(iteration + 2) == 0 ||
+        (hyper_params.use_conditional_major &&
+         iteration % conditional_major<i_t>(iteration) == 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+template <typename i_t, typename f_t>
+bool pdlp_solver_t<i_t, f_t>::reports_dual_bound()
+{
+  return settings_.dual_bound_callback && climber_strategies_.size() == 1 &&
+         !is_distributed_master();
+}
+
+// Called from check_termination with the iteration log (iteration 0, then every 1000 iterations),
+// where the iterates are unscaled, so the dual iterate can be turned into a valid bound.
+template <typename i_t, typename f_t>
+void pdlp_solver_t<i_t, f_t>::report_dual_bound()
+{
+  if (!reports_dual_bound()) { return; }
+  auto& dual = settings_.hyper_params.use_adaptive_step_size_strategy
+                 ? pdhg_solver_.get_dual_solution()
+                 : pdhg_solver_.get_potential_next_dual_solution();
+  if (static_cast<i_t>(dual.size()) != problem_ptr->n_constraints) { return; }
+  f_t bound;
+  // The bound is a side result: a failed allocation skips it rather than ending the PDLP solve.
+  try {
+    if (!dual_bound_) {
+      dual_bound_ = std::make_unique<lagrangian_dual_bound_t<i_t, f_t>>(
+        problem_ptr->n_constraints, problem_ptr->n_variables, stream_view_);
+    }
+    bound = dual_bound_->compute(*problem_ptr, dual.data(), stream_view_);
+  } catch (const std::bad_alloc& e) {
+    CUOPT_LOG_DEBUG("Skipping the PDLP dual bound, allocation failed: %s", e.what());
+    return;
+  }
+  if (!std::isfinite(bound) || bound <= best_dual_bound_) { return; }
+  best_dual_bound_ = bound;
+  settings_.dual_bound_callback(problem_ptr->presolve_data.objective_scaling_factor *
+                                (bound + problem_ptr->presolve_data.objective_offset));
+}
+
 template <typename i_t, typename f_t>
 optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(const timer_t& timer)
 {
@@ -2622,9 +2882,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
   verbose = false;
 #endif
 
-#ifdef PDLP_DEBUG_MODE
-  std::cout << "Starting PDLP loop:" << std::endl;
-#endif
+  PDLP_DEBUG_LOG("Starting PDLP loop:");
 
   using f_t2 = typename type_2<f_t>::type;
 
@@ -2684,9 +2942,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
   // has_initial_{primal,dual}_solution() and warm-start data up front, and
   // its per-shard primal/dual step sizes were derived above
   if (!is_distributed_master()) {
-#ifdef PDLP_DEBUG_MODE
-    std::cout << "Initial Scaling done" << std::endl;
-#endif
+    PDLP_DEBUG_LOG("Initial Scaling done");
     // Needs to be performed here before the below line to make sure the initial primal_weight /
     // step size are used as previous point when potentially updating them in this next call
     if (settings_.get_initial_step_size().has_value() || initial_step_size_.has_value()) {
@@ -2756,13 +3012,11 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     // later.
     step_size_strategy_.get_primal_and_dual_stepsizes(primal_step_size_, dual_step_size_);
 
-#ifdef CUPDLP_DEBUG_MODE
     if (initial_primal_.size() != 0 || initial_dual_.size() != 0) {
-      std::cout << "Initial primal and dual solution before scaling" << std::endl;
-      if (initial_primal_.size() != 0) { print("initial_primal_", initial_primal_); }
-      if (initial_dual_.size() != 0) { print("initial_dual_", initial_dual_); }
+      PDLP_DEBUG_LOG("Initial primal and dual solution before scaling");
+      if (initial_primal_.size() != 0) { PDLP_DEBUG_LOG("initial_primal_", initial_primal_); }
+      if (initial_dual_.size() != 0) { PDLP_DEBUG_LOG("initial_dual_", initial_dual_); }
     }
-#endif
 
     // If there is an initial primal or dual we should update the restart info as if there was a
     // step that has happend
@@ -2772,19 +3026,17 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
         (initial_dual_.size() != 0) ? std::make_optional(&initial_dual_) : std::nullopt);
     }
 
-#ifdef CUPDLP_DEBUG_MODE
-    std::cout << "Solution before projection" << std::endl;
-    print("pdhg_solver_.get_primal_solution()", pdhg_solver_.get_primal_solution());
-    print("pdhg_solver_.get_dual_solution()", pdhg_solver_.get_dual_solution());
-    print("pdhg_solver_.get_potential_next_primal_solution()",
-          pdhg_solver_.get_potential_next_primal_solution());
-    print("pdhg_solver_.get_potential_next_dual_solution()",
-          pdhg_solver_.get_potential_next_dual_solution());
-    print("restart_strategy_.last_restart_duality_gap_.primal_solution_",
-          restart_strategy_.last_restart_duality_gap_.primal_solution_);
-    print("restart_strategy_.last_restart_duality_gap_.dual_solution_",
-          restart_strategy_.last_restart_duality_gap_.dual_solution_);
-#endif
+    PDLP_DEBUG_LOG("Solution before projection");
+    PDLP_DEBUG_LOG("pdhg_solver_.get_primal_solution()", pdhg_solver_.get_primal_solution());
+    PDLP_DEBUG_LOG("pdhg_solver_.get_dual_solution()", pdhg_solver_.get_dual_solution());
+    PDLP_DEBUG_LOG("pdhg_solver_.get_potential_next_primal_solution()",
+                   pdhg_solver_.get_potential_next_primal_solution());
+    PDLP_DEBUG_LOG("pdhg_solver_.get_potential_next_dual_solution()",
+                   pdhg_solver_.get_potential_next_dual_solution());
+    PDLP_DEBUG_LOG("restart_strategy_.last_restart_duality_gap_.primal_solution_",
+                   restart_strategy_.last_restart_duality_gap_.primal_solution_);
+    PDLP_DEBUG_LOG("restart_strategy_.last_restart_duality_gap_.dual_solution_",
+                   restart_strategy_.last_restart_duality_gap_.dual_solution_);
 
     if (!settings_.hyper_params.never_restart_to_average) {
       cuopt_expects(!batch_mode_,
@@ -2824,19 +3076,17 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
 
     pdhg_solver_.refine_initial_primal_projection(
       initial_scaling_strategy_.get_bound_rescaling_vector());
-#ifdef CUPDLP_DEBUG_MODE
-    std::cout << "Solution after projection" << std::endl;
-    print("pdhg_solver_.get_primal_solution()", pdhg_solver_.get_primal_solution());
-    print("pdhg_solver_.get_dual_solution()", pdhg_solver_.get_dual_solution());
-    print("pdhg_solver_.get_potential_next_primal_solution()",
-          pdhg_solver_.get_potential_next_primal_solution());
-    print("pdhg_solver_.get_potential_next_dual_solution()",
-          pdhg_solver_.get_potential_next_dual_solution());
-    print("restart_strategy_.last_restart_duality_gap_.primal_solution_",
-          restart_strategy_.last_restart_duality_gap_.primal_solution_);
-    print("restart_strategy_.last_restart_duality_gap_.dual_solution_",
-          restart_strategy_.last_restart_duality_gap_.dual_solution_);
-#endif
+    PDLP_DEBUG_LOG("Solution after projection");
+    PDLP_DEBUG_LOG("pdhg_solver_.get_primal_solution()", pdhg_solver_.get_primal_solution());
+    PDLP_DEBUG_LOG("pdhg_solver_.get_dual_solution()", pdhg_solver_.get_dual_solution());
+    PDLP_DEBUG_LOG("pdhg_solver_.get_potential_next_primal_solution()",
+                   pdhg_solver_.get_potential_next_primal_solution());
+    PDLP_DEBUG_LOG("pdhg_solver_.get_potential_next_dual_solution()",
+                   pdhg_solver_.get_potential_next_dual_solution());
+    PDLP_DEBUG_LOG("restart_strategy_.last_restart_duality_gap_.primal_solution_",
+                   restart_strategy_.last_restart_duality_gap_.primal_solution_);
+    PDLP_DEBUG_LOG("restart_strategy_.last_restart_duality_gap_.dual_solution_",
+                   restart_strategy_.last_restart_duality_gap_.dual_solution_);
 
     // Need to to tranpose primal solution to row format as there might be initial values or
     // clamping Value may not be all 0
@@ -2871,20 +3121,48 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       raft::print_device_vector("Initial primal_step_size", primal_step_size_.data(), 1, std::cout);
       raft::print_device_vector("Initial dual_step_size", dual_step_size_.data(), 1, std::cout);
     }
-#ifdef CUPDLP_DEBUG_MODE
-    raft::print_device_vector("Initial step_size", step_size_.data(), step_size_.size(), std::cout);
-    raft::print_device_vector(
-      "Initial primal_weight", primal_weight_.data(), primal_weight_.size(), std::cout);
-#endif
+    PDLP_DEBUG_LOG("Initial step_size", step_size_);
+    PDLP_DEBUG_LOG("Initial primal_weight", primal_weight_);
   }
   if (!inside_mip_) {
+    if (settings_.per_constraint_residual) {
+      CUOPT_LOG_INFO(
+        "Primal and Dual residuals are reported relative to the per-constraint-residual metric.");
+    }
     CUOPT_LOG_INFO(
-      "   Iter    Primal Obj.      Dual Obj.    Gap        Primal Res.  Dual Res.   Time");
+      "   Iter   Primal Obj.      Dual Obj.       Gap     Primal Res.  Dual Res.   Time");
   }
-  while (true) {
-#ifdef CUPDLP_DEBUG_MODE
-    printf("Step: %d\n", total_pdlp_iterations_);
+  const auto& graph_hyper = settings_.hyper_params;
+  const bool graph_reduction_disabled =
+    graph_hyper.reduced_matrix == reduced_matrix_mode_t::OFF ||
+    (graph_hyper.reduced_matrix == reduced_matrix_mode_t::DEFAULT &&
+     !should_skip_concurrent_cpu_solvers(static_cast<std::size_t>(op_problem_scaled_.nnz),
+                                         settings_.large_nnz_threshold));
+  bool iteration_graph_eligible =
+    std::is_same_v<i_t, int> && std::is_same_v<f_t, double> && !inside_mip_ &&
+    !is_distributed_master() && !batch_mode_ && climber_strategies_.size() == 1 &&
+    !pdhg_solver_.get_graph_all().is_legacy_batch_mode() &&
+    settings_.pdlp_precision != pdlp_precision_t::MixedPrecision && settings_.new_bounds.empty() &&
+    problem_ptr->Q_values.empty() && graph_reduction_disabled &&
+    graph_hyper.use_reflected_primal_dual && !graph_hyper.use_adaptive_step_size_strategy &&
+    graph_hyper.never_restart_to_average && !graph_hyper.artificial_restart_in_main_loop;
+#ifdef PDLP_DEBUG_MODE
+  iteration_graph_eligible = false;
 #endif
+  const int requested_iterations_per_graph = graph_hyper.iterations_per_graph;
+  // Reject graph iteration counts that cannot fit between checkpoints before allocating their
+  // weights. PDHG's conditional-major checkpoint is required even when host checks are disabled.
+  iteration_graph_eligible =
+    iteration_graph_eligible && requested_iterations_per_graph > 1 &&
+    graph_hyper.major_iteration > 2 &&
+    requested_iterations_per_graph <= graph_hyper.major_iteration - 2 &&
+    requested_iterations_per_graph < conditional_major<i_t>(std::numeric_limits<i_t>::max()) &&
+    requested_iterations_per_graph <= settings_.iteration_limit;
+  const int iterations_per_graph = iteration_graph_eligible ? requested_iterations_per_graph : 1;
+  ordinary_iteration_graph_t<f_t> iteration_graph{stream_view_, iterations_per_graph};
+
+  while (true) {
+    PDLP_DEBUG_LOG("Step", total_pdlp_iterations_);
     bool is_major_iteration =
       (((total_pdlp_iterations_) % settings_.hyper_params.major_iteration == 0) &&
        (total_pdlp_iterations_ > 0)) ||
@@ -2913,207 +3191,109 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
           "dual_step_size", dual_step_size_.data(), dual_step_size_.size(), std::cout);
       }
 
-      // If a warm start is given and it's the first step, the average solutions were already filled
-      const bool warm_start_was_given = settings_.get_pdlp_warm_start_data().is_populated();
-      bool no_rescale_average = (internal_solver_iterations_ == 0 && warm_start_was_given) ||
-                                settings_.hyper_params.never_restart_to_average;
-
-      if (!no_rescale_average) {
-        // Average in PDLP is scaled then unscaled which can create numerical innacuracies (a * x /
-        // x can != x using float) This can create issues when comparing current and average kkt
-        // scores, falsly assuming they are different while they should be equal They should be
-        // equal:
-        // 1. At the very beginning of the solver, when no steps have been taken yet
-        // 2. After a single step, since average of one step is the same step
-        if (internal_solver_iterations_ <= 1) {
-          raft::copy(unscaled_primal_avg_solution_.data(),
-                     pdhg_solver_.get_primal_solution().data(),
-                     primal_size_h_,
-                     stream_view_);
-          raft::copy(unscaled_dual_avg_solution_.data(),
-                     pdhg_solver_.get_dual_solution().data(),
-                     dual_size_h_,
-                     stream_view_);
-        } else {
-          restart_strategy_.get_average_solutions(unscaled_primal_avg_solution_,
-                                                  unscaled_dual_avg_solution_);
-        }
-      }
+      // Update the average solution if needed, return true if the average solution should be
+      // re-scaled later
+      bool should_rescale_average = prepare_average_solution();
 
       // In case of batch mode, primal/dual iterates and scaled problem fields are ROW-major
       // for PDHG. We transpose them back to COL for convergence/termination checks, and
       // swap_context / resize_context (which assume COL layout for block-based swaps).
       // The unscaled problem fields (problem_ptr->) stay COL permanently
-      if (batch_mode_) {
-        rmm::device_uvector<f_t> dummy(0, stream_view_);
-        transpose_primal_dual_back_to_col(pdhg_solver_.get_potential_next_primal_solution(),
-                                          pdhg_solver_.get_potential_next_dual_solution(),
-                                          pdhg_solver_.get_dual_slack());
-        transpose_primal_dual_back_to_col(
-          restart_strategy_.last_restart_duality_gap_.primal_solution_,
-          restart_strategy_.last_restart_duality_gap_.dual_solution_,
-          dummy);
-        transpose_primal_dual_back_to_col(
-          pdhg_solver_.get_primal_solution(), pdhg_solver_.get_dual_solution(), dummy);
-        transpose_problem_fields(/*to_row=*/false);
-      }
+      if (batch_mode_) { prepare_batch_layout_for_evaluation(); }
 
-#ifdef CUPDLP_DEBUG_MODE
-      print("before scale slack", pdhg_solver_.get_dual_slack());
-      print("before scale potential next primal",
-            pdhg_solver_.get_potential_next_primal_solution());
-      print("before scale potential next dual", pdhg_solver_.get_potential_next_dual_solution());
-#endif
+      PDLP_DEBUG_LOG("before scale slack", pdhg_solver_.get_dual_slack());
+      PDLP_DEBUG_LOG("before scale potential next primal",
+                     pdhg_solver_.get_potential_next_primal_solution());
+      PDLP_DEBUG_LOG("before scale potential next dual",
+                     pdhg_solver_.get_potential_next_dual_solution());
 
-      // We go back to the unscaled problem here. It ensures that we do not terminate 'too early'
-      // because of the error margin being evaluated on the scaled problem
+      // We go back to the unscaled problem here.
+      // Evaluation is done on the unscaled problem and solutions to ensure we don't terminate with
+      // an unscaled solution that is not respecting the termination criterias.
+      unscale_iterates_for_evaluation(should_rescale_average);
 
-      // Evaluation is done on the unscaled problem and solutions
+      PDLP_DEBUG_LOG("after scale slack", pdhg_solver_.get_dual_slack());
+      PDLP_DEBUG_LOG("after scale potential next primal",
+                     pdhg_solver_.get_potential_next_primal_solution());
+      PDLP_DEBUG_LOG("after scale potential next dual",
+                     pdhg_solver_.get_potential_next_dual_solution());
 
-      // If warm start data was given, the average solutions were also already scaled
-      if (!no_rescale_average) {
-        initial_scaling_strategy_.unscale_solutions(unscaled_primal_avg_solution_,
-                                                    unscaled_dual_avg_solution_);
-      }
-      if (settings_.hyper_params.use_adaptive_step_size_strategy) {
-        initial_scaling_strategy_.unscale_solutions(pdhg_solver_.get_primal_solution(),
-                                                    pdhg_solver_.get_dual_solution());
-      } else {
-        if (is_distributed_master()) {
-          // The only branch in cuPDLPx (Stable3)
-          multi_gpu_engine->for_each_shard([&](auto& shard) {
-            auto& sub = *shard.sub_pdlp;
-            sub.get_initial_scaling_strategy().unscale_solutions(
-              sub.pdhg_solver_.get_potential_next_primal_solution(),
-              sub.pdhg_solver_.get_potential_next_dual_solution(),
-              sub.pdhg_solver_.get_dual_slack());
-          });
-        } else {
-          initial_scaling_strategy_.unscale_solutions(
-            pdhg_solver_.get_potential_next_primal_solution(),
-            pdhg_solver_.get_potential_next_dual_solution(),
-            pdhg_solver_.get_dual_slack());
-        }
-      }
-
-#ifdef CUPDLP_DEBUG_MODE
-      print("after scale slack", pdhg_solver_.get_dual_slack());
-      print("after scale potential next primal", pdhg_solver_.get_potential_next_primal_solution());
-      print("after scale potential next dual", pdhg_solver_.get_potential_next_dual_solution());
-#endif
-
-#ifdef PDLP_DEBUG_MODE
-      print("before check termination primal", pdhg_solver_.get_primal_solution());
-      print("before check termination dual", pdhg_solver_.get_dual_solution());
+      PDLP_DEBUG_LOG("before check termination primal", pdhg_solver_.get_primal_solution());
+      PDLP_DEBUG_LOG("before check termination dual", pdhg_solver_.get_dual_solution());
       if (!settings_.hyper_params.never_restart_to_average) {
-        print("before check termination average primal", unscaled_primal_avg_solution_);
-        print("before check termination average dual", unscaled_dual_avg_solution_);
+        PDLP_DEBUG_LOG("before check termination average primal", unscaled_primal_avg_solution_);
+        PDLP_DEBUG_LOG("before check termination average dual", unscaled_dual_avg_solution_);
       }
-#endif
 
       // Check for termination
-      std::optional<optimization_problem_solution_t<i_t, f_t>> solution = check_termination(timer);
+      if (auto termination_solution = check_termination(timer)) {
+        return std::move(*termination_solution);
+      }
 
-      if (solution.has_value()) { return std::move(solution.value()); }
-
-      const auto& convergence      = current_termination_strategy_.get_convergence_information();
-      const f_t reduced_matrix_kkt = std::max({convergence.get_relative_l2_primal_residual_value(),
-                                               convergence.get_relative_l2_dual_residual_value(),
-                                               convergence.get_relative_gap_value()});
+      const bool use_reduced_matrix = pdhg_solver_.is_reduced_matrix_enabled();
+      f_t reduced_matrix_kkt        = f_t(0);
+      if (use_reduced_matrix) {
+        const auto& convergence = current_termination_strategy_.get_convergence_information();
+        reduced_matrix_kkt      = std::max({convergence.get_relative_l2_primal_residual_value(),
+                                            convergence.get_relative_l2_dual_residual_value(),
+                                            convergence.get_relative_gap_value()});
+      }
 
       if (settings_.hyper_params.rescale_for_restart) {
-        if (!settings_.hyper_params.never_restart_to_average) {
-          initial_scaling_strategy_.scale_solutions(unscaled_primal_avg_solution_,
-                                                    unscaled_dual_avg_solution_);
-        }
-        if (settings_.hyper_params.use_adaptive_step_size_strategy) {
-          initial_scaling_strategy_.scale_solutions(pdhg_solver_.get_primal_solution(),
-                                                    pdhg_solver_.get_dual_solution());
-        } else {
-          if (is_distributed_master()) {
-            // The only branch in cuPDLPx (Stable3)
-            multi_gpu_engine->for_each_shard([&](auto& shard) {
-              auto& sub = *shard.sub_pdlp;
-              sub.get_initial_scaling_strategy().scale_solutions(
-                sub.pdhg_solver_.get_potential_next_primal_solution(),
-                sub.pdhg_solver_.get_potential_next_dual_solution(),
-                sub.pdhg_solver_.get_dual_slack());
-            });
-          } else {
-            initial_scaling_strategy_.scale_solutions(
-              pdhg_solver_.get_potential_next_primal_solution(),
-              pdhg_solver_.get_potential_next_dual_solution(),
-              pdhg_solver_.get_dual_slack());
-          }
-        }
+        scale_iterates_for_solver(!settings_.hyper_params.never_restart_to_average);
       }
 
-      if (settings_.hyper_params.restart_strategy !=
-            static_cast<int>(
-              pdlp::pdlp_restart_strategy_t<i_t, f_t>::restart_strategy_t::NO_RESTART) &&
-          (is_major_iteration || artificial_restart_check_main_loop)) {
-        restart_strategy_.compute_restart(
-          pdhg_solver_,
-          unscaled_primal_avg_solution_,
-          unscaled_dual_avg_solution_,
-          total_pdlp_iterations_,
-          primal_step_size_,
-          dual_step_size_,
-          primal_weight_,
-          step_size_,
-          current_termination_strategy_.get_convergence_information(),  // Needed for KKT restart
-          average_termination_strategy_.get_convergence_information(),  // Needed for KKT restart
-          best_primal_weight_,  // Needed for cuPDLP+ restart
-          has_restarted         // Needed for cuPDLP+ restart
-        );
-      }
+      pdlp_try_restart(is_major_iteration, artificial_restart_check_main_loop, has_restarted);
 
       if (!settings_.hyper_params.rescale_for_restart) {
-        // We don't need to rescale average because what matters is weighted_average_solution
-        // getting the scaled accumulation
-        // During the next iteration, unscaled_avg_solution will be overwritten again through
-        // get_average_solutions
-        if (settings_.hyper_params.use_adaptive_step_size_strategy) {
-          initial_scaling_strategy_.scale_solutions(pdhg_solver_.get_primal_solution(),
-                                                    pdhg_solver_.get_dual_solution());
-        } else {
-          initial_scaling_strategy_.scale_solutions(
-            pdhg_solver_.get_potential_next_primal_solution(),
-            pdhg_solver_.get_potential_next_dual_solution(),
-            pdhg_solver_.get_dual_slack());
-        }
+        scale_iterates_for_solver(
+          /*include_average=*/false);  // No need to scale the average solution here
       }
 
-      const bool checkpoint_restarted = std::any_of(
-        has_restarted.begin(), has_restarted.end(), [](int restarted) { return restarted == 1; });
-      pdhg_solver_.update_reduced_matrix(
-        reduced_matrix_kkt,
-        checkpoint_restarted,
-        restart_strategy_.last_restart_duality_gap_.primal_solution_);
+      if (use_reduced_matrix) {
+        const bool checkpoint_restarted = std::any_of(
+          has_restarted.begin(), has_restarted.end(), [](int restarted) { return restarted == 1; });
+        pdhg_solver_.update_reduced_matrix(
+          reduced_matrix_kkt,
+          checkpoint_restarted,
+          restart_strategy_.last_restart_duality_gap_.primal_solution_);
+      }
 
       // In batch mode, after having checked for termination and restart
       // We transpose back to row for the PDHG iterations
-      if (batch_mode_) {
-        transpose_primal_dual_to_row(pdhg_solver_.get_potential_next_primal_solution(),
-                                     pdhg_solver_.get_potential_next_dual_solution(),
-                                     pdhg_solver_.get_dual_slack());
-        rmm::device_uvector<f_t> dummy(0, stream_view_);
-        transpose_primal_dual_to_row(restart_strategy_.last_restart_duality_gap_.primal_solution_,
-                                     restart_strategy_.last_restart_duality_gap_.dual_solution_,
-                                     dummy);
-        transpose_primal_dual_to_row(
-          pdhg_solver_.get_primal_solution(), pdhg_solver_.get_dual_solution(), dummy);
-        transpose_problem_fields(/*to_row=*/true);
-      }
+      if (batch_mode_) { restore_batch_layout_for_pdhg(); }
     }
 
     const bool takes_major_step =
       (total_pdlp_iterations_ + 1) % settings_.hyper_params.major_iteration == 0;
     const bool restarted_this_iteration = std::any_of(
       has_restarted.begin(), has_restarted.end(), [](int restarted) { return restarted == 1; });
-#ifdef CUPDLP_DEBUG_MODE
-    printf("Is Major %d\n", takes_major_step);
-#endif
+    PDLP_DEBUG_LOG("Is Major", takes_major_step);
+    if (!is_major_iteration && !is_conditional_major && !error_occured &&
+        !artificial_restart_check_main_loop && !restarted_this_iteration &&
+        ordinary_iteration_graph_fits(total_pdlp_iterations_,
+                                      internal_solver_iterations_,
+                                      settings_.iteration_limit,
+                                      iteration_graph.iterations_per_graph,
+                                      settings_.hyper_params)) {
+      cuopt_assert(total_pdlp_iterations_ == pdhg_solver_.get_total_pdhg_iterations(),
+                   "PDLP and PDHG iteration counters must agree before graph execution");
+      auto& average = restart_strategy_.weighted_average_solution_;
+      pdhg_solver_.run_iteration_graph(iteration_graph.graph,
+                                       static_cast<i_t>(iteration_graph.iterations_per_graph),
+                                       primal_step_size_,
+                                       dual_step_size_,
+                                       restart_strategy_.last_restart_duality_gap_.primal_solution_,
+                                       restart_strategy_.last_restart_duality_gap_.dual_solution_,
+                                       average.mutable_device_iterations_since_last_restart(),
+                                       iteration_graph.halpern_weights);
+      // The captured body already advanced the device age by the full graph iteration count.
+      // Keep all host effects outside capture, including eager-recovery paths.
+      average.advance_host_iterations_since_last_restart(iteration_graph.iterations_per_graph);
+      total_pdlp_iterations_ += iteration_graph.iterations_per_graph;
+      internal_solver_iterations_ += iteration_graph.iterations_per_graph;
+      continue;
+    }
     take_step(total_pdlp_iterations_, takes_major_step || restarted_this_iteration);
 
     if (settings_.hyper_params.use_reflected_primal_dual) {
@@ -3178,13 +3358,11 @@ void pdlp_solver_t<i_t, f_t>::take_adaptive_step(i_t total_pdlp_iterations, bool
   step_size_strategy_.set_valid_step_size(0);
 
   while (step_size_strategy_.get_valid_step_size() == 0) {
-#ifdef PDLP_DEBUG_MODE
-    std::cout << "PDHG Iteration:" << std::endl;
-    print("primal_weight_", primal_weight_);
-    print("step_size_", step_size_);
-    print("primal_step_size_", primal_step_size_);
-    print("dual_step_size_", dual_step_size_);
-#endif
+    PDLP_DEBUG_LOG("PDHG Iteration:");
+    PDLP_DEBUG_LOG("primal_weight_", primal_weight_);
+    PDLP_DEBUG_LOG("step_size_", step_size_);
+    PDLP_DEBUG_LOG("primal_step_size_", primal_step_size_);
+    PDLP_DEBUG_LOG("dual_step_size_", dual_step_size_);
     pdhg_solver_.take_step(
       primal_step_size_,
       dual_step_size_,
@@ -3200,9 +3378,7 @@ void pdlp_solver_t<i_t, f_t>::take_adaptive_step(i_t total_pdlp_iterations, bool
     step_size_strategy_.compute_step_sizes(
       pdhg_solver_, primal_step_size_, dual_step_size_, total_pdlp_iterations);
   }
-#ifdef PDLP_DEBUG_MODE
-  std::cout << "PDHG Iteration: valid step size found" << std::endl;
-#endif
+  PDLP_DEBUG_LOG("PDHG Iteration: valid step size found");
 
   // Valid state found, update internal solution state
   // Average is being added asynchronously on the GPU while the solution is being updated on the CPU
@@ -3439,9 +3615,7 @@ void pdlp_solver_t<i_t, f_t>::compute_initial_step_size()
 
       if (residual_norm.value(stream_view_) < tolerance) break;
     }
-#ifdef CUPDLP_DEBUG_MODE
-    printf("iter_count %d\n", sing_iters);
-#endif
+    PDLP_DEBUG_LOG("iter_count", sing_iters);
 
     const f_t step_size = scaling_factor / std::sqrt(sigma_max_sq.value(stream_view_));
     thrust::uninitialized_fill(
@@ -3470,12 +3644,10 @@ __global__ void compute_weights_initial_primal_weight_from_squared_norms(
   f_t b_vec_norm_ = *b_vec_norm;
 
   if (b_vec_norm_ > f_t(0.0) && c_vec_norm_ > f_t(0.0)) {
-#ifdef PDLP_DEBUG_MODE
-    printf("b_vec_norm_ %lf c_vec_norm_ %lf primal_importance %lf\n",
-           b_vec_norm_,
-           c_vec_norm_,
-           hyper_params.primal_importance);
-#endif
+    PDLP_DEBUG_DEVICE_LOG("b_vec_norm_ %lf c_vec_norm_ %lf primal_importance %lf\n",
+                          b_vec_norm_,
+                          c_vec_norm_,
+                          hyper_params.primal_importance);
     primal_weight[id]      = hyper_params.primal_importance * (c_vec_norm_ / b_vec_norm_);
     best_primal_weight[id] = primal_weight[id];
   } else {
@@ -3603,6 +3775,12 @@ bool pdlp_solver_t<i_t, f_t>::is_distributed_master() const
 #if MIP_INSTANTIATE_FLOAT || PDLP_INSTANTIATE_FLOAT
 template class pdlp_solver_t<int, float>;
 
+// The distributed ctor is a member template, so the class instantiation above does not cover it.
+template pdlp_solver_t<int, float>::pdlp_solver_t(
+  mip::problem_t<int, float>&,
+  cuopt::mathematical_optimization::io::mps_data_model_t<int, float> const&,
+  pdlp_solver_settings_t<int, float> const&);
+
 template __global__ void compute_weights_initial_primal_weight_from_squared_norms<float>(
   const float* b_vec_norm,
   const float* c_vec_norm,
@@ -3614,6 +3792,17 @@ template __global__ void compute_weights_initial_primal_weight_from_squared_norm
 
 #if MIP_INSTANTIATE_DOUBLE
 template class pdlp_solver_t<int, double>;
+
+// The distributed ctor is a member template, so the class instantiation above does not cover it.
+// One per mps index type; int64 is double-only.
+template pdlp_solver_t<int, double>::pdlp_solver_t(
+  mip::problem_t<int, double>&,
+  cuopt::mathematical_optimization::io::mps_data_model_t<int, double> const&,
+  pdlp_solver_settings_t<int, double> const&);
+template pdlp_solver_t<int, double>::pdlp_solver_t(
+  mip::problem_t<int, double>&,
+  cuopt::mathematical_optimization::io::mps_data_model_t<int64_t, double> const&,
+  pdlp_solver_settings_t<int, double> const&);
 
 template __global__ void compute_weights_initial_primal_weight_from_squared_norms<double>(
   const double* b_vec_norm,
