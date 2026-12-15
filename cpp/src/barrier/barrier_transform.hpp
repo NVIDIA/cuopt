@@ -473,6 +473,21 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
     throw std::invalid_argument(
       "update_quadratic_objective: Q_values and Q_indices cannot be null.");
   }
+  if (offsets[0] != 0 || offsets[n] < 0 || static_cast<std::size_t>(offsets[n]) != values.size()) {
+    throw std::invalid_argument(
+      "update_quadratic_objective: Q_offsets must start at 0 and end at Q_values length.");
+  }
+  for (i_t row = 0; row < n; ++row) {
+    if (offsets[row] > offsets[row + 1]) {
+      throw std::invalid_argument("update_quadratic_objective: Q_offsets must be non-decreasing.");
+    }
+  }
+  for (i_t col : indices) {
+    if (col < 0 || col >= n) {
+      throw std::invalid_argument(
+        "update_quadratic_objective: Q_indices contains an out-of-range column index.");
+    }
+  }
 
   // Symmetrize H = Q + Q^T and negate for maximization.
   std::vector<f_t> h_values;

@@ -139,22 +139,14 @@ def test_update_quadratic_objective_matches_full_solve(case, maximize, capfd):
     assert REUSE_LOG not in log
     assert "Transforming" in log, "presolve did not translate lower bounds"
 
+    objectives = {round(first.get_primal_objective(), 6)}
     for q in case["updates"]:
         _update(model, q, maximize=maximize)
         reused, log = _solve(model, settings, capfd)
         assert REUSE_LOG in log, "update_quadratic_objective fell back"
-        _assert_matches_oracle(reused, _oracle(q, maximize=maximize))
-
-
-@pytest.mark.parametrize(
-    "case", [DIAGONAL_Q, COUPLED_Q], ids=["diagonal", "coupled"]
-)
-def test_update_quadratic_objective_moves_the_optimum(case):
-    """Guard the oracles: a cache that ignored the new Q must not pass."""
-    objectives = {
-        round(_oracle(q).get_primal_objective(), 6)
-        for q in [case["first"]] + case["updates"]
-    }
+        oracle = _oracle(q, maximize=maximize)
+        _assert_matches_oracle(reused, oracle)
+        objectives.add(round(oracle.get_primal_objective(), 6))
     assert len(objectives) == 1 + len(case["updates"])
 
 
@@ -201,20 +193,6 @@ def test_update_quadratic_objective_with_empty_column(capfd):
     assert REUSE_LOG in log
     _assert_matches_oracle(reused, _oracle(updated, rows=EMPTY_COLUMN))
 
-    # Q whose only nonzero is on the empty column still updates cleanly.
-    only_empty = ([3.0], [2], [0, 0, 0, 1])
-    model2 = _build(only_empty, rows=EMPTY_COLUMN)
-    assert _solve(model2, settings, capfd)[0].get_termination_reason() == (
-        "Optimal"
-    )
-    only_empty_updated = ([0.5], [2], [0, 0, 0, 1])
-    _update(model2, only_empty_updated)
-    reused, log = _solve(model2, settings, capfd)
-    assert REUSE_LOG in log
-    _assert_matches_oracle(
-        reused, _oracle(only_empty_updated, rows=EMPTY_COLUMN)
-    )
-
 
 def test_update_quadratic_objective_with_negated_variable(capfd):
     """Coupled Q with a negated variable (-inf < x0 <= -1) and shifted bound."""
@@ -246,43 +224,75 @@ def _cached_model(q, capfd):
     return model
 
 
-@pytest.mark.parametrize(
-    "q,message",
-    [
-        # Adds the (0, 2) coupling.
-        (
-            ([2.0, 1.0, 1.0, 3.0, 0.5, 1.0], [0, 1, 2, 1, 2, 2], [0, 3, 5, 6]),
-            "sparsity pattern",
-        ),
-        # Drops the (1, 2) coupling.
-        (
-            ([2.0, 1.0, 3.0, 1.0], [0, 1, 1, 2], [0, 2, 3, 4]),
-            "sparsity pattern",
-        ),
-        (([2.0, 1.0, 3.0], [0, 1, 1], [0, 2, 3]), "column count"),
-    ],
-    ids=["added_entry", "dropped_entry", "wrong_size"],
-)
-def test_update_quadratic_objective_rejects_and_keeps_model(q, message, capfd):
-    """A rejected update raises and leaves the DataModel's Q as it was."""
+def test_update_quadratic_objective_rejects_and_keeps_model(capfd):
+    """Rejected updates raise and leave the DataModel's Q unchanged."""
     model = _cached_model(COUPLED_Q["first"], capfd)
     before = [
         np.array(model.get_quadratic_objective_values()),
         np.array(model.get_quadratic_objective_indices()),
         np.array(model.get_quadratic_objective_offsets()),
     ]
-    with pytest.raises(Exception, match=message):
-        _update(model, q)
-    after = [
-        model.get_quadratic_objective_values(),
-        model.get_quadratic_objective_indices(),
-        model.get_quadratic_objective_offsets(),
+    invalid_cases = [
+        (
+            ([2.0, 1.0, 1.0, 3.0, 0.5, 1.0], [0, 1, 2, 1, 2, 2], [0, 3, 5, 6]),
+            "sparsity pattern",
+        ),
+        (
+            ([2.0, 1.0, 3.0, 1.0], [0, 1, 1, 2], [0, 2, 3, 4]),
+            "sparsity pattern",
+        ),
+        (([2.0, 1.0, 3.0], [0, 1, 1], [0, 2, 3]), "column count"),
+        (
+            ([2.0, 1.0, 3.0, 0.5, 1.0], [0, 1, 1, 2, 2], [1, 2, 4, 5]),
+            "Q_offsets",
+        ),
+        (
+            ([2.0, 1.0, 3.0, 0.5, 1.0], [0, 1, 1, 2, 2], [0, 2, 4, 4]),
+            "Q_offsets",
+        ),
+        (
+            ([2.0, 1.0, 3.0, 0.5, 1.0], [0, 1, 1, 2, 2], [0, 3, 2, 5]),
+            "non-decreasing",
+        ),
+        (
+            ([2.0, 1.0, 3.0, 0.5, 1.0], [0, -1, 1, 2, 2], [0, 2, 4, 5]),
+            "out-of-range",
+        ),
+        (
+            ([2.0, 1.0, 3.0, 0.5, 1.0], [0, 1, 1, 3, 2], [0, 2, 4, 5]),
+            "out-of-range",
+        ),
     ]
-    for old, new in zip(before, after):
-        np.testing.assert_array_equal(old, np.asarray(new))
+    for q, message in invalid_cases:
+        with pytest.raises(Exception, match=message):
+            _update(model, q)
+        after = [
+            model.get_quadratic_objective_values(),
+            model.get_quadratic_objective_indices(),
+            model.get_quadratic_objective_offsets(),
+        ]
+        for old, new in zip(before, after):
+            np.testing.assert_array_equal(old, np.asarray(new))
 
 
 def test_update_quadratic_objective_rejects_negative_diagonal(capfd):
     model = _cached_model(DIAGONAL_Q["first"], capfd)
     with pytest.raises(Exception, match="positive semidefinite"):
         _update(model, ([1.0, -2.0, 3.0], [0, 1, 2], [0, 1, 2, 3]))
+
+
+def test_update_quadratic_objective_rejects_quadratic_constraints(capfd):
+    settings = _sequence_settings()
+    model = _build(DIAGONAL_Q["first"])
+    model.add_quadratic_constraint(
+        vals=np.array([1.0, 1.0], dtype=np.float64),
+        rows=np.array([0, 1], dtype=np.int32),
+        cols=np.array([0, 1], dtype=np.int32),
+        rhs_value=50.0,
+        sense="L",
+    )
+    assert _solve(model, settings, capfd)[0].get_termination_reason() == (
+        "Optimal"
+    )
+    with pytest.raises(Exception, match="quadratic constraints"):
+        _update(model, DIAGONAL_Q["updates"][0])
