@@ -14,7 +14,7 @@ Note: The pull request title will be included in the CHANGELOG.
 <!-- Add brief description here -->
 
 ## AI assistance
-<!-- If an AI tool or agent helped, name the agent and model. Write NA if none. -->
+<!-- If an AI tool or agent helped, name the agent and model. Write NA if none. Example: Claude Code, claude-opus-5-5 -->
 
 ## Issue
 <!-- Add closes #ISSUE_NUMBER here, this would close the issue once PR is merged, if there is no issue, please feel free to remove this section -->
