@@ -3298,12 +3298,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       }
     }
 
-    // Trailing minor step(s). When eligible, batch `iterations_per_graph` ordinary
-    // non-major PDHG steps into a single captured CUDA graph; otherwise take a single
-    // non-major step through take_step (which keeps the counter / fixed-point bookkeeping
-    // in one place). The graph path bypasses take_step, so it updates total_pdlp_iterations_,
-    // internal_solver_iterations_, and the weighted-average iteration counter by hand -
-    // the device-side iterations_since_last_restart is advanced inside the captured graph.
+    // Try to perform steps in a graph to improve performance
     if (ordinary_iteration_graph_fits(total_pdlp_iterations_,
                                       internal_solver_iterations_,
                                       settings_.iteration_limit,
