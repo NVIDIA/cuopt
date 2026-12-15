@@ -3194,16 +3194,16 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       artificial_restart_check_main_loop =
         restart_strategy_.should_do_artificial_restart(total_pdlp_iterations_);
 
-    // Major iteration : 
-    // - Perform a major step : compute normal step and additionaly return 
-    // - - dual_slack 
+    // Major iteration :
+    // - Perform a major step : compute normal step and additionaly return
+    // - - dual_slack
     // - - pre-reflection iterate
     // - - pre-Halpern iterate
     // - Check for termination
     // - Check for restart (and perform a major step if we restarted)
     if (is_major_iteration || artificial_restart_check_main_loop || error_occured ||
         is_conditional_major) {
-      take_step(total_pdlp_iterations_, /*major*/true);
+      take_step(total_pdlp_iterations_, /*major*/ true);
       if (verbose) {
         std::cout << "-------------------------------" << std::endl;
         std::cout << internal_solver_iterations_ << std::endl;
@@ -3293,7 +3293,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
 
       // perform a major step if we had a restart this iteration
       if (checkpoint_restarted) {
-        take_step(total_pdlp_iterations_, /*major*/true);
+        take_step(total_pdlp_iterations_, /*major*/ true);
         increment_pdhg_iteration_counters();
       }
     }
@@ -3326,7 +3326,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       total_pdlp_iterations_ += iteration_graph.iterations_per_graph;
       internal_solver_iterations_ += iteration_graph.iterations_per_graph;
     } else {
-      take_step(total_pdlp_iterations_, /*major*/false);
+      take_step(total_pdlp_iterations_, /*major*/ false);
       increment_pdhg_iteration_counters();
     }
   }
@@ -3439,10 +3439,10 @@ void pdlp_solver_t<i_t, f_t>::finalize_fixed_point_error()
   const bool any_restarted = std::any_of(
     has_restarted_.begin(), has_restarted_.end(), [](int restarted) { return restarted == 1; });
   if (any_restarted) {
-    cuopt_assert(std::all_of(has_restarted_.begin(),
-                             has_restarted_.end(),
-                             [](int restarted) { return restarted == 1; }),
-                 "If any, all should be true");
+    cuopt_assert(
+      std::all_of(
+        has_restarted_.begin(), has_restarted_.end(), [](int restarted) { return restarted == 1; }),
+      "If any, all should be true");
   }
 
   if (batch_mode_) {
