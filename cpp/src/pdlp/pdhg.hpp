@@ -121,16 +121,17 @@ class pdhg_solver_t {
                              bool restarted,
                              rmm::device_uvector<f_t>& restart_primal);
 
-  // Pure cub-transform extractions. Allows for clearer containment of the calls and ensures
-  // the single-GPU vs multi-GPU uses the same calls
+  // Reflected projection helpers shared by single-GPU and multi-GPU paths.
   void primal_reflected_major_projection_transform(rmm::device_uvector<f_t>& primal_step_size,
                                                    rmm::device_uvector<f_t>& initial_primal);
   void dual_reflected_major_projection_transform(rmm::device_uvector<f_t>& dual_step_size,
                                                  rmm::device_uvector<f_t>& initial_dual);
   void primal_reflected_projection_transform(rmm::device_uvector<f_t>& primal_step_size,
-                                             rmm::device_uvector<f_t>& initial_primal);
+                                             rmm::device_uvector<f_t>& initial_primal,
+                                             const f_t* halpern_weight = nullptr);
   void dual_reflected_projection_transform(rmm::device_uvector<f_t>& dual_step_size,
-                                           rmm::device_uvector<f_t>& initial_dual);
+                                           rmm::device_uvector<f_t>& initial_dual,
+                                           const f_t* halpern_weight = nullptr);
 
   // Master PDLP wires the engine pointer here after the engine is built. Only
   // the master's pdhg_solver_ holds a non-null engine; shards leave it null and
@@ -184,6 +185,7 @@ class pdhg_solver_t {
   void reset_iteration_graphs();
 
   bool batch_mode_{false};
+  bool is_distributed_{false};
   raft::handle_t const* handle_ptr_{nullptr};
   cuda::stream_ref stream_view_;
 
