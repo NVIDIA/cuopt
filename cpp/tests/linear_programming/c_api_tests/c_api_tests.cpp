@@ -84,8 +84,9 @@ INSTANTIATE_TEST_SUITE_P(
     std::make_tuple("/linear_programming/square41/square41.mps",
                     2,
                     CUOPT_METHOD_DUAL_SIMPLEX),  // LP, Dual Simplex
-    std::make_tuple("/linear_programming/square41/square41.mps", 5, CUOPT_METHOD_PDLP),  // LP, PDLP
-    std::make_tuple("/mip/supportcase22.mps", 15, CUOPT_METHOD_DUAL_SIMPLEX)             // MIP
+    // PDLP can solve square41 well within a multi-second budget on CI GPUs.
+    std::make_tuple("/linear_programming/square41/square41.mps", 0.1, CUOPT_METHOD_PDLP),
+    std::make_tuple("/mip/supportcase22.mps", 15, CUOPT_METHOD_DUAL_SIMPLEX)  // MIP
     ));
 
 TEST(c_api, iteration_limit)
