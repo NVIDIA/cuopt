@@ -185,7 +185,6 @@ class pdhg_solver_t {
   void reset_iteration_graphs();
 
   bool batch_mode_{false};
-  bool is_distributed_{false};
   raft::handle_t const* handle_ptr_{nullptr};
   cuda::stream_ref stream_view_;
 

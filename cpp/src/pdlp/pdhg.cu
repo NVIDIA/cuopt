@@ -80,35 +80,28 @@ struct reflected_projection_bulk_op_t {
 };
 
 template <typename f_t, typename bounds_t, typename projection_t>
-bool try_reflected_projection_bulk(bool is_distributed,
-                                   bool reduced_matrix_active,
-                                   const f_t* initial,
-                                   const f_t* objective_or_primal_product,
-                                   const f_t* dual_product_or_lower_bounds,
-                                   const bounds_t* variable_or_upper_bounds,
-                                   size_t count,
-                                   projection_t projection,
-                                   cuda::stream_ref stream,
-                                   f_t* current,
-                                   f_t* reflected)
+void reflected_projection_bulk(const f_t* initial,
+                               const f_t* objective_or_primal_product,
+                               const f_t* dual_product_or_lower_bounds,
+                               const bounds_t* variable_or_upper_bounds,
+                               size_t count,
+                               projection_t projection,
+                               cuda::stream_ref stream,
+                               f_t* current,
+                               f_t* reflected)
 {
-  if constexpr (std::is_same_v<f_t, double>) {
-    if (is_distributed || reduced_matrix_active) { return false; }
-    if (count != 0) {
-      RAFT_CUDA_TRY(cub::DeviceFor::Bulk(
-        count,
-        reflected_projection_bulk_op_t<f_t, bounds_t, projection_t>{current,
-                                                                    initial,
-                                                                    objective_or_primal_product,
-                                                                    dual_product_or_lower_bounds,
-                                                                    variable_or_upper_bounds,
-                                                                    reflected,
-                                                                    projection},
-        cuda::std::execution::env{stream, cuda::execution::tune(reflected_projection_policy_t{})}));
-    }
-    return true;
+  if (count != 0) {
+    RAFT_CUDA_TRY(cub::DeviceFor::Bulk(
+      count,
+      reflected_projection_bulk_op_t<f_t, bounds_t, projection_t>{current,
+                                                                  initial,
+                                                                  objective_or_primal_product,
+                                                                  dual_product_or_lower_bounds,
+                                                                  variable_or_upper_bounds,
+                                                                  reflected,
+                                                                  projection},
+      cuda::std::execution::env{stream, cuda::execution::tune(reflected_projection_policy_t{})}));
   }
-  return false;
 }
 
 }  // namespace
@@ -125,7 +118,6 @@ pdhg_solver_t<i_t, f_t>::pdhg_solver_t(
   bool enable_mixed_precision_spmv,
   bool is_distributed)
   : batch_mode_(climber_strategies.size() > 1),
-    is_distributed_(is_distributed),
     handle_ptr_(handle_ptr),
     stream_view_(handle_ptr_->get_stream()),
     problem_ptr(&op_problem_scaled),
@@ -893,30 +885,15 @@ void pdhg_solver_t<i_t, f_t>::primal_reflected_projection_transform(
   if (halpern_weight == nullptr) { halpern_weight = d_halpern_weight_.data(); }
   const auto projection = primal_reflected_projection<f_t>(
     primal_step_size.data(), halpern_weight, hyper_params_.reflection_coefficient);
-  if (try_reflected_projection_bulk(is_distributed_,
-                                    reduced_matrix_.active(),
-                                    initial_primal.data(),
-                                    problem_ptr->objective_coefficients.data(),
-                                    current_saddle_point_state_.get_current_AtY().data(),
-                                    problem_ptr->variable_bounds.data(),
-                                    primal_size_h_,
-                                    projection,
-                                    stream_view_,
-                                    current_saddle_point_state_.get_primal_solution().data(),
-                                    reflected_primal_.data())) {
-    return;
-  }
-  cub::DeviceTransform::Transform(
-    cuda::std::make_tuple(current_saddle_point_state_.get_primal_solution().data(),
-                          initial_primal.data(),
-                          problem_ptr->objective_coefficients.data(),
-                          current_saddle_point_state_.get_current_AtY().data(),
-                          problem_ptr->variable_bounds.data()),
-    thrust::make_zip_iterator(reflected_primal_.data(),
-                              current_saddle_point_state_.get_primal_solution().data()),
-    primal_size_h_,
-    projection,
-    stream_view_.get());
+  reflected_projection_bulk(initial_primal.data(),
+                            problem_ptr->objective_coefficients.data(),
+                            current_saddle_point_state_.get_current_AtY().data(),
+                            problem_ptr->variable_bounds.data(),
+                            primal_size_h_,
+                            projection,
+                            stream_view_,
+                            current_saddle_point_state_.get_primal_solution().data(),
+                            reflected_primal_.data());
 }
 
 template <typename f_t>
@@ -1028,30 +1005,15 @@ void pdhg_solver_t<i_t, f_t>::dual_reflected_projection_transform(
   if (halpern_weight == nullptr) { halpern_weight = d_halpern_weight_.data(); }
   const auto projection = dual_reflected_projection<f_t>(
     dual_step_size.data(), halpern_weight, hyper_params_.reflection_coefficient);
-  if (try_reflected_projection_bulk(is_distributed_,
-                                    reduced_matrix_.active(),
-                                    initial_dual.data(),
-                                    current_saddle_point_state_.get_dual_gradient().data(),
-                                    problem_ptr->constraint_lower_bounds.data(),
-                                    problem_ptr->constraint_upper_bounds.data(),
-                                    dual_size_h_,
-                                    projection,
-                                    stream_view_,
-                                    current_saddle_point_state_.get_dual_solution().data(),
-                                    reflected_dual_.data())) {
-    return;
-  }
-  cub::DeviceTransform::Transform(
-    cuda::std::make_tuple(current_saddle_point_state_.get_dual_solution().data(),
-                          initial_dual.data(),
-                          current_saddle_point_state_.get_dual_gradient().data(),
-                          problem_ptr->constraint_lower_bounds.data(),
-                          problem_ptr->constraint_upper_bounds.data()),
-    thrust::make_zip_iterator(reflected_dual_.data(),
-                              current_saddle_point_state_.get_dual_solution().data()),
-    dual_size_h_,
-    projection,
-    stream_view_.get());
+  reflected_projection_bulk(initial_dual.data(),
+                            current_saddle_point_state_.get_dual_gradient().data(),
+                            problem_ptr->constraint_lower_bounds.data(),
+                            problem_ptr->constraint_upper_bounds.data(),
+                            dual_size_h_,
+                            projection,
+                            stream_view_,
+                            current_saddle_point_state_.get_dual_solution().data(),
+                            reflected_dual_.data());
 }
 
 template <typename f_t>
