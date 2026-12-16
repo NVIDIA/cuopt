@@ -3177,27 +3177,25 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     if (batch_mode_) { restore_batch_layout_for_pdhg(); }
   }
 
-  // To maintain continuity in pdlp warm start we need to skip the first step 
+  // To maintain continuity in pdlp warm start we need to skip the first step
   // in the major branch when a warm start was given.
   bool skip_first_step = is_warm_start;
   while (true) {
     PDLP_DEBUG_LOG("Step", total_pdlp_iterations_);
     if (auto limit_solution = check_limits(timer)) { return std::move(*limit_solution); }
     // next_step is current_iteration + 1 except when we are on the first step of a warm start
-    // in that case next step is current_iteration as the first step gets skipped. 
+    // in that case next step is current_iteration as the first step gets skipped.
     int next_step = skip_first_step ? total_pdlp_iterations_ : total_pdlp_iterations_ + 1;
     bool is_major_iteration =
-      (((next_step) % settings_.hyper_params.major_iteration == 0) &&
-       (next_step > 0)) ||
+      (((next_step) % settings_.hyper_params.major_iteration == 0) && (next_step > 0)) ||
       (next_step <= settings_.hyper_params.min_iteration_restart);
     bool error_occured                      = (step_size_strategy_.get_valid_step_size() == -1);
     bool artificial_restart_check_main_loop = false;
     // Reset per-iteration restart flags; climber count can shrink during solving, so re-size too.
     has_restarted_.assign(climber_strategies_.size(), 0);
-    bool is_conditional_major =
-      (settings_.hyper_params.use_conditional_major)
-        ? (next_step % conditional_major<i_t>(next_step)) == 0
-        : false;
+    bool is_conditional_major = (settings_.hyper_params.use_conditional_major)
+                                  ? (next_step % conditional_major<i_t>(next_step)) == 0
+                                  : false;
     if (settings_.hyper_params.artificial_restart_in_main_loop)
       artificial_restart_check_main_loop =
         restart_strategy_.should_do_artificial_restart(total_pdlp_iterations_);
@@ -3209,16 +3207,15 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     // - - pre-Halpern iterate
     // - Check for termination
     // - Check for restart (and perform a major step if we restarted)
-    if (is_major_iteration || artificial_restart_check_main_loop ||
-        error_occured || is_conditional_major || skip_first_step) {
+    if (is_major_iteration || artificial_restart_check_main_loop || error_occured ||
+        is_conditional_major || skip_first_step) {
       if (skip_first_step) {
         skip_first_step = false;
-      }
-      else {
+      } else {
         take_step(total_pdlp_iterations_, /*major*/ true);
         increment_pdhg_iteration_counters();
       }
-      
+
       if (verbose) {
         std::cout << "-------------------------------" << std::endl;
         std::cout << internal_solver_iterations_ << std::endl;
@@ -3290,8 +3287,6 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
           /*include_average=*/false);  // No need to scale the average solution here
       }
 
-
-
       const bool checkpoint_restarted = std::any_of(
         has_restarted_.begin(), has_restarted_.end(), [](int restarted) { return restarted == 1; });
       if (use_reduced_matrix) {
@@ -3311,35 +3306,36 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
         increment_pdhg_iteration_counters();
       }
     } else {
-    // MINOR steps 
+      // MINOR steps
 
-    // Try to perform minor steps in a graph to improve performance
-    if (ordinary_iteration_graph_fits(total_pdlp_iterations_,
-                                      internal_solver_iterations_,
-                                      settings_.iteration_limit,
-                                      iteration_graph.iterations_per_graph,
-                                      settings_.hyper_params)) {
-      cuopt_assert(total_pdlp_iterations_ == pdhg_solver_.get_total_pdhg_iterations(),
-                   "PDLP and PDHG iteration counters must agree before graph execution");
-      auto& average = restart_strategy_.weighted_average_solution_;
-      pdhg_solver_.run_iteration_graph(iteration_graph.graph,
-                                       static_cast<i_t>(iteration_graph.iterations_per_graph),
-                                       primal_step_size_,
-                                       dual_step_size_,
-                                       restart_strategy_.last_restart_duality_gap_.primal_solution_,
-                                       restart_strategy_.last_restart_duality_gap_.dual_solution_,
-                                       average.mutable_device_iterations_since_last_restart(),
-                                       iteration_graph.halpern_weights);
-      // The captured body already advanced the device age by the full graph iteration count.
-      // Keep all host effects outside capture, including eager-recovery paths.
-      average.advance_host_iterations_since_last_restart(iteration_graph.iterations_per_graph);
-      total_pdlp_iterations_ += iteration_graph.iterations_per_graph;
-      internal_solver_iterations_ += iteration_graph.iterations_per_graph;
-    } else {
-      take_step(total_pdlp_iterations_, /*major*/ false);
-      increment_pdhg_iteration_counters();
+      // Try to perform minor steps in a graph to improve performance
+      if (ordinary_iteration_graph_fits(total_pdlp_iterations_,
+                                        internal_solver_iterations_,
+                                        settings_.iteration_limit,
+                                        iteration_graph.iterations_per_graph,
+                                        settings_.hyper_params)) {
+        cuopt_assert(total_pdlp_iterations_ == pdhg_solver_.get_total_pdhg_iterations(),
+                     "PDLP and PDHG iteration counters must agree before graph execution");
+        auto& average = restart_strategy_.weighted_average_solution_;
+        pdhg_solver_.run_iteration_graph(
+          iteration_graph.graph,
+          static_cast<i_t>(iteration_graph.iterations_per_graph),
+          primal_step_size_,
+          dual_step_size_,
+          restart_strategy_.last_restart_duality_gap_.primal_solution_,
+          restart_strategy_.last_restart_duality_gap_.dual_solution_,
+          average.mutable_device_iterations_since_last_restart(),
+          iteration_graph.halpern_weights);
+        // The captured body already advanced the device age by the full graph iteration count.
+        // Keep all host effects outside capture, including eager-recovery paths.
+        average.advance_host_iterations_since_last_restart(iteration_graph.iterations_per_graph);
+        total_pdlp_iterations_ += iteration_graph.iterations_per_graph;
+        internal_solver_iterations_ += iteration_graph.iterations_per_graph;
+      } else {
+        take_step(total_pdlp_iterations_, /*major*/ false);
+        increment_pdhg_iteration_counters();
+      }
     }
-  }
   }
   return optimization_problem_solution_t<i_t, f_t>{pdlp_termination_status_t::NumericalError,
                                                    stream_view_};
