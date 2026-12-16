@@ -124,6 +124,15 @@ class LPTerminationStatus(IntEnum):
     UnboundedOrInfeasible = pdlp_termination_status_t.UnboundedOrInfeasible
 
 
+# Statuses that come with a solution; any other status returns NaN values.
+_LP_SOLUTION_STATUSES = frozenset(
+    {LPTerminationStatus.Optimal, LPTerminationStatus.PrimalFeasible}
+)
+_MIP_SOLUTION_STATUSES = frozenset(
+    {MILPTerminationStatus.Optimal, MILPTerminationStatus.FeasibleFound}
+)
+
+
 class ErrorStatus(IntEnum):
     Success = error_type_t.Success
     ValidationError = error_type_t.ValidationError
@@ -171,6 +180,12 @@ def _vars_dict(variable_names, primal_solution):
             f"solution size ({len(primal_solution)})"
         )
     return lambda: dict(zip(variable_names, primal_solution))
+
+
+def _nan_values(values, size=0):
+    # Keeps the solver output's length; size is used when it returned none.
+    n = len(values) if len(values) > 0 else size
+    return np.full(n, np.nan, dtype=np.float64)
 
 
 def type_cast(cudf_obj, np_type, name):
@@ -424,15 +439,26 @@ cdef create_solution_with_names(unique_ptr[solver_ret_t] sol_ret_ptr,
         else:
             solution = _vector_to_numpy(get_cpu_mip_solution(mip_ptr[0]))
 
+        mip_status = MILPTerminationStatus(mip_ptr.termination_status_)
+        objective = mip_ptr.objective_
+        if mip_status not in _MIP_SOLUTION_STATUSES:
+            num_vars = (
+                len(data_model_obj.get_objective_coefficients())
+                if data_model_obj is not None
+                else len(variable_names) if variable_names is not None else 0
+            )
+            solution = _nan_values(solution, num_vars)
+            objective = np.nan
+
         return Solution(
             ProblemCategory(sol_ret.problem_type),
             _vars_dict(variable_names, solution),
             mip_ptr.total_solve_time_,
             primal_solution=solution,
-            termination_status=MILPTerminationStatus(mip_ptr.termination_status_),
+            termination_status=mip_status,
             error_status=ErrorStatus(mip_ptr.error_status_),
             error_message=mip_ptr.error_message_.decode('utf-8'),
-            primal_objective=mip_ptr.objective_,
+            primal_objective=objective,
             mip_gap=mip_ptr.mip_gap_,
             solution_bound=mip_ptr.solution_bound_,
             presolve_time=mip_ptr.presolve_time_,
@@ -528,6 +554,16 @@ cdef create_solution_with_names(unique_ptr[solver_ret_t] sol_ret_ptr,
                     last_restart_primal = None
                     last_restart_dual = None
 
+        lp_status = LPTerminationStatus(lp_ptr.termination_status_)
+        primal_objective = lp_ptr.primal_objective_
+        dual_objective = lp_ptr.dual_objective_
+        if lp_status not in _LP_SOLUTION_STATUSES:
+            primal_solution = _nan_values(primal_solution)
+            dual_solution = _nan_values(dual_solution)
+            reduced_cost = _nan_values(reduced_cost)
+            primal_objective = np.nan
+            dual_objective = np.nan
+
         # Shared scalar access — written once regardless of GPU/CPU backend
         if not is_batch:
             return Solution(
@@ -554,13 +590,13 @@ cdef create_solution_with_names(unique_ptr[solver_ret_t] sol_ret_ptr,
                 lp_ptr.last_restart_kkt_score_,
                 lp_ptr.sum_solution_weight_,
                 lp_ptr.iterations_since_last_restart_,
-                LPTerminationStatus(lp_ptr.termination_status_),
+                lp_status,
                 ErrorStatus(lp_ptr.error_status_),
                 lp_ptr.error_message_.decode('utf-8'),
                 lp_ptr.l2_primal_residual_,
                 lp_ptr.l2_dual_residual_,
-                lp_ptr.primal_objective_,
-                lp_ptr.dual_objective_,
+                primal_objective,
+                dual_objective,
                 lp_ptr.gap_,
                 lp_ptr.nb_iterations_,
                 lp_ptr.solved_by_,
@@ -574,13 +610,13 @@ cdef create_solution_with_names(unique_ptr[solver_ret_t] sol_ret_ptr,
                 primal_solution=primal_solution,
                 dual_solution=dual_solution,
                 reduced_cost=reduced_cost,
-                termination_status=LPTerminationStatus(lp_ptr.termination_status_),
+                termination_status=lp_status,
                 error_status=ErrorStatus(lp_ptr.error_status_),
                 error_message=lp_ptr.error_message_.decode('utf-8'),
                 primal_residual=lp_ptr.l2_primal_residual_,
                 dual_residual=lp_ptr.l2_dual_residual_,
-                primal_objective=lp_ptr.primal_objective_,
-                dual_objective=lp_ptr.dual_objective_,
+                primal_objective=primal_objective,
+                dual_objective=dual_objective,
                 gap=lp_ptr.gap_,
                 nb_iterations=lp_ptr.nb_iterations_,
                 solved_by=lp_ptr.solved_by_,

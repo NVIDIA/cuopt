@@ -37,6 +37,7 @@ from cuopt.linear_programming.solver.solver_parameters import (
 from cuopt.linear_programming.solver.solver_wrapper import (
     ErrorStatus,
     LPTerminationStatus,
+    MILPTerminationStatus,
 )
 from cuopt.linear_programming.solver_settings import (
     PDLPSolverMode,
@@ -924,6 +925,96 @@ def test_write_files():
                 assert float(line.split()[-1]) == pytest.approx(80)
 
     os.remove("afiro.sol")
+
+
+def _small_max_lp():
+    dm = data_model.DataModel()
+    dm.set_csr_constraint_matrix(
+        np.array([1.0, 1.0, 2.0, 2.0, 3.0, 1.0, 1.0]),
+        np.array([0, 1, 2, 0, 2, 0, 1], dtype=np.int32),
+        np.array([0, 3, 5, 7], dtype=np.int32),
+    )
+    dm.set_constraint_lower_bounds(np.array([-np.inf, -np.inf, 1.0]))
+    dm.set_constraint_upper_bounds(np.array([4.0, 5.0, np.inf]))
+    dm.set_variable_lower_bounds(np.zeros(3))
+    dm.set_variable_upper_bounds(np.full(3, 3.0))
+    dm.set_objective_coefficients(np.array([3.0, 2.0, 4.0]))
+    dm.set_maximize(True)
+    dm.set_variable_names(np.array(["x", "y", "z"]))
+    return dm
+
+
+def _read_sol_file(path):
+    with open(path) as f:
+        return [line.strip() for line in f if line.strip()]
+
+
+@pytest.mark.parametrize(
+    "method", [SolverMethod.Barrier, SolverMethod.DualSimplex, SolverMethod.PDLP]
+)
+def test_lp_no_solution_status_returns_nan(tmp_path, method):
+    sol_file = str(tmp_path / "lp.sol")
+    settings = solver_settings.SolverSettings()
+    settings.set_parameter(CUOPT_METHOD, method)
+    settings.set_parameter(CUOPT_PRESOLVE, 0)
+    settings.set_parameter(CUOPT_ITERATION_LIMIT, 1)
+    settings.set_parameter(CUOPT_SOLUTION_FILE, sol_file)
+
+    solution = solver.Solve(_small_max_lp(), settings)
+
+    status = solution.get_termination_status()
+    assert status == LPTerminationStatus.IterationLimit
+    for values in (
+        solution.get_primal_solution(),
+        solution.get_dual_solution(),
+        solution.get_reduced_cost(),
+        solution.get_slack(),
+    ):
+        assert len(values) > 0 and np.isnan(values).all()
+    assert math.isnan(solution.get_primal_objective())
+    assert math.isnan(solution.get_dual_objective())
+    assert all(math.isnan(v) for v in solution.get_vars().values())
+    assert _read_sol_file(sol_file) == ["# Status: IterationLimit"]
+
+
+def test_lp_solution_status_writes_values(tmp_path):
+    sol_file = str(tmp_path / "lp.sol")
+    settings = solver_settings.SolverSettings()
+    settings.set_parameter(CUOPT_METHOD, SolverMethod.Barrier)
+    settings.set_parameter(CUOPT_SOLUTION_FILE, sol_file)
+
+    solution = solver.Solve(_small_max_lp(), settings)
+
+    assert solution.get_termination_status() == LPTerminationStatus.Optimal
+    assert not np.isnan(solution.get_primal_solution()).any()
+    lines = _read_sol_file(sol_file)
+    assert lines[0] == "# Status: Optimal"
+    assert float(lines[1].split()[-1]) == pytest.approx(
+        solution.get_primal_objective()
+    )
+    file_values = {
+        name: float(v) for name, v in (line.split() for line in lines[2:])
+    }
+    assert file_values == pytest.approx(solution.get_vars(), abs=1e-6)
+
+
+def test_mip_no_solution_status_returns_nan(tmp_path):
+    sol_file = str(tmp_path / "mip.sol")
+    dm = _small_max_lp()
+    dm.set_variable_types(np.array(["I", "I", "I"]))
+    dm.set_variable_lower_bounds(np.array([0.5, 0.0, 0.0]))
+    dm.set_variable_upper_bounds(np.array([0.7, 3.0, 3.0]))
+    settings = solver_settings.SolverSettings()
+    settings.set_parameter(CUOPT_SOLUTION_FILE, sol_file)
+
+    solution = solver.Solve(dm, settings)
+
+    status = solution.get_termination_status()
+    assert status == MILPTerminationStatus.Infeasible
+    primal = solution.get_primal_solution()
+    assert len(primal) == 3 and np.isnan(primal).all()
+    assert math.isnan(solution.get_primal_objective())
+    assert _read_sol_file(sol_file) == ["# Status: Infeasible"]
 
 
 def test_unbounded_problem():

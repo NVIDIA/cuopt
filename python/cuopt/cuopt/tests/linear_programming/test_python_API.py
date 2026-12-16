@@ -26,6 +26,7 @@ from cuopt.linear_programming.problem import (
 )
 from cuopt.linear_programming.solver.solver_parameters import (
     CUOPT_INFEASIBILITY_DETECTION,
+    CUOPT_ITERATION_LIMIT,
     CUOPT_METHOD,
     CUOPT_PDLP_SOLVER_MODE,
     CUOPT_PRESOLVE,
@@ -149,6 +150,62 @@ def test_model():
     assert y.getValue() == pytest.approx(45.5)
 
     assert prob.ObjValue == pytest.approx(5 * x.Value + 3 * y.Value + 70)
+
+
+def test_get_value_raises_without_solution():
+    prob = Problem("no solution")
+    x = prob.addVariable(lb=0, ub=3, name="x")
+    y = prob.addVariable(lb=0, ub=3, name="y")
+    z = prob.addVariable(lb=0, ub=3, name="z")
+    c = prob.addConstraint(x + y + 2 * z <= 4)
+    prob.addConstraint(2 * x + 3 * z <= 5)
+    prob.addConstraint(x + y >= 1)
+    expr = 3 * x + 2 * y + 4 * z
+    prob.setObjective(expr, sense.MAXIMIZE)
+
+    with pytest.raises(RuntimeError, match="solve the problem first"):
+        x.getValue()
+    with pytest.raises(RuntimeError, match="solve the problem first"):
+        prob.ObjValue
+
+    settings = SolverSettings()
+    settings.set_parameter(CUOPT_METHOD, SolverMethod.Barrier)
+    prob.solve(settings)
+    assert prob.Status.name == "Optimal"
+    assert prob.ObjValue == pytest.approx(expr.getValue())
+    assert not math.isnan(c.Slack)
+
+    # Re-solve the same problem without reaching a solution: earlier values
+    # must not survive.
+    settings.set_parameter(CUOPT_PRESOLVE, 0)
+    settings.set_parameter(CUOPT_ITERATION_LIMIT, 1)
+    prob.solve(settings)
+    assert prob.Status.name == "IterationLimit"
+    for var in prob.getVariables():
+        assert math.isnan(var.Value) and math.isnan(var.ReducedCost)
+    for constr in prob.getConstraints():
+        assert math.isnan(constr.Slack) and math.isnan(constr.DualValue)
+    with pytest.raises(RuntimeError, match="IterationLimit"):
+        x.getValue()
+    with pytest.raises(RuntimeError, match="IterationLimit"):
+        expr.getValue()
+    with pytest.raises(RuntimeError, match="IterationLimit"):
+        (x * y + 1).getValue()
+    with pytest.raises(RuntimeError, match="IterationLimit"):
+        prob.ObjValue
+
+
+def test_mip_get_value_raises_when_infeasible():
+    prob = Problem("infeasible MIP")
+    x = prob.addVariable(lb=0.5, ub=0.7, vtype=INTEGER, name="x")
+    prob.setObjective(x, sense.MINIMIZE)
+    prob.solve(SolverSettings())
+    assert prob.Status.name == "Infeasible"
+    assert math.isnan(x.Value)
+    with pytest.raises(RuntimeError, match="Infeasible"):
+        x.getValue()
+    with pytest.raises(RuntimeError, match="Infeasible"):
+        prob.ObjValue
 
 
 def test_constraint_duplicate_terms_slack():

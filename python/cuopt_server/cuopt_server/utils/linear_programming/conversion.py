@@ -230,6 +230,21 @@ def pdlp_from_http_warmstart(data: Any) -> PDLPWarmStartData:
     )
 
 
+def _nan_to_none(value):
+    # JSON has no NaN; the solver uses NaN for values it has no solution for.
+    if value is None:
+        return None
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return [_nan_to_none(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _nan_to_none(v) for k, v in value.items()}
+    if isinstance(value, (float, np.floating)) and np.isnan(value):
+        return None
+    return value
+
+
 def solution_to_http(
     sol: Any, include_warmstart: bool = True
 ) -> dict[str, Any]:
@@ -237,6 +252,8 @@ def solution_to_http(
 
     Returns ``{"status": <enum name>, "solution": {...}}``. When the
     termination status is not a solved/feasible case, ``solution`` is empty.
+    LP iteration and time limits still return the statistics and warm-start
+    data, with ``null`` solution values.
     ``include_warmstart`` controls whether PDLP warm-start data is included.
     Exceptions raised by solution accessors are propagated, except optional
     attributes that report absence with ``AttributeError``.
@@ -245,31 +262,21 @@ def solution_to_http(
     status = sol.get_termination_status()
     if status in (
         LPTerminationStatus.Optimal,
+        LPTerminationStatus.PrimalFeasible,
         LPTerminationStatus.IterationLimit,
         LPTerminationStatus.TimeLimit,
         MILPTerminationStatus.Optimal,
         MILPTerminationStatus.FeasibleFound,
     ):
-        primal_solution = _get_if_attribute_is_valid_else_none(
-            sol.get_primal_solution
+        primal_solution = _nan_to_none(
+            _get_if_attribute_is_valid_else_none(sol.get_primal_solution)
         )
-        primal_solution = (
-            primal_solution
-            if primal_solution is None
-            else primal_solution.tolist()
-        )
-        dual_solution = _get_if_attribute_is_valid_else_none(
-            sol.get_dual_solution
-        )
-        dual_solution = (
-            dual_solution if dual_solution is None else dual_solution.tolist()
+        dual_solution = _nan_to_none(
+            _get_if_attribute_is_valid_else_none(sol.get_dual_solution)
         )
         lp_stats = _get_if_attribute_is_valid_else_none(sol.get_lp_stats)
-        reduced_cost = _get_if_attribute_is_valid_else_none(
-            sol.get_reduced_cost
-        )
-        reduced_cost = (
-            reduced_cost if reduced_cost is None else reduced_cost.tolist()
+        reduced_cost = _nan_to_none(
+            _get_if_attribute_is_valid_else_none(sol.get_reduced_cost)
         )
         milp_stats = _get_if_attribute_is_valid_else_none(sol.get_milp_stats)
         pdlpwarmstart_data = _get_if_attribute_is_valid_else_none(
@@ -278,15 +285,15 @@ def solution_to_http(
         solution["problem_category"] = sol.get_problem_category().name
         solution["primal_solution"] = primal_solution
         solution["dual_solution"] = dual_solution
-        solution["primal_objective"] = _get_if_attribute_is_valid_else_none(
-            sol.get_primal_objective
+        solution["primal_objective"] = _nan_to_none(
+            _get_if_attribute_is_valid_else_none(sol.get_primal_objective)
         )
-        solution["dual_objective"] = _get_if_attribute_is_valid_else_none(
-            sol.get_dual_objective
+        solution["dual_objective"] = _nan_to_none(
+            _get_if_attribute_is_valid_else_none(sol.get_dual_objective)
         )
         solution["solver_time"] = sol.get_solve_time()
         solution["solved_by"] = sol.get_solved_by().name
-        solution["vars"] = sol.get_vars()
+        solution["vars"] = _nan_to_none(sol.get_vars())
         solution["lp_statistics"] = {} if lp_stats is None else lp_stats
         solution["reduced_cost"] = reduced_cost
         if include_warmstart:

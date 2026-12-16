@@ -160,6 +160,7 @@ bool write_lane_solutions(
     cuopt::mathematical_optimization::solution_writer_t::write_solution_to_sol_file<f_t>(
       file,
       "Feasible",
+      true,
       problem.get_user_obj_from_solver_obj(results[k].best_objective),
       var_names,
       user);

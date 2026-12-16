@@ -429,6 +429,26 @@ optimization_problem_solution_t<i_t, f_t>::get_pdlp_warm_start_data()
   return pdlp_warm_start_data_;
 }
 
+// Same names as the Python LPTerminationStatus enum
+static std::string sol_file_status_string(pdlp_termination_status_t termination_status)
+{
+  switch (termination_status) {
+    case pdlp_termination_status_t::Optimal: return "Optimal";
+    case pdlp_termination_status_t::PrimalInfeasible: return "PrimalInfeasible";
+    case pdlp_termination_status_t::DualInfeasible: return "DualInfeasible";
+    case pdlp_termination_status_t::IterationLimit: return "IterationLimit";
+    case pdlp_termination_status_t::TimeLimit: return "TimeLimit";
+    case pdlp_termination_status_t::NumericalError: return "NumericalError";
+    case pdlp_termination_status_t::PrimalFeasible: return "PrimalFeasible";
+    case pdlp_termination_status_t::ConcurrentLimit: return "ConcurrentLimit";
+    case pdlp_termination_status_t::UnboundedOrInfeasible: return "UnboundedOrInfeasible";
+    case pdlp_termination_status_t::NoTermination:
+      return "NoTermination";
+      // Do not implement default case to trigger compile time error if new enum is added
+  }
+  return std::string();
+}
+
 template <typename i_t, typename f_t>
 void optimization_problem_solution_t<i_t, f_t>::write_to_sol_file(
   std::string_view filename, cuda::stream_ref stream_view) const
@@ -437,19 +457,20 @@ void optimization_problem_solution_t<i_t, f_t>::write_to_sol_file(
                 error_type_t::ValidationError,
                 "Write to file only supported in non batch mode");
 
-  auto status = get_termination_status_string();
-  if (termination_status_[0] != pdlp_termination_status_t::Optimal &&
-      termination_status_[0] != pdlp_termination_status_t::PrimalFeasible) {
-    status = "Infeasible";
-  }
+  const bool has_solution = termination_status_[0] == pdlp_termination_status_t::Optimal ||
+                            termination_status_[0] == pdlp_termination_status_t::PrimalFeasible;
 
   auto objective_value = get_objective_value(0);
   std::vector<f_t> solution;
   solution.resize(primal_solution_.size());
   raft::copy(solution.data(), primal_solution_.data(), primal_solution_.size(), stream_view.get());
   stream_view.sync();
-  solution_writer_t::write_solution_to_sol_file(
-    std::string(filename), status, objective_value, var_names_, solution);
+  solution_writer_t::write_solution_to_sol_file(std::string(filename),
+                                                sol_file_status_string(termination_status_[0]),
+                                                has_solution,
+                                                objective_value,
+                                                var_names_,
+                                                solution);
 }
 
 #if MIP_INSTANTIATE_FLOAT || PDLP_INSTANTIATE_FLOAT

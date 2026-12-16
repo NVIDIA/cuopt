@@ -91,6 +91,18 @@ MAXIMIZE = sense.MAXIMIZE
 MINIMIZE = sense.MINIMIZE
 
 
+_SOLUTION_STATUSES = frozenset({"Optimal", "PrimalFeasible", "FeasibleFound"})
+
+
+def _raise_no_solution(problem):
+    if problem is not None and problem.solved:
+        raise RuntimeError(
+            "No solution available: the last solve ended with status "
+            f"{problem.Status.name}."
+        )
+    raise RuntimeError("No solution available: solve the problem first.")
+
+
 class Variable:
     """
     cuOpt variable object initialized with details of the variable
@@ -197,8 +209,16 @@ class Variable:
     def getValue(self):
         """
         Returns the Value of the variable computed in current solution.
-        Defaults to 0
+
+        Raises
+        ------
+        RuntimeError
+            If there is no solution: before a solve, or when the solve
+            ended with a status other than Optimal, PrimalFeasible or
+            FeasibleFound.
         """
+        if np.isnan(self.Value):
+            _raise_no_solution(self.__dict__.get("_problem"))
         return self.Value
 
     def getObjectiveCoefficient(self):
@@ -547,13 +567,18 @@ class QuadraticExpression:
         """
         Returns the value of the expression computed with the
         current solution.
+
+        Raises
+        ------
+        RuntimeError
+            If there is no solution (see :meth:`Variable.getValue`).
         """
         value = 0.0
         for i, var in enumerate(self.vars):
-            value += var.Value * self.coefficients[i]
+            value += var.getValue() * self.coefficients[i]
         for i, var1 in enumerate(self.qvars1):
             var2 = self.qvars2[i]
-            value += var1.Value * var2.Value * self.qcoefficients[i]
+            value += var1.getValue() * var2.getValue() * self.qcoefficients[i]
         if self.qmatrix is not None:
             rows_idx = self.qmatrix.row
             cols_idx = self.qmatrix.col
@@ -561,7 +586,7 @@ class QuadraticExpression:
             for i, row_idx in enumerate(rows_idx):
                 var1 = self.qvars[row_idx]
                 var2 = self.qvars[cols_idx[i]]
-                value += var1.Value * var2.Value * data[i]
+                value += var1.getValue() * var2.getValue() * data[i]
         return value + self.constant
 
     def __len__(self):
@@ -1078,10 +1103,15 @@ class LinearExpression:
         """
         Returns the value of the expression computed with the
         current solution.
+
+        Raises
+        ------
+        RuntimeError
+            If there is no solution (see :meth:`Variable.getValue`).
         """
         value = 0.0
         for i, var in enumerate(self.vars):
-            value += var.Value * self.coefficients[i]
+            value += var.getValue() * self.coefficients[i]
         return value + self.constant
 
     def __len__(self):
@@ -2547,6 +2577,18 @@ class Problem:
 
     @property
     def ObjValue(self):
+        """
+        Objective value of the current solution.
+
+        Raises
+        ------
+        RuntimeError
+            If there is no solution: before a solve, or when the solve
+            ended with a status other than Optimal, PrimalFeasible or
+            FeasibleFound.
+        """
+        if not self.solved or self.Status.name not in _SOLUTION_STATUSES:
+            _raise_no_solution(self)
         return self.Obj.getValue()
 
     def getCSR(self):
@@ -2614,6 +2656,7 @@ class Problem:
         return relaxed_problem
 
     def populate_solution(self, solution):
+        self._reset_solved_values()
         self.Status = solution.get_termination_status()
         self.SolveTime = solution.get_solve_time()
         self.warmstart_data = (

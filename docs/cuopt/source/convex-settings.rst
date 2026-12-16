@@ -16,7 +16,9 @@ We begin by describing parameters common to both the MIP and LP solvers
 
 Time Limit
 ^^^^^^^^^^
-``CUOPT_TIME_LIMIT`` controls the time limit in seconds after which the solver will stop and return the current solution.
+``CUOPT_TIME_LIMIT`` controls the time limit in seconds after which the solver will stop.
+Solution values are returned only when the termination status is Optimal or PrimalFeasible;
+otherwise they are NaN in the Python API and omitted from the solution file.
 For performance reasons, cuOpt does not constantly checks for time limit. Thus, the solver
 may run slightly over the limit. If set along with the iteration limit, cuOpt will stop when
 the first limit (iteration or time) is hit.
@@ -219,7 +221,9 @@ A special value is available:
 Iteration Limit
 ^^^^^^^^^^^^^^^
 
-``CUOPT_ITERATION_LIMIT`` controls the iteration limit after which the solver will stop and return the current solution.
+``CUOPT_ITERATION_LIMIT`` controls the iteration limit after which the solver will stop.
+Solution values are returned only when the termination status is Optimal or PrimalFeasible;
+otherwise they are NaN in the Python API and omitted from the solution file.
 For performance reasons, cuOpt's does not constantly checks for iteration limit, thus,
 the solver might run a few extra iterations over the limit. If set along with the time limit,
 cuOpt will stop at the first limit (iteration or time) reached.
