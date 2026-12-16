@@ -206,8 +206,10 @@ solution_t<i_t, f_t> mip_solver_t<i_t, f_t>::run_solver()
       sol.set_problem_fully_reduced();
     }
     if (opt_sol.get_termination_status() == pdlp_termination_status_t::Optimal) {
+      sol.compute_objective();
       context.solution_publication.publish_if_better(
         context.problem_ptr, sol.get_host_assignment(), sol.get_objective());
+      context.stats.set_solution_bound(sol.get_user_objective());
     }
     context.problem_ptr->post_process_solution(sol);
     return sol;
