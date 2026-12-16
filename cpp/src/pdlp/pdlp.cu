@@ -3182,6 +3182,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
   bool skip_first_step = is_warm_start;
   while (true) {
     PDLP_DEBUG_LOG("Step", total_pdlp_iterations_);
+    if (auto limit_solution = check_limits(timer)) { return std::move(*limit_solution); }
     // next_step is current_iteration + 1 except when we are on the first step of a warm start
     // in that case next step is current_iteration as the first step gets skipped. 
     int next_step = skip_first_step ? total_pdlp_iterations_ : total_pdlp_iterations_ + 1;
