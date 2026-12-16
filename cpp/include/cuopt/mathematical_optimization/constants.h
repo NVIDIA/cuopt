@@ -187,6 +187,10 @@
 /* @brief QCQP (barrier) scaling hyper-parameters */
 #define CUOPT_QCQP_HYPER_RUIZ_EQUILIBRATION "qcqp_hyper_ruiz_equilibration"
 
+/* @brief LP/MIP hyper-parameter: variable and constraint bounds with |value| >= this are
+ * treated as infinite */
+#define CUOPT_HYPER_INFINITE_BOUND "hyper_infinite_bound"
+
 /* @brief Barrier scaling hyper-parameter: CPU/GPU Ruiz crossover */
 #define CUOPT_BARRIER_HYPER_GPU_RUIZ_NNZ_THRESHOLD "barrier_hyper_gpu_ruiz_nnz_threshold"
 

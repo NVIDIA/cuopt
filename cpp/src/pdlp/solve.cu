@@ -2291,6 +2291,10 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
       // This is required as user might forget to set some fields
       problem_checking_t<i_t, f_t>::check_problem_representation(op_problem);
     }
+    if (!settings.inside_mip) {
+      problem_checking_t<i_t, f_t>::round_huge_bounds_to_infinity(op_problem,
+                                                                  settings.infinite_bound);
+    }
     // Clip after the problem (including its bound sizes) has been validated, and before the
     // initial solution is checked against the bounds.
     if (single_problem && settings.has_initial_primal_solution()) {

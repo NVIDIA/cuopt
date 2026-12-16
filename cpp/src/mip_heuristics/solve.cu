@@ -1041,6 +1041,9 @@ mip_solution_t<i_t, f_t> solve_mip(optimization_problem_t<i_t, f_t>& op_problem,
     return mip_solution_t<i_t, f_t>{e, op_problem.get_handle_ptr()->get_stream()};
   }
 
+  problem_checking_t<i_t, f_t>::round_huge_bounds_to_infinity(op_problem,
+                                                              settings_const.infinite_bound);
+
   // Check for crossing bounds before the pre_solve_heuristics try to build a problem_t
   if (problem_checking_t<i_t, f_t>::has_crossing_bounds(op_problem)) {
     return mip_solution_t<i_t, f_t>(mip_termination_status_t::Infeasible,

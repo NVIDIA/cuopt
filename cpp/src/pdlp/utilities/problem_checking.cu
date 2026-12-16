@@ -8,15 +8,17 @@
 #include "problem_checking.cuh"
 
 #include <cuopt/error.hpp>
-#include <cuopt/mathematical_optimization/optimization_problem.hpp>
 #include <mip_heuristics/mip_constants.hpp>
 #include <utilities/copy_helpers.hpp>
 
 #include <mip_heuristics/problem/problem.cuh>
 
-#include <thrust/functional.h>
 #include <thrust/logical.h>
+#include <thrust/replace.h>
 #include <thrust/sort.h>
+
+#include <cmath>
+#include <limits>
 
 namespace cuopt::mathematical_optimization {
 
@@ -374,6 +376,44 @@ bool problem_checking_t<i_t, f_t>::has_crossing_bounds(
 
   // Return true if any bounds are invalid (crossing)
   return !all_variable_bounds_valid || !all_constraint_bounds_valid;
+}
+
+template <typename i_t, typename f_t>
+void problem_checking_t<i_t, f_t>::round_huge_bounds_to_infinity(
+  optimization_problem_t<i_t, f_t>& op_problem, f_t infinite_bound)
+{
+  if (!std::isfinite(infinite_bound)) { return; }
+
+  auto is_huge_lower = [infinite_bound] __device__(f_t v) -> bool {
+    return v <= -infinite_bound && v != -std::numeric_limits<f_t>::infinity();
+  };
+  auto is_huge_upper = [infinite_bound] __device__(f_t v) -> bool {
+    return v >= infinite_bound && v != std::numeric_limits<f_t>::infinity();
+  };
+
+  thrust::replace_if(op_problem.get_handle_ptr()->get_thrust_policy(),
+                     op_problem.get_variable_lower_bounds().begin(),
+                     op_problem.get_variable_lower_bounds().end(),
+                     is_huge_lower,
+                     -std::numeric_limits<f_t>::infinity());
+
+  thrust::replace_if(op_problem.get_handle_ptr()->get_thrust_policy(),
+                     op_problem.get_constraint_lower_bounds().begin(),
+                     op_problem.get_constraint_lower_bounds().end(),
+                     is_huge_lower,
+                     -std::numeric_limits<f_t>::infinity());
+
+  thrust::replace_if(op_problem.get_handle_ptr()->get_thrust_policy(),
+                     op_problem.get_variable_upper_bounds().begin(),
+                     op_problem.get_variable_upper_bounds().end(),
+                     is_huge_upper,
+                     std::numeric_limits<f_t>::infinity());
+
+  thrust::replace_if(op_problem.get_handle_ptr()->get_thrust_policy(),
+                     op_problem.get_constraint_upper_bounds().begin(),
+                     op_problem.get_constraint_upper_bounds().end(),
+                     is_huge_upper,
+                     std::numeric_limits<f_t>::infinity());
 }
 
 #define INSTANTIATE(F_TYPE) template class problem_checking_t<int, F_TYPE>;
