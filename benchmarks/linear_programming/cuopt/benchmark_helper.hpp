@@ -137,7 +137,9 @@ void fill_pdlp_hyper_params(const std::string& pdlp_hyper_params_path,
     {"use_fixed_point_error", &params.use_fixed_point_error},
     {"use_conditional_major", &params.use_conditional_major}};
 
-  std::map<std::string, bool*> checked_bool_settings = {{"spmv_selection", &params.spmv_selection}};
+  std::map<std::string, bool*> checked_bool_settings = {
+    {"spmv_selection", &params.spmv_selection},
+    {"spmv_selection_reisp", &params.spmv_selection_reisp}};
 
   std::map<std::string, int64_t*> int64_settings = {
     {"spmv_selection_min_nnz", &params.spmv_selection_min_nnz}};

@@ -11,6 +11,7 @@
 #include <pdlp/initial_scaling_strategy/initial_scaling.cuh>
 #include <pdlp/pdlp.cuh>
 #include <pdlp/pdlp_constants.hpp>
+#include <pdlp/reisp_spmv.cuh>
 #include <pdlp/solve.cuh>
 #include <pdlp/spmv_select.hpp>
 #include <pdlp/utils.cuh>
@@ -196,6 +197,106 @@ TEST(pdlp_class, spmv_select_timing_isolates_failures)
   EXPECT_TRUE(std::isfinite(t.us[2]));
   cudaFree(buffer);
   cudaStreamDestroy(stream);
+}
+
+// The selection with the reisp candidates switched on must still end optimal at the right
+// objective, whichever call it picks.
+TEST(pdlp_class, spmv_selection_reisp)
+{
+  using namespace cuopt::mathematical_optimization::pdlp;
+  const raft::handle_t handle_{};
+  auto path = make_path_absolute("linear_programming/afiro_original.mps");
+  cuopt::mathematical_optimization::io::mps_data_model_t<int, double> op_problem =
+    cuopt::mathematical_optimization::io::read_mps<int, double>(path, true);
+
+  auto settings                                = pdlp_solver_settings_t<int, double>{};
+  settings.method                              = cuopt::mathematical_optimization::method_t::PDLP;
+  settings.hyper_params.spmv_selection         = true;
+  settings.hyper_params.spmv_selection_min_nnz = 0;
+  settings.hyper_params.spmv_selection_reisp   = true;
+
+  optimization_problem_solution_t<int, double> solution = solve_lp(&handle_, op_problem, settings);
+  EXPECT_EQ((int)solution.get_termination_status(), CUOPT_TERMINATION_STATUS_OPTIMAL);
+  const auto objective = solution.get_additional_termination_information().primal_objective;
+  EXPECT_TRUE(std::isfinite(objective));
+  EXPECT_FALSE(is_incorrect_objective(afiro_primal_objective, objective));
+}
+
+// reisp against a host reference: a row of every length class (short, sliced ELLPACK, half-warp,
+// long, tiled), the three coefficient types (INT8 codes, FP32, FP64) and all 8 parameter sets.
+// Unwritten rows are filled with NaN first, so a row that is not written fails the comparison.
+TEST(pdlp_class, reisp_matches_host_reference)
+{
+  using namespace cuopt::mathematical_optimization::pdlp;
+  const std::vector<int> lens = {0, 1, 3, 8, 9, 20, 40, 100, 600, 5000};
+  const int repeat            = 70;
+  const int ncols             = 6000;
+  reisp_host_csr_t host;
+  host.rowptr.push_back(0);
+  for (int r = 0; r < repeat; ++r) {
+    for (int len : lens) {
+      for (int j = 0; j < len; ++j) {
+        host.cols.push_back((r * 131 + j * 7 + len) % ncols);
+      }
+      host.rowptr.push_back(static_cast<int>(host.cols.size()));
+    }
+  }
+  const int rows   = static_cast<int>(host.rowptr.size()) - 1;
+  const size_t nnz = host.cols.size();
+  std::vector<double> x(ncols);
+  for (int i = 0; i < ncols; ++i) {
+    x[i] = 0.5 + 0.001 * (i % 97);
+  }
+
+  int *d_rowptr = nullptr, *d_cols = nullptr;
+  double *d_vals = nullptr, *d_x = nullptr, *d_y = nullptr;
+  ASSERT_EQ(cudaMalloc(&d_rowptr, host.rowptr.size() * sizeof(int)), cudaSuccess);
+  ASSERT_EQ(cudaMalloc(&d_cols, nnz * sizeof(int)), cudaSuccess);
+  ASSERT_EQ(cudaMalloc(&d_vals, nnz * sizeof(double)), cudaSuccess);
+  ASSERT_EQ(cudaMalloc(&d_x, ncols * sizeof(double)), cudaSuccess);
+  ASSERT_EQ(cudaMalloc(&d_y, rows * sizeof(double)), cudaSuccess);
+  cudaMemcpy(
+    d_rowptr, host.rowptr.data(), host.rowptr.size() * sizeof(int), cudaMemcpyHostToDevice);
+  cudaMemcpy(d_cols, host.cols.data(), nnz * sizeof(int), cudaMemcpyHostToDevice);
+  cudaMemcpy(d_x, x.data(), ncols * sizeof(double), cudaMemcpyHostToDevice);
+
+  for (int kind = 0; kind < 3; ++kind) {
+    host.vals.assign(nnz, 0.0);
+    for (size_t i = 0; i < nnz; ++i) {
+      if (kind == 0) {
+        host.vals[i] = static_cast<double>(static_cast<int>(i % 5) - 2);  // INT8 codes
+      } else if (kind == 1) {
+        host.vals[i] = 0.25 * static_cast<double>(i % 13);  // exact in FP32
+      } else {
+        host.vals[i] = 1.0 / (3.0 + static_cast<double>(i % 11));  // needs FP64
+      }
+    }
+    cudaMemcpy(d_vals, host.vals.data(), nnz * sizeof(double), cudaMemcpyHostToDevice);
+    std::vector<double> ref(rows, 0.0);
+    for (int r = 0; r < rows; ++r) {
+      for (int k = host.rowptr[r]; k < host.rowptr[r + 1]; ++k) {
+        ref[r] += host.vals[k] * x[host.cols[k]];
+      }
+    }
+    for (int set = 0; set < reisp_plan::num_sets; ++set) {
+      reisp_plan plan(host, d_rowptr, d_cols, d_vals, set);
+      ASSERT_EQ(cudaMemset(d_y, 0xFF, rows * sizeof(double)), cudaSuccess);  // NaN
+      plan.launch(d_x, d_y, nullptr);
+      ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+      std::vector<double> y(rows);
+      cudaMemcpy(y.data(), d_y, rows * sizeof(double), cudaMemcpyDeviceToHost);
+      int bad = 0;
+      for (int r = 0; r < rows; ++r) {
+        if (!(std::fabs(y[r] - ref[r]) <= 1e-9 * std::max(1.0, std::fabs(ref[r])))) { ++bad; }
+      }
+      EXPECT_EQ(bad, 0) << "value kind " << kind << ", parameter set " << set;
+    }
+  }
+  cudaFree(d_rowptr);
+  cudaFree(d_cols);
+  cudaFree(d_vals);
+  cudaFree(d_x);
+  cudaFree(d_y);
 }
 
 TEST(pdlp_class, precision_mixed)

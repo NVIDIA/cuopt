@@ -22,11 +22,14 @@
 
 #include <memory>
 #include <type_traits>
+#include <vector>
 
 // cuSPARSE 12.8 ships with CUDA Toolkit 13.3
 #define CUOPT_CUSPARSE_VER_12_8_UP (CUSPARSE_VERSION >= 12800)
 
 namespace cuopt::mathematical_optimization::pdlp {
+
+class reisp_plan;  // reisp_spmv.cuh (device code: included by cusparse_view.cu only)
 
 // ---------------------------------------------------------------------------
 // Deleters and unique_ptr aliases for cuSPARSE opaque handles.
@@ -306,13 +309,16 @@ class cusparse_view_t {
     csr_alg2_host,
     spmvop_device,
     spmvop_host,
-    spmvop_alg2_host
+    spmvop_alg2_host,
+    reisp  // row-length-binned SpMV of reisp_spmv.cuh; the plan is side.reisp_plans[variant]
   };
   static const char* spmv_impl_name(spmv_impl_t impl);
 
   struct spmv_side_t {
     spmv_impl_t impl{spmv_impl_t::spmvop_device};
     bool selected{false};  // a call other than the default was chosen: dispatch through run_*
+    std::vector<std::shared_ptr<reisp_plan>> reisp_plans;  // one plan per parameter set tried
+    int reisp_variant{0};  // index into reisp_plans of the chosen one
 #if CUOPT_CUSPARSE_VER_12_8_UP
     // SpMVOp ALG2 objects, which the default path does not have. Declared buffer, descriptor, plan
     // so that the plan is destroyed first and the buffer last.
@@ -350,7 +356,8 @@ class cusparse_view_t {
                   cusparse_dn_vec_descr_view y,
                   const f_t* alpha_dev,
                   const f_t* beta_dev,
-                  cudaStream_t stream);
+                  cudaStream_t stream,
+                  int variant = 0);
 };
 
 // Mixed precision SpMV: FP32 matrix with FP64 vectors and FP64 compute type

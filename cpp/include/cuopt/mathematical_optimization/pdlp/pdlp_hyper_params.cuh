@@ -76,6 +76,9 @@ struct pdlp_hyper_params_t {
   // heuristics). Matrices with fewer nonzeros than spmv_selection_min_nnz keep the default call.
   bool spmv_selection            = false;
   int64_t spmv_selection_min_nnz = 1000000;
+  // With spmv_selection: also try the row-length-binned SpMV of reisp_spmv.cuh. Building its plans
+  // copies the matrix to the host, which costs host time proportional to the number of nonzeros.
+  bool spmv_selection_reisp = false;
 };
 
 // TODO most likely we want to get rid of pdlp_solver_mode and just have prebuilt

@@ -13,6 +13,7 @@
 #include <mip_heuristics/mip_constants.hpp>
 #include <pdlp/cusparse_view.hpp>
 #include <pdlp/pdlp_climber_strategy.hpp>
+#include <pdlp/reisp_spmv.cuh>
 #include <pdlp/utilities/pdlp_debug.hpp>
 #include <pdlp/utils.cuh>
 
@@ -1195,6 +1196,7 @@ const char* cusparse_view_t<i_t, f_t>::spmv_impl_name(spmv_impl_t impl)
     case spmv_impl_t::spmvop_device: return "spmvop_device";
     case spmv_impl_t::spmvop_host: return "spmvop_host";
     case spmv_impl_t::spmvop_alg2_host: return "spmvop_alg2_host";
+    case spmv_impl_t::reisp: return "reisp";
   }
   return "?";
 }
@@ -1345,9 +1347,23 @@ void cusparse_view_t<i_t, f_t>::spmv_call_(spmv_impl_t impl,
                                            cusparse_dn_vec_descr_view y,
                                            const f_t* alpha_dev,
                                            const f_t* beta_dev,
-                                           cudaStream_t stream)
+                                           cudaStream_t stream,
+                                           int variant)
 {
   if constexpr (std::is_same_v<f_t, double>) {
+    if (impl == spmv_impl_t::reisp) {
+      const spmv_side_t& rside = at_side ? sel_At_ : sel_A_;
+      cuopt_assert(variant >= 0 && static_cast<size_t>(variant) < rside.reisp_plans.size(),
+                   "reisp plan index out of range");
+      int64_t xs = 0, ys = 0;
+      void *xp = nullptr, *yp = nullptr;
+      cudaDataType_t xt, yt;
+      RAFT_CUSPARSE_TRY(cusparseDnVecGet(x, &xs, &xp, &xt));
+      RAFT_CUSPARSE_TRY(cusparseDnVecGet(y, &ys, &yp, &yt));
+      rside.reisp_plans[variant]->launch(
+        static_cast<const double*>(xp), static_cast<double*>(yp), stream);
+      return;
+    }
     auto handle     = handle_ptr_->get_cusparse_handle();
     const bool host = impl == spmv_impl_t::csr_alg2_host || impl == spmv_impl_t::spmvop_host ||
                       impl == spmv_impl_t::spmvop_alg2_host;
@@ -1386,8 +1402,14 @@ void cusparse_view_t<i_t, f_t>::run_At_y(const f_t* alpha_dev,
                                          const f_t* beta_dev,
                                          cudaStream_t stream)
 {
-  spmv_call_(
-    sel_At_.impl, true, dual_solution.get(), current_AtY.get(), alpha_dev, beta_dev, stream);
+  spmv_call_(sel_At_.impl,
+             true,
+             dual_solution.get(),
+             current_AtY.get(),
+             alpha_dev,
+             beta_dev,
+             stream,
+             sel_At_.reisp_variant);
 }
 
 template <typename i_t, typename f_t>
@@ -1401,7 +1423,8 @@ void cusparse_view_t<i_t, f_t>::run_A_x(const f_t* alpha_dev,
              dual_gradient.get(),
              alpha_dev,
              beta_dev,
-             stream);
+             stream,
+             sel_A_.reisp_variant);
 }
 
 // Runtime selection of the SpMV of both sides, see spmv_select.hpp. Candidates are timed with the
@@ -1517,6 +1540,70 @@ void cusparse_view_t<i_t, f_t>::select_spmv_impls(bool is_reflected,
       }
 #endif
 
+      // reisp (opt-in): one plan per parameter set; the timing below keeps the best.
+      std::vector<int> variants(impls.size(), 0);  // index into side.reisp_plans, per candidate
+      side.reisp_plans.clear();
+      side.reisp_variant = 0;
+      if (opt.reisp) {
+        try {
+          cusparse_sp_mat_descr_view mat = at_side ? A_T.get() : A.get();
+          int64_t r_ = 0, c_ = 0, z_ = 0;
+          void *p_off = nullptr, *p_idx = nullptr, *p_val = nullptr;
+          cusparseIndexType_t t_off, t_idx;
+          cusparseIndexBase_t base;
+          cudaDataType_t t_val;
+          RAFT_CUSPARSE_TRY(cusparseCsrGet(
+            mat, &r_, &c_, &z_, &p_off, &p_idx, &p_val, &t_off, &t_idx, &base, &t_val));
+          if (t_off != CUSPARSE_INDEX_32I || t_idx != CUSPARSE_INDEX_32I || t_val != CUDA_R_64F ||
+              base != CUSPARSE_INDEX_BASE_ZERO) {
+            throw std::runtime_error("reisp needs a 32-bit, zero-based, FP64 CSR matrix");
+          }
+          size_t free_b = 0, total_b = 0;
+          RAFT_CUDA_TRY(cudaMemGetInfo(&free_b, &total_b));
+          const size_t per_plan = static_cast<size_t>(z_) * 14 + static_cast<size_t>(r_) * 16;
+          const int sets        = std::min<int>(
+            opt.reisp_sets,
+            static_cast<int>(std::min<size_t>(8, free_b / 3 / std::max<size_t>(1, per_plan))));
+          if (sets < 1) {
+            CUOPT_LOG_INFO(
+              "SpMV selection (%s): reisp skipped, a plan needs about %zu bytes", label, per_plan);
+          } else {
+            const auto t_plan = std::chrono::steady_clock::now();
+            const auto host   = reisp_fetch_csr(static_cast<int>(r_),
+                                              z_,
+                                              static_cast<const int*>(p_off),
+                                              static_cast<const int*>(p_idx),
+                                              static_cast<const double*>(p_val),
+                                              stream.get());
+            // capacity first: the appends below cannot throw, so impls and variants stay in step
+            impls.reserve(impls.size() + sets);
+            variants.reserve(variants.size() + sets);
+            side.reisp_plans.reserve(sets);
+            for (int set = 0; set < sets; ++set) {
+              side.reisp_plans.push_back(
+                std::make_shared<reisp_plan>(host,
+                                             static_cast<const int*>(p_off),
+                                             static_cast<const int*>(p_idx),
+                                             static_cast<const double*>(p_val),
+                                             set));
+              impls.push_back(spmv_impl_t::reisp);
+              variants.push_back(static_cast<int>(side.reisp_plans.size()) - 1);
+            }
+            RAFT_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+            CUOPT_LOG_INFO(
+              "SpMV selection (%s): %d reisp plans of %lld nonzeros built in %.1f ms",
+              label,
+              sets,
+              static_cast<long long>(z_),
+              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_plan)
+                .count());
+          }
+        } catch (const std::exception& e) {
+          cudaGetLastError();
+          CUOPT_LOG_INFO("SpMV selection (%s): reisp not available: %s", label, e.what());
+        }
+      }
+
       try {
         rmm::device_uvector<double> sx(static_cast<size_t>(xl), stream);
         rmm::device_uvector<double> sy(static_cast<size_t>(yl), stream);
@@ -1526,11 +1613,17 @@ void cusparse_view_t<i_t, f_t>::select_spmv_impls(bool is_reflected,
         auto dy = make_dnvec<double>(yl, sy.data());
 
         std::vector<spmv_select::candidate_t> cands;
-        for (const auto impl : impls) {
+        for (size_t ci = 0; ci < impls.size(); ++ci) {
+          const auto impl   = impls[ci];
+          const int variant = variants[ci];
+          std::string name  = spmv_impl_name(impl);
+          if (impl == spmv_impl_t::reisp) {
+            name += "_s" + std::to_string(side.reisp_plans[variant]->set());
+          }
           cands.push_back(
-            {spmv_impl_name(impl),
-             [this, impl, at_side, x = dx.get(), y = dy.get()](cudaStream_t s) {
-               spmv_call_(impl, at_side, x, y, sel_alpha_dev_->data(), sel_beta_dev_->data(), s);
+            {name, [this, impl, variant, at_side, x = dx.get(), y = dy.get()](cudaStream_t s) {
+               spmv_call_(
+                 impl, at_side, x, y, sel_alpha_dev_->data(), sel_beta_dev_->data(), s, variant);
              }});
         }
         const auto t = spmv_select::time_candidates(stream.get(), cands, opt);
@@ -1541,10 +1634,11 @@ void cusparse_view_t<i_t, f_t>::select_spmv_impls(bool is_reflected,
 
         // The reference of the margin rule is the better of the default call and its host-scalar
         // twin.
-        const int ref  = (std::isfinite(t.us[1]) && t.us[1] <= t.us[0]) ? 1 : 0;
-        const int pick = spmv_select::decide(t, ref, opt.margin);
-        side.impl      = impls[pick];
-        side.selected  = pick != 0;
+        const int ref      = (std::isfinite(t.us[1]) && t.us[1] <= t.us[0]) ? 1 : 0;
+        const int pick     = spmv_select::decide(t, ref, opt.margin);
+        side.impl          = impls[pick];
+        side.reisp_variant = variants[pick];
+        side.selected      = pick != 0;
         std::string times;
         for (size_t i = 0; i < impls.size(); ++i) {
           char buf[96];
@@ -1565,6 +1659,14 @@ void cusparse_view_t<i_t, f_t>::select_spmv_impls(bool is_reflected,
         side.selected = false;
         cudaGetLastError();  // a failed capture or candidate must not trip later error checks
         CUOPT_LOG_INFO("SpMV selection (%s) failed, default call kept: %s", label, e.what());
+      }
+      if (side.selected && side.impl == spmv_impl_t::reisp) {
+        auto keep = side.reisp_plans[side.reisp_variant];
+        side.reisp_plans.assign(1, keep);
+        side.reisp_variant = 0;
+      } else {
+        side.reisp_plans.clear();
+        side.reisp_variant = 0;
       }
 #if CUOPT_CUSPARSE_VER_12_8_UP
       if (!(side.selected && side.impl == spmv_impl_t::spmvop_alg2_host)) {
