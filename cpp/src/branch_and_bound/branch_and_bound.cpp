@@ -4322,9 +4322,12 @@ mip_status_t branch_and_bound_t<i_t, f_t>::solve(mip_solution_t<i_t, f_t>& solut
     return mip_status_t::INFEASIBLE;
   }
 
-  if (root_status == lp_status_t::UNBOUNDED) {
-    settings_.log.printf("The root relaxation is unbounded\n",
-                         lp_status_to_string(root_status).c_str());
+  if (root_status == lp_status_t::UNBOUNDED ||
+      root_status == lp_status_t::UNBOUNDED_OR_INFEASIBLE) {
+    settings_.log.printf(root_status == lp_status_t::UNBOUNDED
+                           ? "The root relaxation is unbounded\n"
+                           : "The root relaxation is unbounded or infeasible\n");
+    // TODO: properly handle UNBOUNDED_OR_INFEASIBLE (primal feasibility check?)
     solver_status_ = mip_status_t::UNBOUNDED;
     set_final_solution(solution, -inf);
     return mip_status_t::UNBOUNDED;
@@ -4340,6 +4343,12 @@ mip_status_t branch_and_bound_t<i_t, f_t>::solve(mip_solution_t<i_t, f_t>& solut
   if (root_status == lp_status_t::WORK_LIMIT) {
     solver_status_ = mip_status_t::WORK_LIMIT;
     // the best valid bound a root solver reported before it stopped
+    set_final_solution(solution, root_lp_current_lower_bound_.load(std::memory_order::relaxed));
+    return solver_status_;
+  }
+
+  if (root_status == lp_status_t::ITERATION_LIMIT) {
+    solver_status_ = mip_status_t::ITERATION_LIMIT;
     set_final_solution(solution, root_lp_current_lower_bound_.load(std::memory_order::relaxed));
     return solver_status_;
   }
