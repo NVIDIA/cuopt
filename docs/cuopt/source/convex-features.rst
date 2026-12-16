@@ -314,7 +314,7 @@ The HTTP proxy does not support batch LP. A JSON list of LP problems on ``POST /
 Sequence Solves
 ---------------
 
-When a sequence of convex optimization problems with the same constraint matrix are solved, cuOpt can reuse work from the first solve. To enable this, set the ``sequence_solve`` setting to true and solve with the barrier method. After the first solve you can change the linear objective with :meth:`~cuopt.linear_programming.data_model.DataModel.update_linear_objective` or the constraint right-hand side with :meth:`~cuopt.linear_programming.data_model.DataModel.update_rhs`, and solve again. Subsequent solves skip ordering and symbolic factorization.
+When a sequence of convex optimization problems with the same constraint matrix are solved, cuOpt can reuse work from the first solve. To enable this, set the ``sequence_solve`` setting to true and solve with the barrier method. After the first solve you can change the linear objective with :meth:`~cuopt.linear_programming.data_model.DataModel.update_linear_objective`, the values of the quadratic objective with :meth:`~cuopt.linear_programming.data_model.DataModel.update_quadratic_objective`, or the constraint right-hand side with :meth:`~cuopt.linear_programming.data_model.DataModel.update_rhs`, and solve again. Subsequent solves skip ordering and symbolic factorization.
 
 With :class:`~cuopt.linear_programming.problem.Problem`, this happens automatically: setting a variable's ``Obj``, calling ``updateObjective`` with new coefficients, or setting a linear constraint's ``RHS`` reuses the cache on the next solve. See ``CUOPT_SEQUENCE_SOLVE`` in :doc:`convex-settings` for details and limits.
 
