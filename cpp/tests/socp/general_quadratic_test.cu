@@ -1058,6 +1058,34 @@ End
   EXPECT_NEAR(solution.get_objective_value(), -0.5, 1e-4);
 }
 
+// A rotated SOC head without a non-negative lower bound is thrown, not returned as NoTermination.
+TEST(general_quadratic, qcqp_rotated_soc_free_head_throws)
+{
+  raft::handle_t handle{};
+
+  auto problem = io::read_lp_from_string<i_t, f_t>(R"LP(
+Minimize
+  - x
+Subject To
+  c: t + u <= 2
+  rsoc: [ x ^2 - 2 t * u ] <= 0
+Bounds
+  x free
+  t free
+  u >= 0
+End
+)LP");
+
+  pdlp_solver_settings_t<i_t, f_t> settings;
+  try {
+    solve_lp(&handle, problem, settings);
+    FAIL() << "Expected a rotated second-order cone validation error";
+  } catch (const cuopt::logic_error& error) {
+    EXPECT_EQ(error.get_error_type(), cuopt::error_type_t::ValidationError);
+    EXPECT_NE(std::string(error.what()).find("non-negative lower bound"), std::string::npos);
+  }
+}
+
 // Test: verify that the solver returns a solution of the correct size when hitting time or
 // iteration limits.
 TEST(general_quadratic, socp_limits_return_model_sized_primal)
