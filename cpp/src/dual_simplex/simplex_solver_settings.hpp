@@ -68,6 +68,7 @@ struct simplex_solver_settings_t {
       print_presolve_stats(true),
       barrier_presolve(false),
       barrier_eliminate_free_variables(true),
+      barrier_remove_empty_cols(true),
       cudss_deterministic(false),
       cudss_nd_nlevels(-1),
       cudss_hybrid_execute_mode(-1),
@@ -183,6 +184,7 @@ struct simplex_solver_settings_t {
   bool print_presolve_stats;              // true to print presolve stats
   bool barrier_presolve;                  // true to use barrier presolve
   bool barrier_eliminate_free_variables;  // true to eliminate zero-cost free variables
+  bool barrier_remove_empty_cols;         // true to fix and remove empty columns in presolve
   bool cudss_deterministic;  // true to use cuDSS deterministic mode, false for non-deterministic
   i_t cudss_nd_nlevels;      // -1 cuDSS default, else CUDSS_CONFIG_ND_NLEVELS (at least 2)
   i_t cudss_hybrid_execute_mode;  // -1 cuDSS default, 0 disabled, 1 enabled
