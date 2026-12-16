@@ -592,6 +592,7 @@ std::tuple<simplex::lp_solution_t<i_t, f_t>, simplex::lp_status_t, f_t, f_t, f_t
   barrier_settings.postsolve_info                        = settings.postsolve_info;
   barrier_settings.barrier_presolve_bound_free_variables = effective_bound_free_variables(settings);
   barrier_settings.barrier_eliminate_free_variables = effective_eliminate_free_variables(settings);
+  barrier_settings.barrier_remove_empty_cols        = !settings.sequence_solve;
   barrier_settings.barrier_initial_point_safeguard  = settings.barrier_initial_point_safeguard;
   barrier_settings.barrier                          = true;
   barrier_settings.barrier_presolve                 = true;
@@ -695,6 +696,7 @@ std::tuple<simplex::lp_solution_t<i_t, f_t>, simplex::lp_status_t, f_t, f_t, f_t
   dual_simplex_settings.initial_perturbation = settings.initial_perturbation;
   dual_simplex_settings.remove_perturbation  = settings.remove_perturbation;
   dual_simplex_settings.primal_pricing       = settings.primal_pricing;
+  dual_simplex_settings.scale_rows           = settings.dual_simplex_scale_rows;
   if (dual_simplex_settings.concurrent_halt != nullptr) {
     // Don't show the dual simplex log in concurrent mode. Show the PDLP log instead
     dual_simplex_settings.log.log = false;
@@ -2138,6 +2140,7 @@ optimization_problem_solution_t<i_t, f_t> solve_qcqp(
     }
     return solution;
   } catch (const cuopt::logic_error& e) {
+    if (e.get_error_type() == error_type_t::ValidationError) { throw; }
     CUOPT_LOG_ERROR("Error in solve_qcqp: %s", e.what());
     return optimization_problem_solution_t<i_t, f_t>{e, op_problem.get_handle_ptr()->get_stream()};
   } catch (const std::bad_alloc& e) {
