@@ -89,6 +89,8 @@ When an AI agent creates a pull request, it **must be a draft PR** (`gh pr creat
 
 Keep summaries short — a paragraph or 3–5 bullets stating *what* and *why*. Skim recent merges on the target branch to calibrate.
 
+For large or complex changes (for example new kernels), keep the summary short and put the why in the template's collapsed "Context for reviewers" section: 3–5 bullets on the need and the approach, not a file-by-file walkthrough.
+
 Skip how-it-works walkthroughs, file-by-file tables, exhaustive test-plan checklists, prose restatements of the diff, and screenshots of output the reviewer can reproduce locally. Reviewers read the code; long structured summaries signal LLM-generated and erode trust.
 
 For extra context (a design decision, unusual constraint, follow-up), one or two sentences with a link to an issue or doc beats expanding the body.

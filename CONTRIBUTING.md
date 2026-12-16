@@ -17,6 +17,8 @@ Contributions to NVIDIA cuOpt fall into the following categories:
 
 Every pull request should link a GitHub issue that states the problem, the proposed approach and the scope. If none exists, open one before starting work.
 
+For large or complex changes, such as new kernels, keep the description short and put the reasoning (why the change is needed and why this approach) in the collapsed "Context for reviewers" section of the pull request template.
+
 
 ## Code contributions
 
