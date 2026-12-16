@@ -2633,7 +2633,7 @@ TEST(pdlp_class, simple_batch_different_bounds)
   test_constraint_sanity(op_problem_ref,
                          solution2.get_additional_termination_information(0),
                          primal_solution,
-                         tolerance,
+                         1e-4,
                          false);
 }
 
