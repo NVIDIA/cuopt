@@ -2053,6 +2053,11 @@ optimization_problem_solution_t<i_t, f_t> solve_qcqp(
                          op_problem.get_n_variables() == problem_num_cols(*xf) &&
                          op_problem.get_n_constraints() == problem_num_rows(*xf)));
 
+    if (!reuse_from_cache) {
+      problem_checking_t<i_t, f_t>::round_huge_bounds_to_infinity(op_problem,
+                                                                  settings.infinite_bound);
+    }
+
     if (problem_checking && !reuse_from_cache) {
       problem_checking_t<i_t, f_t>::check_problem_representation(op_problem);
       if (problem_checking_t<i_t, f_t>::has_crossing_bounds(op_problem)) {
