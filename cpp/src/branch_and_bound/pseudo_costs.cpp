@@ -492,7 +492,7 @@ std::pair<f_t, dual_status_t> trial_branching(const lp_problem_t<i_t, f_t>& orig
   simplex_solver_settings_t<i_t, f_t> child_settings = settings;
   child_settings.set_log(false);
   child_settings.iteration_limit = iter_limit;
-  child_settings.inside_mip      = 2;
+  child_settings.inside_mip      = 3;
   child_settings.scale_columns   = false;
   child_settings.cut_off =
     objective_upper_bound(child_problem, upper_bound, child_settings.dual_tol);

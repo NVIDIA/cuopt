@@ -268,7 +268,12 @@ struct simplex_solver_settings_t {
   // - k > 0, a variable is considered reliable if it has been branched on k times.
   i_t reliability_branching;
 
-  i_t inside_mip;  // 0 if outside MIP, 1 if inside MIP at root node, 2 if inside MIP at leaf node
+  // 0 if outside MIP
+  // 1 if inside MIP at root node
+  // 2 if inside MIP at the cut passes
+  // 3 if inside MIP at leaf node
+  i_t inside_mip;
+
   i_t inside_submip;     // 0 if in regular MIP solve, 1 if in sub-MIP solve
   i_t inside_root_node;  // 1 if this is running during the root node, 0 otherwise
 

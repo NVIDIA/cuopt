@@ -926,7 +926,7 @@ bool fast_slack_integer_pivots(const simplex::lp_problem_t<i_t, f_t>& lp,
     }
   }
 
-  if (fast_candidates.size() > 0 && settings.inside_mip < 2) {
+  if (fast_candidates.size() > 0 && settings.inside_mip < 3) {
     settings.log.debug("Found %ld fast candidates for pivot out integer variables\n",
                        fast_candidates.size());
   }
@@ -1048,12 +1048,12 @@ bool fast_slack_integer_pivots(const simplex::lp_problem_t<i_t, f_t>& lp,
     work_estimate += basis_update.work_estimate();
     basis_update.clear_work_estimate();
     if (error == -1) { return false; }
-    if (!error && settings.inside_mip < 2) {
+    if (!error && settings.inside_mip < 3) {
       settings.log.debug(
         "Fast candidate pivot succeeded: j=%d entering slack=%d row=%d\n", j, entering_index, row);
     }
 
-    if (settings.inside_mip < 2 && toc(last_log) > 1.0) {
+    if (settings.inside_mip < 3 && toc(last_log) > 1.0) {
       settings.log.debug("Fast candidates %d/%d processed in %.2f seconds\n",
                          k + 1,
                          num_candidates,
@@ -1061,7 +1061,7 @@ bool fast_slack_integer_pivots(const simplex::lp_problem_t<i_t, f_t>& lp,
       last_log = tic();
     }
   }
-  if (settings.inside_mip < 2) {
+  if (settings.inside_mip < 3) {
     settings.log.debug(
       "Fast candidates: %d/%d processed in %.2f seconds\n", k, num_candidates, toc(loop_start));
   }
@@ -1078,7 +1078,7 @@ f_t log_integer_pivot_work(const simplex::simplex_solver_settings_t<i_t, f_t>& s
                            f_t start,
                            const char* status)
 {
-  if (settings.inside_mip < 2) {
+  if (settings.inside_mip < 3) {
     settings.log.debug(
       "Integer pivot work: status=%s candidates=%d fractional_before=%d fractional_after=%d "
       "total=%.6e root=%.6e root_ratio=%.6e time=%.6f\n",
@@ -1191,7 +1191,7 @@ i_t pivot_out_integer_variables(const simplex::lp_problem_t<i_t, f_t>& lp,
     }
   }
   const f_t degeneracy_fraction = static_cast<f_t>(num_degenerate) / lp.num_rows;
-  if (settings.inside_mip < 2 && settings.inside_submip == 0) {
+  if (settings.inside_mip < 3 && settings.inside_submip == 0) {
     settings.log.debug(
       "Primal degeneracy: %d/%d basic variables are degenerate (%.1f%%), "
       "continuous=%d, integer=%d\n",
@@ -1205,7 +1205,7 @@ i_t pivot_out_integer_variables(const simplex::lp_problem_t<i_t, f_t>& lp,
   // Skip pivot_out entirely if primal degeneracy is too high — the ratio test
   // will almost always be won by a degenerate variable, making pivots hopeless.
   if (degeneracy_fraction > 0.5) {
-    if (settings.inside_mip < 2) {
+    if (settings.inside_mip < 3) {
       settings.log.debug("Skipping pivot_out_integer_variables: degeneracy %.1f%% > 50%%\n",
                          100.0 * degeneracy_fraction);
     }

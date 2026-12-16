@@ -793,7 +793,7 @@ bool branch_and_bound_t<i_t, f_t>::repair_solution(const std::vector<f_t>& edge_
   lp_settings.concurrent_halt            = &node_concurrent_halt_;
   std::vector<variable_status_t> vstatus = root_vstatus_;
   lp_settings.set_log(false);
-  lp_settings.inside_mip           = 2;
+  lp_settings.inside_mip           = 3;
   std::vector<f_t> leaf_edge_norms = edge_norms;
   f_t repair_work_estimate         = 0.0;
   // should probably set the cut off here lp_settings.cut_off
@@ -1680,7 +1680,7 @@ dual_status_t branch_and_bound_t<i_t, f_t>::solve_node_lp(
   lp_settings.set_log(false);
   lp_settings.cut_off =
     compute_node_cutoff(worker->leaf_problem, upper_bound_.load(std::memory_order::relaxed));
-  lp_settings.inside_mip = 2;
+  lp_settings.inside_mip = 3;
   lp_settings.time_limit = settings_.time_limit - toc(exploration_stats_.start_time);
   if (lp_settings.time_limit <= 0.0) { return dual_status_t::TIME_LIMIT; }
   lp_settings.scale_columns   = false;
@@ -4523,7 +4523,7 @@ mip_status_t branch_and_bound_t<i_t, f_t>::solve(mip_solution_t<i_t, f_t>& solut
 
   f_t cut_generation_start_time = tic();
   i_t cut_pool_size             = 0;
-  lp_settings.inside_mip        = 1;
+  lp_settings.inside_mip        = 2;
 
   for (i_t cut_pass = 0; cut_pass < settings_.max_cut_passes; cut_pass++) {
     if (toc(exploration_stats_.start_time) >= settings_.time_limit) {
@@ -5436,7 +5436,7 @@ node_status_t branch_and_bound_t<i_t, f_t>::solve_node_deterministic(
 
   const f_t cutoff          = compute_node_cutoff(worker.leaf_problem, worker.local_upper_bound);
   lp_settings.cut_off       = cutoff + settings_.dual_tol;
-  lp_settings.inside_mip    = 2;
+  lp_settings.inside_mip    = 3;
   lp_settings.time_limit    = remaining_time;
   lp_settings.scale_columns = false;
 
@@ -6076,7 +6076,7 @@ void branch_and_bound_t<i_t, f_t>::deterministic_dive(
     lp_settings.set_log(false);
     const f_t cutoff          = compute_node_cutoff(worker.leaf_problem, worker.local_upper_bound);
     lp_settings.cut_off       = cutoff + settings_.dual_tol;
-    lp_settings.inside_mip    = 2;
+    lp_settings.inside_mip    = 3;
     lp_settings.time_limit    = remaining_time;
     lp_settings.scale_columns = false;
 

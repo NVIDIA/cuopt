@@ -2851,9 +2851,7 @@ void prepare_optimality(i_t info,
     settings.log.printf("Dual phase I complete. Iterations %d. Time %.2f\n", iter, toc(start_time));
   }
   if (phase == 2) {
-    if (settings.inside_mip == 0 || settings.inside_mip == 1) {
-      settings.log.printf("Work estimate: %.2e\n", work_estimate);
-    }
+    if (settings.inside_mip < 2) { settings.log.printf("Work estimate: %.2e\n", work_estimate); }
     if (!settings.inside_mip) {
       settings.log.printf("\n");
       settings.log.printf(
@@ -4393,7 +4391,8 @@ static dual_status_t dual_phase2_with_advanced_basis(
                           now);
     }
 
-    if (phase == 2 && settings.inside_mip == 1 && settings.dual_simplex_objective_callback &&
+    if (phase == 2 && (settings.inside_mip == 1 || settings.inside_mip == 2) &&
+        settings.dual_simplex_objective_callback &&
         iter % (10 * settings.iteration_log_frequency) == 0) {
       std::vector<f_t> trial_y = y;
       std::vector<f_t> reduced_cost;
