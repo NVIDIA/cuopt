@@ -27,7 +27,7 @@ class problem_checking_t {
   static void check_problem_representation(const optimization_problem_t<i_t, f_t>& op_problem);
   static bool has_crossing_bounds(const optimization_problem_t<i_t, f_t>& op_problem);
   // Replace lower bounds <= -infinite_bound by -inf and upper bounds >= infinite_bound by +inf,
-  // for both variables and constraints.
+  // for both variables and constraints (including 'L'/'G' right-hand sides).
   static void round_huge_bounds_to_infinity(optimization_problem_t<i_t, f_t>& op_problem,
                                             f_t infinite_bound);
 

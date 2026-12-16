@@ -16,8 +16,8 @@
 #include <thrust/logical.h>
 #include <thrust/replace.h>
 #include <thrust/sort.h>
+#include <thrust/transform.h>
 
-#include <cmath>
 #include <limits>
 
 namespace cuopt::mathematical_optimization {
@@ -382,7 +382,10 @@ template <typename i_t, typename f_t>
 void problem_checking_t<i_t, f_t>::round_huge_bounds_to_infinity(
   optimization_problem_t<i_t, f_t>& op_problem, f_t infinite_bound)
 {
-  if (!std::isfinite(infinite_bound)) { return; }
+  cuopt_expects(infinite_bound >= f_t(1),
+                error_type_t::ValidationError,
+                "infinite_bound must be at least 1 (+inf disables the conversion).");
+  if (infinite_bound == std::numeric_limits<f_t>::infinity()) { return; }
 
   auto is_huge_lower = [infinite_bound] __device__(f_t v) -> bool {
     return v <= -infinite_bound && v != -std::numeric_limits<f_t>::infinity();
@@ -414,6 +417,24 @@ void problem_checking_t<i_t, f_t>::round_huge_bounds_to_infinity(
                      op_problem.get_constraint_upper_bounds().end(),
                      is_huge_upper,
                      std::numeric_limits<f_t>::infinity());
+
+  // Constraints given as row types + right-hand side
+  if (op_problem.get_row_types().size() == op_problem.get_constraint_bounds().size()) {
+    thrust::transform(op_problem.get_handle_ptr()->get_thrust_policy(),
+                      op_problem.get_row_types().cbegin(),
+                      op_problem.get_row_types().cend(),
+                      op_problem.get_constraint_bounds().begin(),
+                      op_problem.get_constraint_bounds().begin(),
+                      [infinite_bound] __device__(char row_type, f_t b) -> f_t {
+                        if (row_type == 'L' && b >= infinite_bound) {
+                          return std::numeric_limits<f_t>::infinity();
+                        }
+                        if (row_type == 'G' && b <= -infinite_bound) {
+                          return -std::numeric_limits<f_t>::infinity();
+                        }
+                        return b;
+                      });
+  }
 }
 
 #define INSTANTIATE(F_TYPE) template class problem_checking_t<int, F_TYPE>;

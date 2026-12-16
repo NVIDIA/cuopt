@@ -2053,17 +2053,17 @@ optimization_problem_solution_t<i_t, f_t> solve_qcqp(
                          op_problem.get_n_variables() == problem_num_cols(*xf) &&
                          op_problem.get_n_constraints() == problem_num_rows(*xf)));
 
-    if (!reuse_from_cache) {
-      problem_checking_t<i_t, f_t>::round_huge_bounds_to_infinity(op_problem,
-                                                                  settings.infinite_bound);
-    }
-
     if (problem_checking && !reuse_from_cache) {
       problem_checking_t<i_t, f_t>::check_problem_representation(op_problem);
       if (problem_checking_t<i_t, f_t>::has_crossing_bounds(op_problem)) {
         return optimization_problem_solution_t<i_t, f_t>(
           pdlp_termination_status_t::PrimalInfeasible, op_problem.get_handle_ptr()->get_stream());
       }
+    }
+
+    if (!reuse_from_cache) {
+      problem_checking_t<i_t, f_t>::round_huge_bounds_to_infinity(op_problem,
+                                                                  settings.infinite_bound);
     }
 
     raft::common::nvtx::range fun_scope("Running QCQP solver");
@@ -2296,10 +2296,6 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
       // This is required as user might forget to set some fields
       problem_checking_t<i_t, f_t>::check_problem_representation(op_problem);
     }
-    if (!settings.inside_mip) {
-      problem_checking_t<i_t, f_t>::round_huge_bounds_to_infinity(op_problem,
-                                                                  settings.infinite_bound);
-    }
     // Clip after the problem (including its bound sizes) has been validated, and before the
     // initial solution is checked against the bounds.
     if (single_problem && settings.has_initial_primal_solution()) {
@@ -2323,6 +2319,10 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
     if (problem_checking_t<i_t, f_t>::has_crossing_bounds(op_problem)) {
       return optimization_problem_solution_t<i_t, f_t>(pdlp_termination_status_t::PrimalInfeasible,
                                                        op_problem.get_handle_ptr()->get_stream());
+    }
+    if (!settings.inside_mip) {
+      problem_checking_t<i_t, f_t>::round_huge_bounds_to_infinity(op_problem,
+                                                                  settings.infinite_bound);
     }
     validate_new_bounds(op_problem, settings);
 
@@ -2885,6 +2885,38 @@ optimization_problem_solution_t<i_t, f_t> solve_lp_distributed_from_mps(
         ranged_mps->set_constraint_lower_bounds(constr_lb);
         ranged_mps->set_constraint_upper_bounds(constr_ub);
       }
+    }
+
+    // Treat bounds with |value| >= infinite_bound as infinite before presolve, as in the
+    // single-GPU path. The model is only copied when it has such a bound.
+    const f_t infinite_bound = settings_resolved.infinite_bound;
+    cuopt_expects(infinite_bound >= f_t(1),
+                  error_type_t::ValidationError,
+                  "infinite_bound must be at least 1 (+inf disables the conversion).");
+    auto is_huge_lower = [infinite_bound](f_t v) {
+      return v <= -infinite_bound && v != -std::numeric_limits<f_t>::infinity();
+    };
+    auto is_huge_upper = [infinite_bound](f_t v) {
+      return v >= infinite_bound && v != std::numeric_limits<f_t>::infinity();
+    };
+    const auto& unrounded = ranged_mps ? *ranged_mps : mps_data_model;
+    const auto& var_lb    = unrounded.get_variable_lower_bounds();
+    const auto& var_ub    = unrounded.get_variable_upper_bounds();
+    const auto& cstr_lb   = unrounded.get_constraint_lower_bounds();
+    const auto& cstr_ub   = unrounded.get_constraint_upper_bounds();
+    if (std::any_of(var_lb.begin(), var_lb.end(), is_huge_lower) ||
+        std::any_of(cstr_lb.begin(), cstr_lb.end(), is_huge_lower) ||
+        std::any_of(var_ub.begin(), var_ub.end(), is_huge_upper) ||
+        std::any_of(cstr_ub.begin(), cstr_ub.end(), is_huge_upper)) {
+      if (!ranged_mps) { ranged_mps = mps_data_model; }
+      auto& lb  = ranged_mps->get_variable_lower_bounds();
+      auto& ub  = ranged_mps->get_variable_upper_bounds();
+      auto& clb = ranged_mps->get_constraint_lower_bounds();
+      auto& cub = ranged_mps->get_constraint_upper_bounds();
+      std::replace_if(lb.begin(), lb.end(), is_huge_lower, -std::numeric_limits<f_t>::infinity());
+      std::replace_if(clb.begin(), clb.end(), is_huge_lower, -std::numeric_limits<f_t>::infinity());
+      std::replace_if(ub.begin(), ub.end(), is_huge_upper, std::numeric_limits<f_t>::infinity());
+      std::replace_if(cub.begin(), cub.end(), is_huge_upper, std::numeric_limits<f_t>::infinity());
     }
     const auto& model = ranged_mps ? *ranged_mps : mps_data_model;
 
