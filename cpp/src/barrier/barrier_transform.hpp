@@ -449,17 +449,17 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
       "update_quadratic_objective: the cached problem has no quadratic objective; run a full "
       "Solve.");
   }
-  if (!xf.second_order_cone_dims.empty() || !xf.original_col_to_expanded_col.empty()) {
-    throw std::invalid_argument(
-      "update_quadratic_objective: problems with quadratic constraints are not supported; run a "
-      "full Solve.");
-  }
   auto const& info = xf.presolve_info;
   if (!info.removed_variables.empty() || !info.free_elimination_remaining_variables.empty()) {
     throw std::invalid_argument(
       "update_quadratic_objective: presolve removed columns; run a full Solve.");
   }
-  const i_t n = xf.user_num_cols;
+  const i_t n = problem_num_cols(xf);
+  if (!xf.original_col_to_expanded_col.empty() &&
+      static_cast<i_t>(xf.original_col_to_expanded_col.size()) != n) {
+    throw std::invalid_argument(
+      "update_quadratic_objective: cached column map size does not match problem column count.");
+  }
   if (offsets.data() == nullptr || offsets.size() != static_cast<std::size_t>(n) + 1) {
     throw std::invalid_argument(
       "update_quadratic_objective: Q_offsets length must be the cached problem column count "
@@ -507,8 +507,19 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
   const i_t q_nnz = Q.row_start[Q.m];
   if (h_offsets[n] != q_nnz) { throw std::invalid_argument(pattern_error); }
 
+  // Map barrier columns back to pre-expansion problem columns (handles SOC expansion and slacks).
+  std::vector<i_t> barrier_to_problem(Q.m, -1);
+  for (i_t j = 0; j < n; ++j) {
+    const i_t bcol = expanded_col_to_converted_col(xf, problem_col_to_expanded_col(xf, j));
+    if (bcol < 0 || bcol >= Q.m) {
+      throw std::invalid_argument(
+        "update_quadratic_objective: cached column map points outside the barrier Q matrix.");
+    }
+    barrier_to_problem[bcol] = j;
+  }
+
   // Sign flips from negated variables (-inf < x <= u).
-  std::vector<f_t> sign(xf.original_num_cols, 1.0);
+  std::vector<f_t> sign(Q.m, 1.0);
   for (i_t j : info.negated_variables) {
     sign[j] = -1.0;
   }
@@ -523,16 +534,19 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
   std::vector<f_t> h_row(n, 0.0);
   for (i_t row = 0; row < Q.m; ++row) {
     if (Q.row_start[row] == Q.row_start[row + 1]) { continue; }
-    for (i_t p = h_offsets[row]; p < h_offsets[row + 1]; ++p) {
+    const i_t u_row = barrier_to_problem[row];
+    if (u_row < 0) { throw std::invalid_argument(pattern_error); }
+    for (i_t p = h_offsets[u_row]; p < h_offsets[u_row + 1]; ++p) {
       mark[h_indices[p]]  = row;
       h_row[h_indices[p]] = h_values[p];
     }
     f_t row_delta = 0.0;
     for (i_t p = Q.row_start[row]; p < Q.row_start[row + 1]; ++p) {
-      const i_t col = Q.j[p];
-      if (mark[col] != row) { throw std::invalid_argument(pattern_error); }
+      const i_t col   = Q.j[p];
+      const i_t u_col = barrier_to_problem[col];
+      if (u_col < 0 || mark[u_col] != row) { throw std::invalid_argument(pattern_error); }
       const f_t scale   = scales[row] * scales[col];
-      const f_t q_new   = sign[row] * sign[col] * h_row[col];
+      const f_t q_new   = sign[row] * sign[col] * h_row[u_col];
       crushed.values[p] = q_new / scale;
       if (!lower.empty()) { row_delta += (q_new - Q.x[p] * scale) * lower[col]; }
     }

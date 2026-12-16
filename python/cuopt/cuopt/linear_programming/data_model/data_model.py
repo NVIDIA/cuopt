@@ -301,8 +301,7 @@ class DataModel(data_model_wrapper.DataModel):
 
         Q is given in CSR format, as for ``set_quadratic_objective_matrix``.
         Only values may change: Q + Q^T must keep the sparsity pattern it
-        had on the first ``sequence_solve``. Models with quadratic
-        constraints are not supported.
+        had on the first ``sequence_solve``.
 
         Parameters
         ----------
@@ -327,8 +326,8 @@ class DataModel(data_model_wrapper.DataModel):
             DataModel holds an invalid barrier-cache capsule.
         InputValidationError
             If Q has the wrong size, a different sparsity pattern, or a
-            negative entry on a diagonal Q, or if the model has quadratic
-            constraints.
+            negative entry on a diagonal Q (after conversion to minimization
+            form).
         """
         super().update_quadratic_objective(Q_values, Q_indices, Q_offsets)
 
