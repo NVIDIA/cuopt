@@ -3567,6 +3567,7 @@ lp_status_t branch_and_bound_t<i_t, f_t>::solve_root_relaxation(
                                                            edge_norms_,
                                                            work_estimate,
                                                            nullptr);
+    if (root_status != lp_status_t::NUMERICAL_ISSUES) { set_root_concurrent_halt(1); }
   }
 
   // Wait for the root relaxation solution to be sent by the diversity manager or dual simplex
