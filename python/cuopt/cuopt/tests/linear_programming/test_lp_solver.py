@@ -812,9 +812,9 @@ def test_solved_by():
 
 
 def test_barrier_cudss_threading_layer_loads(capfd):
-    # Regression test for #2387. If cuDSS rejects the bundled threading layer,
-    # barrier only logs a warning and falls back to single-threaded cuDSS, so
-    # the solve still succeeds and nothing else notices.
+    # Test for #2387: the custom cuOpt cuDSS threading layer (only built for
+    # wheels) must load. A failed load just logs a fallback to single-threaded
+    # cuDSS and the solve still succeeds, so check the log.
     data_model_obj = data_model.DataModel()
     data_model_obj.set_csr_constraint_matrix(
         np.array([1.0, 3.0, 3.0, 2.0]),
