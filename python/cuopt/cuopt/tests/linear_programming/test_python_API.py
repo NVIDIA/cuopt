@@ -214,6 +214,43 @@ def test_variable_type_normalized_from_mps(tmp_path):
     assert loaded.IsMIP
 
 
+@pytest.mark.parametrize("sequence_solve", [False, True])
+def test_rhs_update_on_read_problem(tmp_path, sequence_solve):
+    """RHS edits reach the solver for a problem loaded from a file."""
+    prob = Problem("rhs-update")
+    x = prob.addVariable(lb=0.0, ub=10.0, name="x")
+    y = prob.addVariable(lb=0.0, ub=10.0, name="y")
+    z = prob.addVariable(lb=0.0, ub=10.0, name="z")
+    prob.addConstraint(x + y + z == 8.0, name="total")
+    prob.addConstraint(y >= 2.0, name="y_min")
+    prob.addConstraint(x <= 4.0, name="x_max")
+    prob.setObjective(x + 3 * y + 2 * z, sense=MINIMIZE)
+
+    path = str(tmp_path / "rhs-update.mps")
+    prob.write(path)
+    loaded = Problem.read(path)
+
+    settings = SolverSettings()
+    settings.set_parameter(CUOPT_METHOD, SolverMethod.Barrier)
+    settings.set_parameter("sequence_solve", sequence_solve)
+
+    loaded.solve(settings)
+    assert loaded.Status.name == "Optimal"
+    assert loaded.ObjValue == pytest.approx(14.0, abs=1e-5)
+
+    rows = {c.getConstraintName(): c for c in loaded.getConstraints()}
+    rows["total"].RHS = 10.0
+    rows["y_min"].RHS = 1.0
+    rows["x_max"].RHS = 6.0
+    loaded.solve(settings)
+    assert loaded.Status.name == "Optimal"
+    values = {v.getVariableName(): v.Value for v in loaded.getVariables()}
+    assert values["x"] == pytest.approx(6.0, abs=1e-5)
+    assert values["y"] == pytest.approx(1.0, abs=1e-5)
+    assert values["z"] == pytest.approx(3.0, abs=1e-5)
+    assert loaded.ObjValue == pytest.approx(15.0, abs=1e-5)
+
+
 def test_write_mps_with_empty_constraint_row(tmp_path):
     problem = Problem("empty-row")
     x = problem.addVariable(name="x", lb=0.0, ub=1.0)
