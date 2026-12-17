@@ -135,8 +135,8 @@ final class ProblemIntegrationTest {
       assertThrows(IllegalStateException.class, solution::getDualSolution);
       assertThrows(IllegalStateException.class, solution::getReducedCost);
     } else {
-      assertDoesNotThrow(solution::getDualSolution);
-      assertDoesNotThrow(solution::getReducedCost);
+      assertDoesNotThrow(() -> { solution.getDualSolution(); });
+      assertDoesNotThrow(() -> { solution.getReducedCost(); });
     }
   }
 

@@ -19,6 +19,18 @@ public final class CSRMatrix {
     this.values = Arrays.copyOf(values, values.length);
   }
 
+  private CSRMatrix(int[] rowOffsets, int[] columnIndices, double[] values) {
+    this.rowOffsets = rowOffsets;
+    this.columnIndices = columnIndices;
+    this.values = values;
+  }
+
+  /** Wraps arrays the caller has just built and will not touch again, without copying them. */
+  static CSRMatrix adopt(double[] values, int[] columnIndices, int[] rowOffsets) {
+    validate(values, columnIndices, rowOffsets);
+    return new CSRMatrix(rowOffsets, columnIndices, values);
+  }
+
   public int[] getRowOffsets() {
     return Arrays.copyOf(rowOffsets, rowOffsets.length);
   }
