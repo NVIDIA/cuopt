@@ -53,6 +53,8 @@ class bound_presolve_t {
 
   void calculate_activity(problem_t<i_t, f_t>& pb);
   void calculate_activity_on_problem_bounds(problem_t<i_t, f_t>& pb);
+  void calculate_activity_on_changed_variables(problem_t<i_t, f_t>& pb,
+                                               const std::vector<i_t>& changed_vars);
   bool calculate_bounds_update(problem_t<i_t, f_t>& pb);
   void set_updated_bounds(problem_t<i_t, f_t>& pb);
   void set_updated_bounds(const raft::handle_t* handle_ptr,
