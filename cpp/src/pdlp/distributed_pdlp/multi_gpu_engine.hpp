@@ -4,7 +4,6 @@
  */
 #pragma once
 
-#include <pdlp/distributed_pdlp/nccl_helpers.hpp>
 #include <pdlp/distributed_pdlp/rank_data.hpp>
 #include <pdlp/distributed_pdlp/shard.hpp>
 #include <pdlp/pdhg.hpp>
@@ -35,8 +34,6 @@
 #include <cuda/std/cmath>
 #include <cuda/std/tuple>
 
-#include <nccl.h>
-
 #include <cmath>
 #include <cstddef>
 #include <memory>
@@ -45,21 +42,6 @@
 #include <vector>
 
 namespace cuopt::mathematical_optimization::pdlp {
-
-// Maps the solver floating-point type to the matching NCCL datatype so that
-// halo exchanges / all-reduces transfer the correct element size for both
-// double and float instantiations.
-template <typename f_t>
-constexpr ncclDataType_t nccl_data_type()
-{
-  static_assert(std::is_same_v<f_t, double> || std::is_same_v<f_t, float>,
-                "Unsupported floating-point type for NCCL transfers");
-  if constexpr (std::is_same_v<f_t, double>) {
-    return ncclFloat64;
-  } else {
-    return ncclFloat32;
-  }
-}
 
 /**
  * @brief Multi-GPU PDLP terminology and ownership model.
@@ -195,7 +177,7 @@ struct multi_gpu_engine_t {
   // -------- Halo exchange (owner -> halo) ---------------------------------
   // {var/cstr}-agnostic core:
   //   Step 1: thrust::gather per-peer outgoing values into staging buffers.
-  //   Step 2: one NCCL group with matched ncclSend / ncclRecv across all
+  //   Step 2: one CCCL communicator group with matched send / recv across all
   //           (rank, peer) pairs, receiving into each shard's halo tail.
   void halo_exchange_bufs_impl(
     std::vector<raft::device_span<f_t>> const& bufs,
