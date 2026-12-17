@@ -20,6 +20,8 @@
 
 namespace cuopt::mathematical_optimization::io {
 
+static inline bool ws(unsigned char c) { return c <= ' '; }
+
 /**
  * Sparse COO (coordinate) entries for a matrix: parallel row/col/val vectors.
  */

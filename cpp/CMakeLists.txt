@@ -289,20 +289,6 @@ else ()
     find_package(RAFT REQUIRED)
 endif ()
 
-rapids_cpm_find(simde 0.8.2
-        CPM_ARGS
-        GIT_REPOSITORY https://github.com/simd-everywhere/simde.git
-        GIT_TAG v0.8.2
-        GIT_SHALLOW TRUE
-        DOWNLOAD_ONLY TRUE
-)
-
-if (NOT TARGET simde::simde)
-    add_library(simde::simde INTERFACE IMPORTED GLOBAL)
-    set_target_properties(simde::simde
-            PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${simde_SOURCE_DIR}")
-endif ()
-
 FetchContent_Declare(
         papilo
         GIT_REPOSITORY "https://github.com/scipopt/papilo.git"
@@ -617,6 +603,8 @@ endif ()
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND
         CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
     list(APPEND CUOPT_CXX_FLAGS -march=x86-64-v3 -fno-math-errno)
+    # Highway's AVX2 target requires AES/PCLMUL, which x86-64-v3 lacks; its static target is otherwise SSSE3
+    list(APPEND CUOPT_CXX_FLAGS -DHWY_DISABLE_PCLMUL_AES)
     list(APPEND CUOPT_CUDA_FLAGS -Xcompiler=-march=x86-64-v3 -Xcompiler=-fno-math-errno)
     if (NOT DEFINE_ASSERT)
         list(APPEND CUOPT_CXX_FLAGS -fno-trapping-math)
@@ -862,6 +850,7 @@ target_include_directories(cuopt_client_objs
         INTERFACE
         "$<INSTALL_INTERFACE:include>"
 )
+target_include_directories(cuopt_client_objs SYSTEM PRIVATE "${highway_SOURCE_DIR}")
 
 # CCCL is a compile-time (header-only) dependency here: the fast MPS parser uses
 # host helpers from <cuda/cmath> (ceil_div, round_up). It pulls in no CUDA runtime.
@@ -880,7 +869,6 @@ target_link_libraries(cuopt_client_objs
         rmm::rmm
         raft::raft
         PRIVATE
-        simde::simde
         OpenMP::OpenMP_CXX
         $<$<BOOL:${CUOPT_ENABLE_GRPC}>:protobuf::libprotobuf>
         $<$<BOOL:${CUOPT_ENABLE_GRPC}>:gRPC::grpc++>
@@ -899,11 +887,12 @@ target_link_libraries(cuopt_client
         # the routing gRPC mapper tests, which name cuopt_client alone.
         ${CMAKE_DL_LIBS}
         PRIVATE
-        simde::simde
         OpenMP::OpenMP_CXX
         $<$<BOOL:${CUOPT_ENABLE_GRPC}>:protobuf::libprotobuf>
         $<$<BOOL:${CUOPT_ENABLE_GRPC}>:gRPC::grpc++>
 )
+target_link_libraries(cuopt_client PRIVATE $<TARGET_FILE:hwy>)
+add_dependencies(cuopt_client hwy)
 endif()
 
 
@@ -972,7 +961,7 @@ if(NOT SKIP_ROUTING_BUILD AND NOT (CUOPT_FIND_ROUTING_EXTERNALLY AND TARGET cuop
             raft::raft
             CUDA::cublas
             CUDA::cusparse
-            PRIVATE simde::simde OpenMP::OpenMP_CXX OpenMP::OpenMP_CUDA
+            PRIVATE OpenMP::OpenMP_CXX OpenMP::OpenMP_CUDA
     )
 
     add_library(cuopt_routing SHARED $<TARGET_OBJECTS:cuopt_routing_objs>)
@@ -990,7 +979,7 @@ if(NOT SKIP_ROUTING_BUILD AND NOT (CUOPT_FIND_ROUTING_EXTERNALLY AND TARGET cuop
             raft::raft
             CUDA::cublas
             CUDA::cusparse
-            PRIVATE simde::simde OpenMP::OpenMP_CXX OpenMP::OpenMP_CUDA
+            PRIVATE OpenMP::OpenMP_CXX OpenMP::OpenMP_CUDA
     )
     add_library(cuopt::routing ALIAS cuopt_routing)
 endif()
@@ -1064,7 +1053,6 @@ target_link_libraries(cuopt_mathopt_objs
         PRIVATE
         ${CUOPT_PRIVATE_CUDA_LIBS}
         OpenMP::OpenMP_CUDA
-        simde::simde
         nccl_external
         ${CMAKE_DL_LIBS}
 )
@@ -1108,7 +1096,6 @@ target_link_libraries(cuopt_mathopt
         PRIVATE
         ${CUOPT_PRIVATE_CUDA_LIBS}
         OpenMP::OpenMP_CUDA
-        simde::simde
         nccl_external
         ${CMAKE_DL_LIBS}
 )

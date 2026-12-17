@@ -1,10 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+#if defined(__x86_64__)
+// only build for AVX2, which is always available since we target x86-64-v3, and AVX3_SPR which has
+// some handy instructions for unsigned compares
+#define HWY_DISABLED_TARGETS ((HWY_AVX2 - 1) & ~HWY_AVX3_SPR)
+#elif defined(__aarch64__)
+// just build for NEON_WITHOUT_AES and SVE2
+#define HWY_DISABLED_TARGETS (HWY_NEON | HWY_NEON_BF16 | HWY_SVE | HWY_SVE_256 | HWY_SVE2_128)
+#endif
+
 #include "fast_parser.hpp"
-#include "fast_parse_primitives.hpp"
 #include "file_reader.hpp"
-#include "hash_table_smallstr.hpp"
 #include "mmap_region.hpp"
 #include "mps_section_scanner.hpp"
 #include "nvtx_ranges.hpp"
@@ -19,6 +26,7 @@
 
 #include <omp.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cctype>
@@ -36,6 +44,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -46,22 +55,30 @@
 #include <file_to_string.hpp>
 #include <mps_parser_internal.hpp>
 
+#undef HWY_TARGET_INCLUDE
+#define HWY_TARGET_INCLUDE "io/parallel_parser/fast_parser.cpp"
+#include "hwy/foreach_target.h"  // must precede highway.h
+#include "hwy/highway.h"
+
+#include "fast_parse_primitives.hpp"
+#include "hash_table_smallstr.hpp"
+
 #define MPS_FAST_COMPACT_ROW_HASH
 #define MPS_FAST_THP_PREFAULT
 
+HWY_BEFORE_NAMESPACE();
 namespace cuopt::mathematical_optimization::io::detail {
-
-static constexpr size_t KiB = 1024;
-static constexpr size_t MiB = 1024 * KiB;
-static constexpr size_t GiB = 1024 * MiB;
+namespace HWY_NAMESPACE {
 
 // per-chunk row-count scratch tile for the column parsing workers
 // small enough to remain warm in L1
-static constexpr size_t COLUMN_ROW_COUNT_BLOCK_ROWS = 4096;
-static constexpr int MPS_ROWS_THREAD_CAP            = 16;
-static constexpr int MPS_COLUMNS_THREAD_CAP         = 32;
-static constexpr int MPS_BOUNDS_THREAD_CAP          = 32;
-static constexpr int MPS_NAMES_THREAD_CAP           = 16;
+static constexpr size_t COLUMN_ROW_COUNT_BLOCK_ROWS        = 4096;
+static constexpr int MPS_PARALLEL_ROW_OFFSET_SCAN_MIN_ROWS = 100000;
+static constexpr int MPS_ROWS_THREAD_CAP                   = 16;
+static constexpr int MPS_COLUMNS_THREAD_CAP                = 32;
+static constexpr int MPS_BOUNDS_THREAD_CAP                 = 32;
+static constexpr int MPS_RHS_THREAD_CAP                    = 8;
+static constexpr int MPS_NAMES_THREAD_CAP                  = 16;
 // parser-wide thread cap switch; very small files lose to scheduling overhead
 static constexpr size_t MPS_MEDIUM_FILE_THREAD_THRESHOLD_BYTES = 100ull * 1000ull * 1000ull;
 // thread caps for small and large files
@@ -262,7 +279,7 @@ class omp_max_active_levels_guard_t {
 static inline void error_unknown_row(cursor_t& cursor, const char* row_start, const char* section)
 {
   const char* row_end = row_start;
-  while (row_end < cursor.end && *row_end > ' ') {
+  while (row_end < cursor.end && !ws(*row_end)) {
     row_end++;
   }
   cursor.error("unknown row name in %s: %.*s", section, (int)(row_end - row_start), row_start);
@@ -282,9 +299,9 @@ enum class index_mode_t {
   dense_ordered,
 };
 
-// Every 19-digit decimal string fits in uint64_t; 20+ digits may not and are wildly unlikely in the
-// context of dense MPS rows/cols
-static constexpr size_t dense_suffix_max_digits = 19;
+// Capped at 16 so a dense lookup parses the suffix from a single 16-byte SWAR load
+// widly unlikely to see longer digit runs for dense MPS rows/cols
+static constexpr size_t dense_suffix_max_digits = 16;
 
 static inline size_t decimal_digits_u64(uint64_t value)
 {
@@ -344,12 +361,31 @@ struct dense_name_index_t {
   uint64_t max_id  = 0;
   size_t pad_width = 0;
 
+  // derived by finalize()
+  uint64_t prefix_word = 0;
+  uint64_t prefix_mask = 0;
+  uint64_t id_span     = 0;
+
   void reset()
   {
     prefix.clear();
-    min_id    = 0;
-    max_id    = 0;
-    pad_width = 0;
+    min_id      = 0;
+    max_id      = 0;
+    pad_width   = 0;
+    prefix_word = 0;
+    prefix_mask = 0;
+    id_span     = 0;
+  }
+
+  void finalize()
+  {
+    cuopt_assert(min_id <= max_id, "inverted dense id range");
+    const size_t word_bytes = std::min(prefix.size(), sizeof(uint64_t));
+    std::array<char, sizeof(uint64_t)> bytes{};
+    std::memcpy(bytes.data(), prefix.data(), word_bytes);
+    prefix_word = fp64::load_u64(bytes.data());
+    prefix_mask = word_bytes == sizeof(uint64_t) ? ~0ULL : (1ULL << (8 * word_bytes)) - 1;
+    id_span     = max_id - min_id;
   }
 
   bool suffix_width_ok(uint64_t value, size_t suffix_width) const
@@ -357,15 +393,40 @@ struct dense_name_index_t {
     return dense_suffix_width_ok(value, suffix_width, pad_width);
   }
 
+  // suffix[0, suffix_width) must be digits, with 16 readable bytes at suffix
+  size_t suffix_index(const char* suffix, size_t suffix_width) const
+  {
+    cuopt_assert(suffix_width >= 1 && suffix_width <= dense_suffix_max_digits,
+                 "dense suffix width out of range");
+    const uint64_t value = fp64::parse_digits_16(suffix, suffix_width);
+    const bool width_ok  = suffix_width == pad_width ||
+                          (suffix_width > pad_width && (suffix_width == 1 || suffix[0] != '0'));
+    cuopt_assert(width_ok == suffix_width_ok(value, suffix_width), "dense suffix width rule");
+    const uint64_t offset = value - min_id;
+    if (!width_ok || offset > id_span) { return SIZE_MAX; }
+    return offset;
+  }
+
+  // name must be a view into a padded input buffer
+  // SWAR black magic
   size_t lookup(std::string_view name) const
   {
-    std::string_view parsed_prefix;
-    uint64_t value      = 0;
-    size_t suffix_width = 0;
-    if (!parse_trailing_u64(name, parsed_prefix, value, suffix_width)) { return SIZE_MAX; }
-    if (parsed_prefix != prefix || !suffix_width_ok(value, suffix_width)) { return SIZE_MAX; }
-    if (value < min_id || value > max_id) { return SIZE_MAX; }
-    return (size_t)(value - min_id);
+    static_assert(input_buffer_padding_bytes >= 2 * sizeof(uint64_t));
+    cuopt_assert(id_span == max_id - min_id, "dense index used before finalize()");
+    const size_t prefix_len = prefix.size();
+    if (name.size() <= prefix_len || name.size() - prefix_len > dense_suffix_max_digits) {
+      return SIZE_MAX;
+    }
+    if ((fp64::load_u64(name.data()) & prefix_mask) != prefix_word) { return SIZE_MAX; }
+    if (prefix_len > sizeof(uint64_t) && std::memcmp(name.data() + sizeof(uint64_t),
+                                                     prefix.data() + sizeof(uint64_t),
+                                                     prefix_len - sizeof(uint64_t)) != 0) {
+      return SIZE_MAX;
+    }
+    const char* suffix        = name.data() + prefix_len;
+    const size_t suffix_width = name.size() - prefix_len;
+    if (fp64::leading_digit_count_16(suffix) < suffix_width) { return SIZE_MAX; }
+    return suffix_index(suffix, suffix_width);
   }
 
   void format_name(size_t idx, std::string& out) const
@@ -548,6 +609,7 @@ struct parse_state_t {
     uint64_t dense_count = row_dense.max_id - row_dense.min_id + 1;
     if (dense_count != n_rows) { return false; }
 
+    row_dense.finalize();
     row_index_mode = index_mode_t::dense_ordered;
     return true;
   }
@@ -717,13 +779,13 @@ struct parse_state_t {
     }
 
     const char* digits_start = p;
-    uint64_t value           = 0;
-    fp64::parse_u64_digits_advance(p, cursor.end, value);
-
-    size_t suffix_width = (size_t)(p - digits_start);
-    if (suffix_width == 0 || suffix_width > dense_suffix_max_digits || p >= cursor.end ||
-        *p > ' ' || !row_dense.suffix_width_ok(value, suffix_width) || value < row_dense.min_id ||
-        value > row_dense.max_id) {
+    const size_t suffix_width =
+      std::min(fp64::leading_digit_count_16(digits_start), (size_t)(cursor.end - digits_start));
+    p                    = digits_start + suffix_width;
+    const size_t row_idx = suffix_width == 0 || p >= cursor.end || !ws(*p)
+                             ? SIZE_MAX
+                             : row_dense.suffix_index(digits_start, suffix_width);
+    if (row_idx == SIZE_MAX) {
       cursor.ptr = start;
       cursor.read_field();
       return SIZE_MAX;
@@ -731,7 +793,7 @@ struct parse_state_t {
 
     cursor.ptr = p;
     cursor.skip_ws();
-    return (size_t)(value - row_dense.min_id);
+    return row_idx;
   }
 
   size_t read_row_lookup(cursor_t& cursor) const
@@ -832,7 +894,7 @@ static bool parse_rows_line_fast(const char*& p,
     return false;
   }
   row_type = *p++;
-  if (UNLIKELY(!is_valid_row_type(row_type) || (p < end && (unsigned char)*p > ' '))) {
+  if (UNLIKELY(!is_valid_row_type(row_type) || (p < end && !ws(*p)))) {
     p = line_begin;
     return false;
   }
@@ -1127,7 +1189,7 @@ static void parse_rows_section_serial_impl(parse_state_t<i_t, f_t>& state, const
       state.cursor.error("invalid row type '%c' in ROWS; expected N, L, G, or E", row_type);
     }
     state.cursor.advance(1);
-    if (UNLIKELY(!state.cursor.done() && (unsigned char)state.cursor.ptr[0] > ' ')) {
+    if (UNLIKELY(!state.cursor.done() && !ws(state.cursor.ptr[0]))) {
       state.cursor.error("invalid row type in ROWS; expected N, L, G, or E");
     }
     state.cursor.skip_ws();
@@ -1329,15 +1391,15 @@ static std::string_view peek_bounds_line_var_name(const char* line_start, const 
 {
   const char* p = line_start;
   for (int field = 0; field < 2; ++field) {
-    while (p < end && *p <= ' ' && *p != '\n')
+    while (p < end && ws(*p) && *p != '\n')
       p++;
-    while (p < end && *p > ' ')
+    while (p < end && !ws(*p))
       p++;
   }
-  while (p < end && *p <= ' ' && *p != '\n')
+  while (p < end && ws(*p) && *p != '\n')
     p++;
   const char* var_start = p;
-  while (p < end && *p > ' ')
+  while (p < end && !ws(*p))
     p++;
   return std::string_view(var_start, (size_t)(p - var_start));
 }
@@ -1548,6 +1610,7 @@ static chunk_result_t parse_columns_chunk(const char* chunk_start,
       value = expect_fp64_advance<f_t>(cursor);
     }
     // usually EOL directly follows
+    cursor.skip_cr_before_lf();
     if (UNLIKELY(!cursor.eol())) { cursor.skip_ws(); }
     accept_comment(cursor);
 
@@ -1590,7 +1653,8 @@ static chunk_result_t parse_columns_chunk(const char* chunk_start,
         continue;
       }
       double value2 = expect_fp64_advance<f_t>(cursor);
-      cursor.skip_ws();
+      cursor.skip_cr_before_lf();
+      if (!cursor.eol()) { cursor.skip_ws(); }
 
       if (row_name2.empty()) { cursor.error("empty row field in COLUMNS"); }
       add_entry(row_name2, value2);
@@ -1708,23 +1772,35 @@ static void detect_dense_column_metadata(parse_state_t<i_t, f_t>& state,
     state.col_dense.min_id    = dense_min_id;
     state.col_dense.max_id    = dense_max_id;
     state.col_dense.pad_width = dense_pad_width;
+    state.col_dense.finalize();
   }
 }
 
 template <typename i_t, typename f_t>
 static std::vector<i_t> build_csr_row_offsets(parse_state_t<i_t, f_t>& state,
                                               const std::vector<chunk_result_t>& chunks,
-                                              const column_merge_shape_t<i_t>& shape)
+                                              const column_merge_shape_t<i_t>& shape,
+                                              int num_threads)
 {
   std::vector<i_t> global_row_counts((size_t)shape.n_rows, 0);
   {
     scoped_timer_t timer("columns_sum_row_counts");
-    for (int t = 0; t < shape.num_chunks; t++) {
-      for (const auto& block : chunks[(size_t)t].row_count_blocks) {
-        const int64_t* block_counts =
-          chunks[(size_t)t].row_count_storage.data() + block.storage_offset;
-        size_t row_base    = block.block_id * COLUMN_ROW_COUNT_BLOCK_ROWS;
-        size_t block_limit = std::min(COLUMN_ROW_COUNT_BLOCK_ROWS, (size_t)shape.n_rows - row_base);
+    const size_t n_row_blocks =
+      ((size_t)shape.n_rows + COLUMN_ROW_COUNT_BLOCK_ROWS - 1) / COLUMN_ROW_COUNT_BLOCK_ROWS;
+#pragma omp parallel for schedule(static) num_threads(num_threads)
+    for (size_t block_id = 0; block_id < n_row_blocks; ++block_id) {
+      const size_t row_base = block_id * COLUMN_ROW_COUNT_BLOCK_ROWS;
+      const size_t block_limit =
+        std::min(COLUMN_ROW_COUNT_BLOCK_ROWS, (size_t)shape.n_rows - row_base);
+      for (const auto& chunk : chunks) {
+        if (chunk.row_count_block_dir.empty()) { continue; }
+        cuopt_assert(chunk.row_count_block_dir.size() == n_row_blocks,
+                     "row-count directory size mismatch");
+        const int32_t block_pos = chunk.row_count_block_dir[block_id];
+        if (block_pos < 0) { continue; }
+        const row_count_block_t& block = chunk.row_count_blocks[(size_t)block_pos];
+        cuopt_assert(block.block_id == block_id, "row-count directory out of sync");
+        const int64_t* block_counts = chunk.row_count_storage.data() + block.storage_offset;
         for (size_t local = 0; local < block_limit; ++local) {
           global_row_counts[row_base + local] += (i_t)block_counts[local];
         }
@@ -1735,9 +1811,18 @@ static std::vector<i_t> build_csr_row_offsets(parse_state_t<i_t, f_t>& state,
     scoped_timer_t timer("columns_build_row_offsets");
     state.problem.A_offsets_.resize((size_t)shape.n_rows + 1);
     state.problem.A_offsets_[0] = 0;
-    for (i_t r = 0; r < shape.n_rows; r++) {
-      state.problem.A_offsets_[(size_t)r + 1] =
-        state.problem.A_offsets_[(size_t)r] + global_row_counts[(size_t)r];
+    i_t running_offset          = 0;
+    // clang 23's inscan lowering overruns its scan buffer for trip counts below 2
+    if (shape.n_rows >= MPS_PARALLEL_ROW_OFFSET_SCAN_MIN_ROWS) {
+#pragma omp parallel for reduction(inscan, + : running_offset) num_threads(num_threads)
+      for (i_t r = 0; r < shape.n_rows; r++) {
+        running_offset += global_row_counts[(size_t)r];
+#pragma omp scan inclusive(running_offset)
+        state.problem.A_offsets_[(size_t)r + 1] = running_offset;
+      }
+    } else {
+      std::inclusive_scan(
+        global_row_counts.begin(), global_row_counts.end(), state.problem.A_offsets_.begin() + 1);
     }
   }
   return global_row_counts;
@@ -1747,15 +1832,28 @@ template <typename i_t>
 static void convert_counts_to_write_positions(std::vector<chunk_result_t>& chunks,
                                               const column_merge_shape_t<i_t>& shape,
                                               const std::vector<i_t>& row_offsets,
-                                              std::vector<i_t>& global_row_counts)
+                                              std::vector<i_t>& global_row_counts,
+                                              int num_threads)
 {
   scoped_timer_t timer("columns_counts_to_write_positions");
-  std::fill(global_row_counts.begin(), global_row_counts.end(), i_t{0});
-  for (int t = 0; t < shape.num_chunks; t++) {
-    for (auto& block : chunks[(size_t)t].row_count_blocks) {
-      int64_t* block_counts = chunks[(size_t)t].row_count_storage.data() + block.storage_offset;
-      size_t row_base       = block.block_id * COLUMN_ROW_COUNT_BLOCK_ROWS;
-      size_t block_limit = std::min(COLUMN_ROW_COUNT_BLOCK_ROWS, (size_t)shape.n_rows - row_base);
+  const size_t n_row_blocks =
+    ((size_t)shape.n_rows + COLUMN_ROW_COUNT_BLOCK_ROWS - 1) / COLUMN_ROW_COUNT_BLOCK_ROWS;
+#pragma omp parallel for schedule(static) num_threads(num_threads)
+  for (size_t block_id = 0; block_id < n_row_blocks; ++block_id) {
+    const size_t row_base = block_id * COLUMN_ROW_COUNT_BLOCK_ROWS;
+    const size_t block_limit =
+      std::min(COLUMN_ROW_COUNT_BLOCK_ROWS, (size_t)shape.n_rows - row_base);
+    std::fill_n(global_row_counts.begin() + row_base, block_limit, i_t{0});
+    // ascending chunk order keeps each row's columns sorted
+    for (auto& chunk : chunks) {
+      if (chunk.row_count_block_dir.empty()) { continue; }
+      cuopt_assert(chunk.row_count_block_dir.size() == n_row_blocks,
+                   "row-count directory size mismatch");
+      const int32_t block_pos = chunk.row_count_block_dir[block_id];
+      if (block_pos < 0) { continue; }
+      const row_count_block_t& block = chunk.row_count_blocks[(size_t)block_pos];
+      cuopt_assert(block.block_id == block_id, "row-count directory out of sync");
+      int64_t* block_counts = chunk.row_count_storage.data() + block.storage_offset;
       for (size_t local = 0; local < block_limit; ++local) {
         int64_t count = block_counts[local];
         if (count == 0) continue;
@@ -1952,10 +2050,12 @@ static void apply_column_integer_markers(parse_state_t<i_t, f_t>& state,
 template <typename i_t, typename f_t>
 static void assign_column_objective_entries(parse_state_t<i_t, f_t>& state,
                                             const std::vector<chunk_result_t>& chunks,
-                                            const column_merge_shape_t<i_t>& shape)
+                                            const column_merge_shape_t<i_t>& shape,
+                                            int num_threads)
 {
   scoped_timer_t timer("columns_objective_entries");
   state.problem.c_.resize(shape.total_cols, f_t{0});
+#pragma omp parallel for num_threads(num_threads)
   for (int t = 0; t < shape.num_chunks; t++) {
     for (const auto& [local_col, coeff] : chunks[(size_t)t].objective_entries) {
       size_t global_col = shape.global_col_offset[(size_t)t] + local_col;
@@ -1974,13 +2074,14 @@ static void merge_chunk_results_to_csr(parse_state_t<i_t, f_t>& state,
 
   auto shape = compute_column_merge_shape<i_t>(chunks, state.problem.n_constraints_);
   detect_dense_column_metadata(state, chunks, shape);
-  auto global_row_counts = build_csr_row_offsets(state, chunks, shape);
-  convert_counts_to_write_positions(chunks, shape, state.problem.A_offsets_, global_row_counts);
+  auto global_row_counts = build_csr_row_offsets(state, chunks, shape, num_threads);
+  convert_counts_to_write_positions(
+    chunks, shape, state.problem.A_offsets_, global_row_counts, num_threads);
   materialize_chunk_row_count_storage(chunks, num_threads);
   allocate_column_outputs(state, shape);
   scatter_column_chunks_to_csr(state, chunks, shape, num_threads);
   apply_column_integer_markers(state, chunks, shape);
-  assign_column_objective_entries(state, chunks, shape);
+  assign_column_objective_entries(state, chunks, shape, num_threads);
 
   state.problem.n_vars_ = (i_t)shape.total_cols;
   state.problem.nnz_    = (i_t)shape.total_nnz;
@@ -2111,27 +2212,42 @@ static void parse_columns_section_parallel(parse_state_t<i_t, f_t>& state,
   state.cursor.skip_ws();
 }
 
+struct rhs_chunk_stats_t {
+  size_t min_row     = SIZE_MAX;
+  size_t max_row     = 0;
+  bool has_objective = false;
+  bool failed        = false;
+};
+
 template <typename i_t, typename f_t>
 static void apply_rhs(parse_state_t<i_t, f_t>& state,
                       cursor_t& cursor,
                       const char* row_start,
                       size_t row_idx,
-                      f_t value)
+                      f_t value,
+                      rhs_chunk_stats_t& stats)
 {
   // This is a regular non-obj row.
   if (row_idx != SIZE_MAX) {
-    state.problem.b_[row_idx] = value;
+    cuopt_assert(row_idx < state.problem.b_.size(), "RHS row index out of range");
+    // overlapping parallel chunks may race here until their replay restores file order
+    // shouldn't really affect codegen but prevents TSAN from screaming at us
+    std::atomic_ref<f_t>(state.problem.b_[row_idx]).store(value, std::memory_order_relaxed);
+    stats.min_row = std::min(stats.min_row, row_idx);
+    stats.max_row = std::max(stats.max_row, row_idx);
     return;
   }
   // This is the objective row.
   // necessary on the cold path since we directly read and lookup on the hot path
   const char* row_end = row_start;
-  while (row_end < cursor.end && *row_end > ' ') {
+  while (row_end < cursor.end && !ws(*row_end)) {
     row_end++;
   }
   std::string_view row_name(row_start, (size_t)(row_end - row_start));
   if (row_name == state.objective_name_sv) {
-    state.problem.objective_offset_ = -value;
+    // same here, technical rate otherwise despite a later resolution
+    std::atomic_ref<f_t>(state.problem.objective_offset_).store(-value, std::memory_order_relaxed);
+    stats.has_objective = true;
     return;
   }
   // Other objectives, ignored currently. cold path
@@ -2143,14 +2259,15 @@ static void apply_rhs(parse_state_t<i_t, f_t>& state,
 template <typename i_t, typename f_t>
 static void parse_rhs_line_no_rhs_field(parse_state_t<i_t, f_t>& state,
                                         cursor_t& cursor,
-                                        const char* line_start)
+                                        const char* line_start,
+                                        rhs_chunk_stats_t& stats)
 {
   cursor.ptr = line_start;
 
   const char* row_pair_start = cursor.ptr;
   size_t row_idx             = state.read_row_lookup(cursor);
   auto value                 = expect_number_fast_pm_one<f_t>(cursor);
-  apply_rhs(state, cursor, row_pair_start, row_idx, value);
+  apply_rhs(state, cursor, row_pair_start, row_idx, value, stats);
 
   accept_comment(cursor);
   // Optional second entry
@@ -2158,17 +2275,16 @@ static void parse_rhs_line_no_rhs_field(parse_state_t<i_t, f_t>& state,
     const char* row_pair_start2 = cursor.ptr;
     size_t row_idx2             = state.read_row_lookup(cursor);
     auto value2                 = expect_number_fast_pm_one<f_t>(cursor);
-    apply_rhs(state, cursor, row_pair_start2, row_idx2, value2);
+    apply_rhs(state, cursor, row_pair_start2, row_idx2, value2, stats);
   }
   expect_eol(cursor);
 }
 
 template <typename i_t, typename f_t>
-static void parse_rhs_section(parse_state_t<i_t, f_t>& state, cursor_t& cursor)
+static void parse_rhs_lines(parse_state_t<i_t, f_t>& state,
+                            cursor_t& cursor,
+                            rhs_chunk_stats_t& stats)
 {
-  scoped_timer_t timer("parse_rhs");
-  expect_section(cursor, "RHS");
-
   // if a row/val pair is broken up, fallback to the slow path in case it is a SIF-style format
   // where there is no RHS field
   while (cursor.ptr < cursor.end) {
@@ -2181,12 +2297,12 @@ static void parse_rhs_section(parse_state_t<i_t, f_t>& state, cursor_t& cursor)
     size_t row_idx             = state.read_row_lookup(cursor);
     if (cursor.eol() || cursor.ptr[0] == '$')  // unexpected eol, is this a SIF-style rhs line?
     {
-      parse_rhs_line_no_rhs_field(state, cursor, line_start);
+      parse_rhs_line_no_rhs_field(state, cursor, line_start, stats);
       continue;
     }
     f_t value;
     if (UNLIKELY(!try_number_fast_pm_one(cursor, value))) {
-      parse_rhs_line_no_rhs_field(state, cursor, line_start);
+      parse_rhs_line_no_rhs_field(state, cursor, line_start, stats);
       continue;
     }
 
@@ -2197,20 +2313,85 @@ static void parse_rhs_section(parse_state_t<i_t, f_t>& state, cursor_t& cursor)
       size_t row_idx2             = state.read_row_lookup(cursor);
       if (cursor.eol() || cursor.ptr[0] == '$')  // unexpected eol, is this a SIF-style rhs line?
       {
-        parse_rhs_line_no_rhs_field(state, cursor, line_start);
+        parse_rhs_line_no_rhs_field(state, cursor, line_start, stats);
         continue;
       }
       auto value2 = expect_number_fast_pm_one<f_t>(cursor);
-      apply_rhs(state, cursor, row_pair_start, row_idx, value);
-      apply_rhs(state, cursor, row_pair_start2, row_idx2, value2);
+      apply_rhs(state, cursor, row_pair_start, row_idx, value, stats);
+      apply_rhs(state, cursor, row_pair_start2, row_idx2, value2, stats);
     } else {
-      apply_rhs(state, cursor, row_pair_start, row_idx, value);
+      apply_rhs(state, cursor, row_pair_start, row_idx, value, stats);
     }
     expect_eol(cursor);
   }
 
   // slow fallback. necessary in case we're facing a SIF-style file where the rhs filed is actually
   // a row name
+}
+
+template <typename i_t, typename f_t>
+static void parse_rhs_chunk(parse_state_t<i_t, f_t>& state,
+                            const row_chunk_boundary_t& chunk,
+                            size_t chunk_index,
+                            rhs_chunk_stats_t& stats)
+{
+  cuopt_assert(chunk.start <= chunk.end, "inverted RHS chunk");
+  cursor_t cursor(chunk.start, (size_t)(chunk.end - chunk.start), state.cursor.source);
+  if (chunk_index > 0) { accept_comment_line(cursor); }
+  cursor.skip_ws();
+  if (cursor.eol()) { expect_eol(cursor); }
+  parse_rhs_lines(state, cursor, stats);
+}
+
+// Chunks that share rows or the objective with a lower chunk are replayed serially in file order,
+// so the last entry wins as in the serial parse.
+template <typename i_t, typename f_t>
+static bool parse_rhs_section_parallel(parse_state_t<i_t, f_t>& state, cursor_t& cursor)
+{
+  const int num_threads = phase_thread_count(MPS_RHS_THREAD_CAP);
+  if ((size_t)(cursor.end - cursor.ptr) < g_parser_parameters.rhs_parallel_min_bytes ||
+      num_threads < 2) {
+    return false;
+  }
+  static_assert(std::atomic_ref<f_t>::is_always_lock_free);
+
+  const auto chunks = compute_row_chunk_boundaries(cursor.ptr, cursor.end, num_threads);
+  std::vector<rhs_chunk_stats_t> stats(chunks.size());
+#pragma omp parallel for schedule(static) num_threads(num_threads)
+  for (size_t t = 0; t < chunks.size(); ++t) {
+    try {
+      parse_rhs_chunk(state, chunks[t], t, stats[t]);
+    } catch (const std::exception&) {
+      stats[t].failed = true;
+    }
+  }
+
+  // replay in file order if errors or duplicates were encountered
+  for (size_t t = 0; t < chunks.size(); ++t) {
+    bool replay = stats[t].failed;
+    // duplicates?
+    for (size_t x = 0; x < t && !replay; ++x) {
+      replay = (stats[x].min_row <= stats[t].max_row && stats[t].min_row <= stats[x].max_row) ||
+               (stats[x].has_objective && stats[t].has_objective);
+    }
+    if (replay) {
+      stats[t] = {};
+      parse_rhs_chunk(state, chunks[t], t, stats[t]);
+    }
+  }
+  cursor.ptr = cursor.end;
+  return true;
+}
+
+template <typename i_t, typename f_t>
+static void parse_rhs_section(parse_state_t<i_t, f_t>& state, cursor_t& cursor)
+{
+  scoped_timer_t timer("parse_rhs");
+  expect_section(cursor, "RHS");
+  if (parse_rhs_section_parallel(state, cursor)) { return; }
+
+  rhs_chunk_stats_t stats;
+  parse_rhs_lines(state, cursor, stats);
 }
 
 // does the job on 99% of instances, in the vast majority of cases bound names are sequential with
@@ -2351,6 +2532,139 @@ static bool apply_bound_record(std::string_view bound_type,
   return true;
 }
 
+struct bounds_parallel_stats_t {
+  size_t lines            = 0;
+  size_t dense_hits       = 0;
+  size_t dense_misses     = 0;
+  size_t min_var          = SIZE_MAX;
+  size_t max_var          = 0;
+  size_t decreasing_order = 0;
+  const char* error_ptr   = nullptr;
+  char error_msg[192]     = {};
+};
+
+// mr agent says that on clang calling an always_inline function with target attributes on (i.e.
+// Highway adding +sve2) causes an internal compiler crash. so this was extracted into a separate
+// function out of the OMP outlined region
+template <typename i_t, typename f_t>
+static void parse_bounds_chunk(parse_state_t<i_t, f_t>& state,
+                               const bounds_chunk_boundary_t& chunk,
+                               int chunk_index,
+                               bool use_dense_lookup,
+                               std::vector<uint8_t>& lb_seen,
+                               std::vector<uint8_t>& ub_seen,
+                               bounds_parallel_stats_t& local)
+{
+  cuopt_assert(chunk.start <= chunk.end, "inverted bounds chunk");
+  cuopt_assert(lb_seen.size() == ub_seen.size(), "seen flags sized per variable");
+  cursor_t cursor(chunk.start, (size_t)(chunk.end - chunk.start));
+  // chunk 0 sees its initial whitespace and comments already parsed and handled
+  if (chunk_index > 0) { accept_comment_line(cursor); }
+  cursor.skip_ws();
+  if (cursor.eol()) { expect_eol(cursor); }
+  size_t prev_var = SIZE_MAX;
+  size_t hint_idx = 0;
+  auto lookup_var = [&](std::string_view var_name) {
+    if (use_dense_lookup) { return state.col_dense.lookup(var_name); }
+    // quite often variables are in order, so a cheap lookup trick is to look for the variable
+    // right after this one
+    return find_var_after_hint(state.var_names_sv, state.col_hash_, var_name, hint_idx);
+  };
+  try {
+    while (cursor.ptr < cursor.end) {
+      auto bound_type = cursor.read_field();
+      if (UNLIKELY(bound_type.empty())) { break; }
+
+      [[maybe_unused]] auto bound_name = cursor.read_field();
+      auto var_name                    = cursor.read_field();
+      if (UNLIKELY(var_name.empty() || var_name[0] == '$')) {
+        local.dense_misses++;
+        break;
+      }
+
+      size_t var_idx = lookup_var(var_name);
+      if (UNLIKELY(var_idx == SIZE_MAX)) {
+        local.dense_misses++;
+        break;
+      }
+      hint_idx = var_idx;
+      local.dense_hits++;
+      local.lines++;
+      local.min_var = std::min(local.min_var, var_idx);
+      local.max_var = std::max(local.max_var, var_idx);
+      if (prev_var != SIZE_MAX && var_idx < prev_var) { local.decreasing_order++; }
+      prev_var = var_idx;
+
+      std::atomic_ref<uint8_t> lb_seen_ref(lb_seen[var_idx]);
+      std::atomic_ref<uint8_t> ub_seen_ref(ub_seen[var_idx]);
+      bool var_lb_seen = lb_seen_ref.load(std::memory_order_relaxed) != 0;
+      bool var_ub_seen = ub_seen_ref.load(std::memory_order_relaxed) != 0;
+
+      f_t value      = 0;
+      bool has_value = false;
+      if (!cursor.eol()) {
+        value     = expect_number_fast_pm_one<f_t>(cursor);
+        has_value = true;
+        accept_comment(cursor);
+      }
+
+      // necessary because noncompliant mps files (with nonconsecutive var bounds) may cause
+      // technically UB races relaxed atomics for natural types are essentially same as regular
+      // loads/stores
+      auto set_lb = [&](f_t x) {
+        std::atomic_ref<f_t>(state.problem.variable_lower_bounds_[var_idx])
+          .store(x, std::memory_order_relaxed);
+      };
+      auto set_ub = [&](f_t x) {
+        std::atomic_ref<f_t>(state.problem.variable_upper_bounds_[var_idx])
+          .store(x, std::memory_order_relaxed);
+      };
+      auto set_type = [&](char t) {
+        std::atomic_ref<char>(state.problem.var_types_[var_idx])
+          .store(t, std::memory_order_relaxed);
+      };
+      auto set_error = [&](const char* msg, std::string_view type) {
+        if (type.empty() || std::strcmp(msg, "unknown bound type") != 0) {
+          std::snprintf(local.error_msg, sizeof(local.error_msg), "%s", msg);
+        } else {
+          std::snprintf(local.error_msg,
+                        sizeof(local.error_msg),
+                        "%s: %.*s",
+                        msg,
+                        (int)type.size(),
+                        type.data());
+        }
+        local.error_ptr = cursor.ptr;
+      };
+      auto warn = [&](const char* msg) {
+        if (state.bound_warning_count.fetch_add(1, std::memory_order_relaxed) < 10) {
+          cursor.warn("%s", msg);
+        }
+      };
+      if (!apply_bound_record(bound_type,
+                              var_name,
+                              value,
+                              has_value,
+                              var_lb_seen,
+                              var_ub_seen,
+                              set_lb,
+                              set_ub,
+                              set_type,
+                              set_error,
+                              warn)) {
+        break;
+      }
+      lb_seen_ref.store(var_lb_seen, std::memory_order_relaxed);
+      ub_seen_ref.store(var_ub_seen, std::memory_order_relaxed);
+
+      expect_eol(cursor);
+    }
+  } catch (const std::exception& e) {
+    std::snprintf(local.error_msg, sizeof(local.error_msg), "%s", e.what());
+    local.error_ptr = cursor.ptr;
+  }
+}
+
 // Parallel BOUNDS parser for the common dense/ordered-name case. Returns false when the section
 // is too small or not safely parallelizable, so parse_bounds_section resets and falls back to its
 // serial path. Bound-type semantics (LO/UP/FX/...) are shared with the serial path through
@@ -2378,17 +2692,6 @@ static bool parse_bounds_section_parallel_dense(parse_state_t<i_t, f_t>& state,
     use_dense_lookup ? "parse_bounds_parallel_dense" : "parse_bounds_parallel_ordered_hint",
     nvtx::colors::bounds);
 
-  struct bounds_parallel_stats_t {
-    size_t lines            = 0;
-    size_t dense_hits       = 0;
-    size_t dense_misses     = 0;
-    size_t min_var          = SIZE_MAX;
-    size_t max_var          = 0;
-    size_t decreasing_order = 0;
-    const char* error_ptr   = nullptr;
-    char error_msg[192]     = {};
-  };
-
   std::vector<bounds_parallel_stats_t> stats((size_t)num_threads);
   auto boundaries =
     compute_bounds_chunk_boundaries(bounds_body_start, bounds_body_end, num_threads);
@@ -2408,114 +2711,8 @@ static bool parse_bounds_section_parallel_dense(parse_state_t<i_t, f_t>& state,
     // Parse optimistically, then accept only if chunk summaries prove no backward jumps.
 #pragma omp parallel for schedule(static) num_threads(num_threads)
     for (int t = 0; t < num_threads; ++t) {
-      auto& local = stats[(size_t)t];
-      cursor_t cursor(boundaries[(size_t)t].start,
-                      (size_t)(boundaries[(size_t)t].end - boundaries[(size_t)t].start));
-      // chunk 0 sees its initial whitespace and comments already parsed and handled
-      if (t > 0) { accept_comment_line(cursor); }
-      cursor.skip_ws();
-      if (cursor.eol()) { expect_eol(cursor); }
-      size_t prev_var = SIZE_MAX;
-      size_t hint_idx = 0;
-      auto lookup_var = [&](std::string_view var_name) {
-        if (use_dense_lookup) { return state.col_dense.lookup(var_name); }
-        // quite often variables are in order, so a cheap lookup trick is to look for the variable
-        // right after this one
-        return find_var_after_hint(state.var_names_sv, state.col_hash_, var_name, hint_idx);
-      };
-      try {
-        while (cursor.ptr < cursor.end) {
-          auto bound_type = cursor.read_field();
-          if (UNLIKELY(bound_type.empty())) { break; }
-
-          [[maybe_unused]] auto bound_name = cursor.read_field();
-          auto var_name                    = cursor.read_field();
-          if (UNLIKELY(var_name.empty() || var_name[0] == '$')) {
-            local.dense_misses++;
-            break;
-          }
-
-          size_t var_idx = lookup_var(var_name);
-          if (UNLIKELY(var_idx == SIZE_MAX)) {
-            local.dense_misses++;
-            break;
-          }
-          hint_idx = var_idx;
-          local.dense_hits++;
-          local.lines++;
-          local.min_var = std::min(local.min_var, var_idx);
-          local.max_var = std::max(local.max_var, var_idx);
-          if (prev_var != SIZE_MAX && var_idx < prev_var) { local.decreasing_order++; }
-          prev_var = var_idx;
-
-          std::atomic_ref<uint8_t> lb_seen_ref(lb_seen[var_idx]);
-          std::atomic_ref<uint8_t> ub_seen_ref(ub_seen[var_idx]);
-          bool var_lb_seen = lb_seen_ref.load(std::memory_order_relaxed) != 0;
-          bool var_ub_seen = ub_seen_ref.load(std::memory_order_relaxed) != 0;
-
-          f_t value      = 0;
-          bool has_value = false;
-          if (!cursor.eol()) {
-            value     = expect_number_fast_pm_one<f_t>(cursor);
-            has_value = true;
-            accept_comment(cursor);
-          }
-
-          // necessary because noncompliant mps files (with nonconsecutive var bounds) may cause
-          // technically UB races relaxed atomics for natural types are essentially same as regular
-          // loads/stores
-          auto set_lb = [&](f_t x) {
-            std::atomic_ref<f_t>(state.problem.variable_lower_bounds_[var_idx])
-              .store(x, std::memory_order_relaxed);
-          };
-          auto set_ub = [&](f_t x) {
-            std::atomic_ref<f_t>(state.problem.variable_upper_bounds_[var_idx])
-              .store(x, std::memory_order_relaxed);
-          };
-          auto set_type = [&](char t) {
-            std::atomic_ref<char>(state.problem.var_types_[var_idx])
-              .store(t, std::memory_order_relaxed);
-          };
-          auto set_error = [&](const char* msg, std::string_view type) {
-            if (type.empty() || std::strcmp(msg, "unknown bound type") != 0) {
-              std::snprintf(local.error_msg, sizeof(local.error_msg), "%s", msg);
-            } else {
-              std::snprintf(local.error_msg,
-                            sizeof(local.error_msg),
-                            "%s: %.*s",
-                            msg,
-                            (int)type.size(),
-                            type.data());
-            }
-            local.error_ptr = cursor.ptr;
-          };
-          auto warn = [&](const char* msg) {
-            if (state.bound_warning_count.fetch_add(1, std::memory_order_relaxed) < 10) {
-              cursor.warn("%s", msg);
-            }
-          };
-          if (!apply_bound_record(bound_type,
-                                  var_name,
-                                  value,
-                                  has_value,
-                                  var_lb_seen,
-                                  var_ub_seen,
-                                  set_lb,
-                                  set_ub,
-                                  set_type,
-                                  set_error,
-                                  warn)) {
-            break;
-          }
-          lb_seen_ref.store(var_lb_seen, std::memory_order_relaxed);
-          ub_seen_ref.store(var_ub_seen, std::memory_order_relaxed);
-
-          expect_eol(cursor);
-        }
-      } catch (const std::exception& e) {
-        std::snprintf(local.error_msg, sizeof(local.error_msg), "%s", e.what());
-        local.error_ptr = cursor.ptr;
-      }
+      parse_bounds_chunk(
+        state, boundaries[(size_t)t], t, use_dense_lookup, lb_seen, ub_seen, stats[(size_t)t]);
     }
   }
 
@@ -3664,35 +3861,63 @@ static padded_memory_input_t read_compressed_mps_file(const std::string& path)
   return {std::move(buffer), input_size, get_file_size(path)};
 }
 
+template <typename model_t>
+struct fast_parser_entry;
+
+template <typename i_t, typename f_t>
+struct fast_parser_entry<mps_data_model_t<i_t, f_t>> {
+  static mps_data_model_t<i_t, f_t> parse_file(const std::string& path, FileReadMethod read_method)
+  {
+    load_parser_parameters_from_env();
+    FileReadMethod effective_method = effective_file_read_method(path, read_method);
+    switch (effective_method) {
+      case FileReadMethod::Lz4: {
+        lz4_input_stream_t stream(path);
+        return parse_mps_fast_stream<lz4_input_stream_t, i_t, f_t>(
+          stream, "parse_mps_fast_file_lz4 (total)", "task_lz4_read_decode");
+      }
+      case FileReadMethod::Gzip:
+      case FileReadMethod::Bzip2: {
+        padded_memory_input_t input = read_compressed_mps_file(path);
+        memory_input_stream_t stream(
+          std::move(input.buffer), input.input_size, input.compressed_size);
+        const char* timer_name = effective_method == FileReadMethod::Gzip
+                                   ? "parse_mps_fast_file_gzip (total)"
+                                   : "parse_mps_fast_file_bzip2 (total)";
+        return parse_mps_fast_stream<memory_input_stream_t, i_t, f_t>(
+          stream, timer_name, "task_memory_scan");
+      }
+      case FileReadMethod::Read: {
+        raw_input_stream_t stream(path);
+        return parse_mps_fast_stream<raw_input_stream_t, i_t, f_t>(
+          stream, "parse_mps_fast_file_raw (total)", "task_raw_read");
+      }
+    }
+    __builtin_unreachable();
+  }
+
+  static mps_data_model_t<i_t, f_t> parse_buffer(std::vector<char>& buffer, size_t input_size)
+  {
+    load_parser_parameters_from_env();
+    memory_input_stream_t stream(std::move(buffer), input_size, input_size);
+    return parse_mps_fast_stream<memory_input_stream_t, i_t, f_t>(
+      stream, "parse_mps_fast_buffer (total)", "task_memory_scan");
+  }
+};
+
+}  // namespace HWY_NAMESPACE
+}  // namespace cuopt::mathematical_optimization::io::detail
+HWY_AFTER_NAMESPACE();
+
+#if HWY_ONCE
+namespace cuopt::mathematical_optimization::io::detail {
+
 template <typename i_t, typename f_t>
 mps_data_model_t<i_t, f_t> parse_mps_fast_file(const std::string& path, FileReadMethod read_method)
 {
-  load_parser_parameters_from_env();
-  FileReadMethod effective_method = effective_file_read_method(path, read_method);
-  switch (effective_method) {
-    case FileReadMethod::Lz4: {
-      lz4_input_stream_t stream(path);
-      return parse_mps_fast_stream<lz4_input_stream_t, i_t, f_t>(
-        stream, "parse_mps_fast_file_lz4 (total)", "task_lz4_read_decode");
-    }
-    case FileReadMethod::Gzip:
-    case FileReadMethod::Bzip2: {
-      padded_memory_input_t input = read_compressed_mps_file(path);
-      memory_input_stream_t stream(
-        std::move(input.buffer), input.input_size, input.compressed_size);
-      const char* timer_name = effective_method == FileReadMethod::Gzip
-                                 ? "parse_mps_fast_file_gzip (total)"
-                                 : "parse_mps_fast_file_bzip2 (total)";
-      return parse_mps_fast_stream<memory_input_stream_t, i_t, f_t>(
-        stream, timer_name, "task_memory_scan");
-    }
-    case FileReadMethod::Read: {
-      raw_input_stream_t stream(path);
-      return parse_mps_fast_stream<raw_input_stream_t, i_t, f_t>(
-        stream, "parse_mps_fast_file_raw (total)", "task_raw_read");
-    }
-  }
-  __builtin_unreachable();
+  using model_t = mps_data_model_t<i_t, f_t>;
+  HWY_EXPORT_T(parse_file_table, fast_parser_entry<model_t>::parse_file);
+  return HWY_DYNAMIC_DISPATCH_T(parse_file_table)(path, read_method);
 }
 
 template mps_data_model_t<int, float> parse_mps_fast_file(const std::string& path,
@@ -3707,10 +3932,9 @@ template mps_data_model_t<int64_t, double> parse_mps_fast_file(const std::string
 template <typename i_t, typename f_t>
 mps_data_model_t<i_t, f_t> parse_mps_fast_buffer(std::vector<char> buffer, std::size_t input_size)
 {
-  load_parser_parameters_from_env();
-  memory_input_stream_t stream(std::move(buffer), input_size, input_size);
-  return parse_mps_fast_stream<memory_input_stream_t, i_t, f_t>(
-    stream, "parse_mps_fast_buffer (total)", "task_memory_scan");
+  using model_t = mps_data_model_t<i_t, f_t>;
+  HWY_EXPORT_T(parse_buffer_table, fast_parser_entry<model_t>::parse_buffer);
+  return HWY_DYNAMIC_DISPATCH_T(parse_buffer_table)(buffer, input_size);
 }
 
 template mps_data_model_t<int, float> parse_mps_fast_buffer(std::vector<char> buffer,
@@ -3723,3 +3947,4 @@ template mps_data_model_t<int64_t, double> parse_mps_fast_buffer(std::vector<cha
                                                                  std::size_t input_size);
 
 }  // namespace cuopt::mathematical_optimization::io::detail
+#endif
