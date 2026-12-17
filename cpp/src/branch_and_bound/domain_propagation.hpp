@@ -168,6 +168,9 @@ class domain_propagation_t {
   bool is_empty() const { return bound_changes_.empty(); }
   void clear() { bound_changes_.clear(); }
 
+  // The k-th recorded bound change, in the order the changes were applied.
+  const bound_change_t<i_t, f_t>& operator[](size_t k) const { return bound_changes_[k]; }
+
   // Number of integer variables that the bound changes from start onwards fixed.
   i_t count_fixed_integers(const std::vector<simplex::variable_type_t>& var_types,
                            const simplex::simplex_solver_settings_t<i_t, f_t>& settings,
