@@ -31,10 +31,13 @@
 #include <cuopt/mathematical_optimization/utilities/barrier_cache.hpp>
 
 #include <raft/core/nvtx.hpp>
+#include <utilities/logger.hpp>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <queue>
 #include <stdexcept>
@@ -272,6 +275,26 @@ void compute_objective_gap(const lp_problem_t<i_t, f_t>& problem,
   f_t denom   = 1.0 + std::max(denom_1, denom_2);
 
   relative_objective_gap = objective_gap / denom;
+}
+
+template <typename i_t, typename f_t>
+f_t compute_user_abs_gap(const lp_problem_t<i_t, f_t>& lp, f_t obj_value, f_t lower_bound)
+{
+  // abs_gap = |user_obj - user_lower| = |obj_scale| * |obj_value - lower_bound|
+  // obj_constant cancels out in the subtraction; obj_scale sign must be removed via abs
+  f_t gap = std::abs(lp.obj_scale) * (obj_value - lower_bound);
+  if (gap < -1e-4) { CUOPT_LOG_DEBUG("Gap is negative %e", gap); }
+  return gap;
+}
+
+template <typename f_t>
+f_t compute_user_relative_gap(f_t user_obj, f_t user_lower_bound)
+{
+  f_t user_mip_gap = user_obj == 0.0
+                       ? (user_lower_bound == 0.0 ? 0.0 : std::numeric_limits<f_t>::infinity())
+                       : std::abs(user_obj - user_lower_bound) / std::abs(user_obj);
+  if (std::isnan(user_mip_gap)) { return std::numeric_limits<f_t>::infinity(); }
+  return user_mip_gap;
 }
 
 template <typename i_t, typename f_t>
@@ -1268,6 +1291,12 @@ template void compute_objective_gap<int, double>(const lp_problem_t<int, double>
                                                  double& relative_objective_gap);
 
 template double compute_presolved_objective(const lp_problem_t<int, double>& lp, double user_obj);
+
+template double compute_user_abs_gap(const lp_problem_t<int, double>& lp,
+                                     double obj_value,
+                                     double lower_bound);
+
+template double compute_user_relative_gap(double user_obj, double user_lower_bound);
 
 template lp_status_t solve_linear_program_advanced(
   const lp_problem_t<int, double>& original_lp,

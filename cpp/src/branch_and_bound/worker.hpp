@@ -16,6 +16,8 @@
 
 #include <dual_simplex/basis_updates.hpp>
 
+#include <dual_simplex/phase2.hpp>
+
 #include <utilities/pcgenerator.hpp>
 #include <utilities/splitmix64.hpp>
 
@@ -27,8 +29,13 @@ template <typename i_t, typename f_t>
 class pseudo_costs_t;
 
 template <typename i_t, typename f_t>
+class branch_and_bound_t;
+
+template <typename i_t, typename f_t>
 struct branch_and_bound_stats_t {
-  f_t start_time                         = 0.0;
+  f_t start_time                   = 0.0;
+  omp_atomic_t<i_t> integer_pivots = 0;
+
   omp_atomic_t<f_t> total_lp_solve_time  = 0.0;
   omp_atomic_t<int64_t> nodes_explored   = 0;
   omp_atomic_t<int64_t> nodes_unexplored = 0;
@@ -92,6 +99,9 @@ class branch_and_bound_worker_t {
 
   bool recompute_basis = true;
 
+  // The solver's `original_lp_`, which the cut passes modify. Not read inside the root node.
+  const simplex::lp_problem_t<i_t, f_t>& root_lp;
+
   // During the cut passes, this values can change. So we save a copy on root_heuristics
   // and point these attributes to it. During normal exploration, this is set
   // to the final values from the root node.
@@ -101,6 +111,9 @@ class branch_and_bound_worker_t {
   const std::vector<i_t>& new_slacks;
 
   pseudo_costs_t<i_t, f_t>& pseudo_costs;
+  f_t work_estimate = 0.0;
+
+  branch_and_bound_t<i_t, f_t>* branch_and_bound_ptr;
 
   void ensure_orbital_fixing()
   {
@@ -122,6 +135,7 @@ class branch_and_bound_worker_t {
                             const std::vector<f_t>& root_solution,
                             const std::vector<f_t>& root_edge_norm,
                             const std::vector<i_t>& new_slacks,
+                            branch_and_bound_t<i_t, f_t>* branch_and_bound_ptr,
                             splitmix64_t& seed_gen)
     : worker_id(worker_id),
       search_strategy(search_strategy_t::BEST_FIRST),
@@ -134,11 +148,13 @@ class branch_and_bound_worker_t {
       basis_factors(original_lp.num_rows, settings.refactor_frequency),
       basic_list(original_lp.num_rows),
       rng{seed_gen.next_u64(), seed_gen.generate_stream()},
+      root_lp(original_lp),
       root_solution(root_solution),
       root_edge_norm(root_edge_norm),
       var_types(var_type),
       new_slacks(new_slacks),
-      pseudo_costs(pc)
+      pseudo_costs(pc),
+      branch_and_bound_ptr(branch_and_bound_ptr)
   {
   }
 
@@ -156,14 +172,13 @@ class branch_and_bound_worker_t {
   }
 
   // Set variable bounds based on the bound changes stack.
-  bool rebuild_bounds_from_stack(const simplex::lp_problem_t<i_t, f_t>& original_lp,
-                                 const simplex::simplex_solver_settings_t<i_t, f_t>& settings)
+  bool rebuild_bounds_from_stack(const simplex::simplex_solver_settings_t<i_t, f_t>& settings)
   {
     if (!settings.inside_root_node && search_strategy != search_strategy_t::RENS &&
         search_strategy != search_strategy_t::RINS &&
         search_strategy != search_strategy_t::MUTATION) {
-      leaf_problem.lower = original_lp.lower;
-      leaf_problem.upper = original_lp.upper;
+      leaf_problem.lower = root_lp.lower;
+      leaf_problem.upper = root_lp.upper;
       domain_propagation.apply_stack(leaf_problem.lower, leaf_problem.upper);
     }
 
@@ -189,6 +204,7 @@ class bfs_worker_t : public branch_and_bound_worker_t<i_t, f_t> {
                const std::vector<f_t>& root_solution,
                const std::vector<f_t>& root_edge_norm,
                const std::vector<i_t>& new_slacks,
+               branch_and_bound_t<i_t, f_t>* branch_and_bound_ptr,
                splitmix64_t& seed_gen)
     : Base(worker_id,
            original_lp,
@@ -199,6 +215,7 @@ class bfs_worker_t : public branch_and_bound_worker_t<i_t, f_t> {
            root_solution,
            root_edge_norm,
            new_slacks,
+           branch_and_bound_ptr,
            seed_gen)
   {
     this->search_strategy = search_strategy_t::BEST_FIRST;
@@ -279,6 +296,7 @@ class diving_worker_t : public branch_and_bound_worker_t<i_t, f_t> {
                   const std::vector<f_t>& root_solution,
                   const std::vector<f_t>& root_edge_norm,
                   const std::vector<i_t>& new_slacks,
+                  branch_and_bound_t<i_t, f_t>* branch_and_bound_ptr,
                   splitmix64_t& seed_gen)
     : Base(worker_id,
            original_lp,
@@ -289,6 +307,7 @@ class diving_worker_t : public branch_and_bound_worker_t<i_t, f_t> {
            root_solution,
            root_edge_norm,
            new_slacks,
+           branch_and_bound_ptr,
            seed_gen)
   {
     this->search_strategy = search_strategy_t::COEFFICIENT_DIVING;
