@@ -137,7 +137,7 @@ class Variable:
     _INPUT_ATTRIBUTE = {
         "LB": "variable",
         "UB": "variable",
-        "Obj": "objective",
+        "Obj": "linear_objective",
         "VariableType": "variable",
         "VariableName": "variable",
         "MIPStart": "variable",
@@ -1576,10 +1576,12 @@ class Problem:
         self._constraint_index_to_csr_row = None
         # Value/structure dirtiness for warm DataModel sync.
         # True = must refresh that category before the next solve.
+        # objective also covers the sense, the constant, and Q.
         self._stale = {
             "structure": True,
             "variable": True,
             "objective": True,
+            "linear_objective": True,
             "rhs": True,
             "A_values": True,
         }
@@ -1862,10 +1864,21 @@ class Problem:
         if not any(self._stale.values()):
             return
 
-        if self._stale["objective"]:
+        # Release before update_linear_objective/update_rhs crush into it.
+        if (
+            self._stale["variable"]
+            or self._stale["objective"]
+            or self._stale["A_values"]
+        ):
+            self.model.clear_barrier_cache()
+
+        if self._stale["objective"] or self._stale["linear_objective"]:
             for j in range(n):
                 self.objective[j] = self.vars[j].getObjectiveCoefficient()
-            self.model.set_objective_coefficients(self.objective)
+            self.model.update_linear_objective(self.objective)
+            self._stale["linear_objective"] = False
+
+        if self._stale["objective"]:
             self.model.set_objective_offset(self.ObjConstant)
             self.model.set_maximize(self.ObjSense == -1)
             # Q is independent of A topology; replace or clear in place.
@@ -1920,7 +1933,7 @@ class Problem:
                     continue
                 self.rhs[linear_row] = constr.RHS
                 linear_row += 1
-            self.model.set_constraint_bounds(self.rhs)
+            self.model.update_rhs(self.rhs)
             self._stale["rhs"] = False
 
         if self._stale["A_values"]:
@@ -2247,13 +2260,15 @@ class Problem:
             coeffs = []
         if isinstance(coeffs, dict):
             coeffs = coeffs.items()
+        # Each coefficient marks only linear_objective, through Variable.Obj.
         for var, coeff in coeffs:
             var.setObjectiveCoefficient(coeff)
         if constant is not None:
             self.ObjConstant = constant
         if sense is not None:
             self.ObjSense = sense
-        self._mark_stale("objective")
+        if constant is not None or sense is not None:
+            self._mark_stale("objective")
 
     def getIncumbentValues(self, solution, vars):
         """
