@@ -999,11 +999,6 @@ mip_solution_t<i_t, f_t> solve_mip_helper(
 
     sol.log_detailed_summary();
 
-    if (settings.sol_file != "") {
-      CUOPT_LOG_INFO("Writing solution to file %s", settings.sol_file.c_str());
-      sol.write_to_sol_file(settings.sol_file, op_problem.get_handle_ptr()->get_stream());
-    }
-
     return sol;
   } catch (const cuopt::logic_error& e) {
     CUOPT_LOG_ERROR("Error in solve_mip: %s", e.what());
@@ -1018,6 +1013,18 @@ mip_solution_t<i_t, f_t> solve_mip_helper(
     throw;
   }
 }
+template <typename i_t, typename f_t>
+static void write_sol_file(mip_solution_t<i_t, f_t> const& sol,
+                           std::string const& sol_file,
+                           cuda::stream_ref stream)
+{
+  if (sol_file.empty() || sol.get_error_status().get_error_type() != error_type_t::Success) {
+    return;
+  }
+  CUOPT_LOG_INFO("Writing solution to file %s", sol_file.c_str());
+  sol.write_to_sol_file(sol_file, stream);
+}
+
 template <typename i_t, typename f_t>
 mip_solution_t<i_t, f_t> solve_mip(optimization_problem_t<i_t, f_t>& op_problem,
                                    mip_solver_settings_t<i_t, f_t> const& settings_const)
@@ -1052,9 +1059,11 @@ mip_solution_t<i_t, f_t> solve_mip(optimization_problem_t<i_t, f_t>& op_problem,
 
   // Check for crossing bounds before the pre_solve_heuristics try to build a problem_t
   if (problem_checking_t<i_t, f_t>::has_crossing_bounds(op_problem)) {
-    return mip_solution_t<i_t, f_t>(mip_termination_status_t::Infeasible,
-                                    solver_stats_t<i_t, f_t>{},
-                                    op_problem.get_handle_ptr()->get_stream());
+    mip_solution_t<i_t, f_t> infeasible(mip_termination_status_t::Infeasible,
+                                        solver_stats_t<i_t, f_t>{},
+                                        op_problem.get_handle_ptr()->get_stream());
+    write_sol_file(infeasible, settings_const.sol_file, op_problem.get_handle_ptr()->get_stream());
+    return infeasible;
   }
 
   init_logger_t log(settings_const.log_file, settings_const.log_to_console);
@@ -1133,6 +1142,7 @@ mip_solution_t<i_t, f_t> solve_mip(optimization_problem_t<i_t, f_t>& op_problem,
   if (saved_max_active_levels < 2) { omp_set_max_active_levels(saved_max_active_levels); }
 
   if (exception) { std::rethrow_exception(exception); }
+  write_sol_file(sol, settings_const.sol_file, op_problem.get_handle_ptr()->get_stream());
   return sol;
 }
 

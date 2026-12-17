@@ -2583,9 +2583,7 @@ class Problem:
         Raises
         ------
         RuntimeError
-            If there is no solution: before a solve, or when the solve
-            ended with a status other than Optimal, PrimalFeasible or
-            FeasibleFound.
+            If there is no solution (see :meth:`Variable.getValue`).
         """
         if not self.solved or self.Status.name not in _SOLUTION_STATUSES:
             _raise_no_solution(self)

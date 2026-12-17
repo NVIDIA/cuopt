@@ -950,7 +950,8 @@ def _read_sol_file(path):
 
 
 @pytest.mark.parametrize(
-    "method", [SolverMethod.Barrier, SolverMethod.DualSimplex, SolverMethod.PDLP]
+    "method",
+    [SolverMethod.Barrier, SolverMethod.DualSimplex, SolverMethod.PDLP],
 )
 def test_lp_no_solution_status_returns_nan(tmp_path, method):
     sol_file = str(tmp_path / "lp.sol")
@@ -1002,8 +1003,7 @@ def test_mip_no_solution_status_returns_nan(tmp_path):
     sol_file = str(tmp_path / "mip.sol")
     dm = _small_max_lp()
     dm.set_variable_types(np.array(["I", "I", "I"]))
-    dm.set_variable_lower_bounds(np.array([0.5, 0.0, 0.0]))
-    dm.set_variable_upper_bounds(np.array([0.7, 3.0, 3.0]))
+    dm.set_constraint_lower_bounds(np.array([-np.inf, -np.inf, 100.0]))
     settings = solver_settings.SolverSettings()
     settings.set_parameter(CUOPT_SOLUTION_FILE, sol_file)
 

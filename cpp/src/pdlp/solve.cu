@@ -2019,6 +2019,19 @@ optimization_problem_solution_t<i_t, f_t> solve_lp_with_method(
 }
 
 template <typename i_t, typename f_t>
+static optimization_problem_solution_t<i_t, f_t> with_sol_file(
+  optimization_problem_solution_t<i_t, f_t>&& solution,
+  std::string const& sol_file,
+  cuda::stream_ref stream)
+{
+  if (!sol_file.empty()) {
+    CUOPT_LOG_INFO("Writing solution to file %s", sol_file.c_str());
+    solution.write_to_sol_file(sol_file, stream);
+  }
+  return std::move(solution);
+}
+
+template <typename i_t, typename f_t>
 optimization_problem_solution_t<i_t, f_t> solve_qcqp(
   optimization_problem_t<i_t, f_t>& op_problem,
   pdlp_solver_settings_t<i_t, f_t> const& settings,
@@ -2057,8 +2070,11 @@ optimization_problem_solution_t<i_t, f_t> solve_qcqp(
     if (problem_checking && !reuse_from_cache) {
       problem_checking_t<i_t, f_t>::check_problem_representation(op_problem);
       if (problem_checking_t<i_t, f_t>::has_crossing_bounds(op_problem)) {
-        return optimization_problem_solution_t<i_t, f_t>(
-          pdlp_termination_status_t::PrimalInfeasible, op_problem.get_handle_ptr()->get_stream());
+        return with_sol_file(
+          optimization_problem_solution_t<i_t, f_t>(pdlp_termination_status_t::PrimalInfeasible,
+                                                    op_problem.get_handle_ptr()->get_stream()),
+          settings.sol_file,
+          op_problem.get_handle_ptr()->get_stream());
       }
     }
 
@@ -2134,11 +2150,8 @@ optimization_problem_solution_t<i_t, f_t> solve_qcqp(
                    nan_val);
     }
 
-    if (settings.sol_file != "") {
-      CUOPT_LOG_INFO("Writing solution to file %s", settings.sol_file.c_str());
-      solution.write_to_sol_file(settings.sol_file, op_problem.get_handle_ptr()->get_stream());
-    }
-    return solution;
+    return with_sol_file(
+      std::move(solution), settings.sol_file, op_problem.get_handle_ptr()->get_stream());
   } catch (const cuopt::logic_error& e) {
     if (e.get_error_type() == error_type_t::ValidationError) { throw; }
     CUOPT_LOG_ERROR("Error in solve_qcqp: %s", e.what());
@@ -2314,8 +2327,11 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
 
     // Check for crossing bounds. Return infeasible if there are any
     if (problem_checking_t<i_t, f_t>::has_crossing_bounds(op_problem)) {
-      return optimization_problem_solution_t<i_t, f_t>(pdlp_termination_status_t::PrimalInfeasible,
-                                                       op_problem.get_handle_ptr()->get_stream());
+      return with_sol_file(
+        optimization_problem_solution_t<i_t, f_t>(pdlp_termination_status_t::PrimalInfeasible,
+                                                  op_problem.get_handle_ptr()->get_stream()),
+        settings.sol_file,
+        op_problem.get_handle_ptr()->get_stream());
     }
     validate_new_bounds(op_problem, settings);
 
@@ -2393,7 +2409,8 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
         presolve_time_limit);
       if (auto terminal = terminal_solution_from_presolve_status<i_t, f_t>(
             result->status, op_problem.get_handle_ptr()->get_stream())) {
-        return std::move(*terminal);
+        return with_sol_file(
+          std::move(*terminal), settings.sol_file, op_problem.get_handle_ptr()->get_stream());
       }
 
       // Handle case where presolve completely solved the problem (reduced to 0 rows/cols)
@@ -2418,15 +2435,17 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
                                     settings.dual_postsolve,
                                     op_problem.get_handle_ptr()->get_stream());
 
-        return build_presolve_optimal_solution<i_t, f_t>(
-          empty_primal,
-          empty_dual,
-          empty_reduced_costs,
-          result->reduced_problem.get_objective_offset(),
-          presolve_time,
-          op_problem.get_objective_name(),
-          op_problem.get_variable_names(),
-          op_problem.get_row_names());
+        return with_sol_file(
+          build_presolve_optimal_solution<i_t, f_t>(empty_primal,
+                                                    empty_dual,
+                                                    empty_reduced_costs,
+                                                    result->reduced_problem.get_objective_offset(),
+                                                    presolve_time,
+                                                    op_problem.get_objective_name(),
+                                                    op_problem.get_variable_names(),
+                                                    op_problem.get_row_names()),
+          settings.sol_file,
+          op_problem.get_handle_ptr()->get_stream());
       }
 
       if (map_initial_solution) {
@@ -2529,12 +2548,8 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
                                                   std::move(status_vec));
     }
 
-    if (settings.sol_file != "") {
-      CUOPT_LOG_INFO("Writing solution to file %s", settings.sol_file.c_str());
-      solution.write_to_sol_file(settings.sol_file, op_problem.get_handle_ptr()->get_stream());
-    }
-
-    return solution;
+    return with_sol_file(
+      std::move(solution), settings.sol_file, op_problem.get_handle_ptr()->get_stream());
   } catch (const cuopt::logic_error& e) {
     CUOPT_LOG_ERROR("Error in solve_lp: %s", e.what());
     return optimization_problem_solution_t<i_t, f_t>{e, op_problem.get_handle_ptr()->get_stream()};
@@ -2923,7 +2938,8 @@ optimization_problem_solution_t<i_t, f_t> solve_lp_distributed_from_mps(
 
         if (auto terminal = terminal_solution_from_presolve_status<i_t, f_t>(
               host_res->status, handle_ptr->get_stream())) {
-          return std::move(*terminal);
+          return with_sol_file(
+            std::move(*terminal), settings_resolved.sol_file, handle_ptr->get_stream());
         }
 
         // Presolve completely solved the problem.
@@ -2949,15 +2965,17 @@ optimization_problem_solution_t<i_t, f_t> solve_lp_distributed_from_mps(
           auto rc_uv     = cuopt::device_copy(h_rc, handle_ptr->get_stream());
           handle_ptr->sync_stream();
 
-          return build_presolve_optimal_solution<i_t, f_t>(
-            primal_uv,
-            dual_uv,
-            rc_uv,
-            host_res->reduced_problem.get_objective_offset(),
-            presolve_time,
-            model.get_objective_name(),
-            model.get_variable_names(),
-            model.get_row_names());
+          return with_sol_file(build_presolve_optimal_solution<i_t, f_t>(
+                                 primal_uv,
+                                 dual_uv,
+                                 rc_uv,
+                                 host_res->reduced_problem.get_objective_offset(),
+                                 presolve_time,
+                                 model.get_objective_name(),
+                                 model.get_variable_names(),
+                                 model.get_row_names()),
+                               settings_resolved.sol_file,
+                               handle_ptr->get_stream());
         }
 
         presolve_time = lp_timer.elapsed_time();
@@ -3053,12 +3071,7 @@ optimization_problem_solution_t<i_t, f_t> solve_lp_distributed_from_mps(
                    sol.get_additional_termination_information().number_of_steps_taken,
                    sol.get_solve_time());
 
-    if (settings_resolved.sol_file != "") {
-      CUOPT_LOG_INFO("Writing solution to file %s", settings_resolved.sol_file.c_str());
-      sol.write_to_sol_file(settings_resolved.sol_file, handle_ptr->get_stream());
-    }
-
-    return sol;
+    return with_sol_file(std::move(sol), settings_resolved.sol_file, handle_ptr->get_stream());
   } catch (const cuopt::logic_error& e) {
     CUOPT_LOG_ERROR("Error in solve_lp_distributed_from_mps: %s", e.what());
     return optimization_problem_solution_t<i_t, f_t>{e, handle_ptr->get_stream()};

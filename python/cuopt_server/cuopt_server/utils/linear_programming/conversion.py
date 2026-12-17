@@ -232,15 +232,13 @@ def pdlp_from_http_warmstart(data: Any) -> PDLPWarmStartData:
 
 def _nan_to_none(value):
     # JSON has no NaN; the solver uses NaN for values it has no solution for.
-    if value is None:
-        return None
     if isinstance(value, np.ndarray):
         value = value.tolist()
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list):
         return [_nan_to_none(v) for v in value]
     if isinstance(value, dict):
         return {k: _nan_to_none(v) for k, v in value.items()}
-    if isinstance(value, (float, np.floating)) and np.isnan(value):
+    if isinstance(value, float) and np.isnan(value):
         return None
     return value
 

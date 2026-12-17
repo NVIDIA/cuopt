@@ -185,19 +185,20 @@ def test_get_value_raises_without_solution():
         assert math.isnan(var.Value) and math.isnan(var.ReducedCost)
     for constr in prob.getConstraints():
         assert math.isnan(constr.Slack) and math.isnan(constr.DualValue)
-    with pytest.raises(RuntimeError, match="IterationLimit"):
-        x.getValue()
-    with pytest.raises(RuntimeError, match="IterationLimit"):
-        expr.getValue()
-    with pytest.raises(RuntimeError, match="IterationLimit"):
-        (x * y + 1).getValue()
-    with pytest.raises(RuntimeError, match="IterationLimit"):
-        prob.ObjValue
+    for get_value in (
+        x.getValue,
+        expr.getValue,
+        (x * y + 1).getValue,
+        lambda: prob.ObjValue,
+    ):
+        with pytest.raises(RuntimeError, match="IterationLimit"):
+            get_value()
 
 
 def test_mip_get_value_raises_when_infeasible():
     prob = Problem("infeasible MIP")
-    x = prob.addVariable(lb=0.5, ub=0.7, vtype=INTEGER, name="x")
+    x = prob.addVariable(lb=0, ub=1, vtype=INTEGER, name="x")
+    prob.addConstraint(2 * x == 1)
     prob.setObjective(x, sense.MINIMIZE)
     prob.solve(SolverSettings())
     assert prob.Status.name == "Infeasible"

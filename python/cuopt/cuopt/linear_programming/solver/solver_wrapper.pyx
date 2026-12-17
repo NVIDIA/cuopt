@@ -442,11 +442,10 @@ cdef create_solution_with_names(unique_ptr[solver_ret_t] sol_ret_ptr,
         mip_status = MILPTerminationStatus(mip_ptr.termination_status_)
         objective = mip_ptr.objective_
         if mip_status not in _MIP_SOLUTION_STATUSES:
-            num_vars = (
-                len(data_model_obj.get_objective_coefficients())
-                if data_model_obj is not None
-                else len(variable_names) if variable_names is not None else 0
-            )
+            if data_model_obj is not None:
+                num_vars = len(data_model_obj.get_objective_coefficients())
+            else:
+                num_vars = 0 if variable_names is None else len(variable_names)
             solution = _nan_values(solution, num_vars)
             objective = np.nan
 
