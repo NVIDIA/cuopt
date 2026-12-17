@@ -30,6 +30,22 @@ struct double_to_float_functor {
   __host__ __device__ float operator()(double val) const { return static_cast<float>(val); }
 };
 
+struct i32_to_i64_functor {
+  __host__ __device__ int64_t operator()(int32_t val) const { return static_cast<int64_t>(val); }
+};
+
+template <typename i_t>
+void widen_offsets_to_i64(const rmm::device_uvector<i_t>& src,
+                          rmm::device_uvector<int64_t>& dst,
+                          cuda::stream_ref stream)
+{
+  dst.resize(src.size(), stream);
+  if (src.size() > 0) {
+    RAFT_CUDA_TRY(cub::DeviceTransform::Transform(
+      src.data(), dst.data(), src.size(), i32_to_i64_functor{}, stream.get()));
+  }
+}
+
 namespace cuopt::mathematical_optimization::pdlp {
 
 // All factories and aliases for SpMat/DnVec/DnMat live in the header.
@@ -306,6 +322,8 @@ cusparse_view_t<i_t, f_t>::cusparse_view_t(
     A_{op_problem_scaled.coefficients},
     A_offsets_{op_problem_scaled.offsets},
     A_indices_{op_problem_scaled.variables},
+    A_offsets_i64_{0, handle_ptr->get_stream()},
+    A_T_offsets_i64_{0, handle_ptr->get_stream()},
     climber_strategies_(climber_strategies),
     A_float_{0, handle_ptr->get_stream()},
     A_T_float_{0, handle_ptr->get_stream()},
@@ -318,20 +336,23 @@ cusparse_view_t<i_t, f_t>::cusparse_view_t(
   PDLP_DEBUG_SYNC();
   PDLP_DEBUG_LOG("PDHG cusparse view init");
 
-  // setup cusparse view
-  A = make_csr<i_t, f_t>(op_problem_scaled.n_constraints,
-                         op_problem_scaled.n_variables,
-                         static_cast<int64_t>(A_.size()),
-                         const_cast<i_t*>(op_problem_scaled.offsets.data()),
-                         const_cast<i_t*>(op_problem_scaled.variables.data()),
-                         const_cast<f_t*>(op_problem_scaled.coefficients.data()));
+  widen_offsets_to_i64(op_problem_scaled.offsets, A_offsets_i64_, handle_ptr->get_stream());
+  widen_offsets_to_i64(A_T_offsets_, A_T_offsets_i64_, handle_ptr->get_stream());
 
-  A_T = make_csr<i_t, f_t>(op_problem_scaled.n_variables,
-                           op_problem_scaled.n_constraints,
-                           static_cast<int64_t>(A_T_.size()),
-                           const_cast<i_t*>(A_T_offsets_.data()),
-                           const_cast<i_t*>(A_T_indices_.data()),
-                           const_cast<f_t*>(A_T_.data()));
+  // setup cusparse view (int64_t row offsets, int32_t col indices)
+  A = make_csr_i64_offsets<i_t, f_t>(op_problem_scaled.n_constraints,
+                                     op_problem_scaled.n_variables,
+                                     static_cast<int64_t>(A_.size()),
+                                     A_offsets_i64_.data(),
+                                     const_cast<i_t*>(op_problem_scaled.variables.data()),
+                                     const_cast<f_t*>(op_problem_scaled.coefficients.data()));
+
+  A_T = make_csr_i64_offsets<i_t, f_t>(op_problem_scaled.n_variables,
+                                       op_problem_scaled.n_constraints,
+                                       static_cast<int64_t>(A_T_.size()),
+                                       A_T_offsets_i64_.data(),
+                                       const_cast<i_t*>(A_T_indices_.data()),
+                                       const_cast<f_t*>(A_T_.data()));
 
   c = make_dnvec<f_t>(op_problem_scaled.n_variables,
                       const_cast<f_t*>(op_problem_scaled.objective_coefficients.data()));
@@ -614,18 +635,18 @@ cusparse_view_t<i_t, f_t>::cusparse_view_t(
                                                     double_to_float_functor{},
                                                     handle_ptr->get_stream().get()));
 
-      A_mixed_   = make_csr<i_t, float>(op_problem_scaled.n_constraints,
-                                      op_problem_scaled.n_variables,
-                                      op_problem_scaled.nnz,
-                                      const_cast<i_t*>(op_problem_scaled.offsets.data()),
-                                      const_cast<i_t*>(op_problem_scaled.variables.data()),
-                                      A_float_.data());
-      A_T_mixed_ = make_csr<i_t, float>(op_problem_scaled.n_variables,
-                                        op_problem_scaled.n_constraints,
-                                        op_problem_scaled.nnz,
-                                        const_cast<i_t*>(A_T_offsets_.data()),
-                                        const_cast<i_t*>(A_T_indices_.data()),
-                                        A_T_float_.data());
+      A_mixed_   = make_csr_i64_offsets<i_t, float>(op_problem_scaled.n_constraints,
+                                                    op_problem_scaled.n_variables,
+                                                    op_problem_scaled.nnz,
+                                                    A_offsets_i64_.data(),
+                                                    const_cast<i_t*>(op_problem_scaled.variables.data()),
+                                                    A_float_.data());
+      A_T_mixed_ = make_csr_i64_offsets<i_t, float>(op_problem_scaled.n_variables,
+                                                    op_problem_scaled.n_constraints,
+                                                    op_problem_scaled.nnz,
+                                                    A_T_offsets_i64_.data(),
+                                                    const_cast<i_t*>(A_T_indices_.data()),
+                                                    A_T_float_.data());
 
       const rmm::device_scalar<double> alpha_d{one_v<double>, handle_ptr->get_stream()};
       const rmm::device_scalar<double> beta_d{zero_v<double>, handle_ptr->get_stream()};
@@ -714,6 +735,8 @@ cusparse_view_t<i_t, f_t>::cusparse_view_t(
     A_{op_problem.coefficients},
     A_offsets_{op_problem.offsets},
     A_indices_{op_problem.variables},
+    A_offsets_i64_{0, handle_ptr->get_stream()},
+    A_T_offsets_i64_{0, handle_ptr->get_stream()},
     climber_strategies_(climber_strategies),
     A_float_{0, handle_ptr->get_stream()},
     A_T_float_{0, handle_ptr->get_stream()},
@@ -728,20 +751,23 @@ cusparse_view_t<i_t, f_t>::cusparse_view_t(
                                                                  CUSPARSE_POINTER_MODE_DEVICE,
                                                                  handle_ptr->get_stream().get()));
 
-  // setup cusparse view
-  A = make_csr<i_t, f_t>(op_problem.n_constraints,
-                         op_problem.n_variables,
-                         static_cast<int64_t>(A_.size()),
-                         const_cast<i_t*>(op_problem.offsets.data()),
-                         const_cast<i_t*>(op_problem.variables.data()),
-                         const_cast<f_t*>(op_problem.coefficients.data()));
+  widen_offsets_to_i64(op_problem.offsets, A_offsets_i64_, handle_ptr->get_stream());
+  widen_offsets_to_i64(A_T_offsets_, A_T_offsets_i64_, handle_ptr->get_stream());
 
-  A_T = make_csr<i_t, f_t>(op_problem.n_variables,
-                           op_problem.n_constraints,
-                           static_cast<int64_t>(A_T_.size()),
-                           const_cast<i_t*>(A_T_offsets_.data()),
-                           const_cast<i_t*>(A_T_indices_.data()),
-                           const_cast<f_t*>(A_T_.data()));
+  // setup cusparse view (int64_t row offsets, int32_t col indices)
+  A = make_csr_i64_offsets<i_t, f_t>(op_problem.n_constraints,
+                                     op_problem.n_variables,
+                                     static_cast<int64_t>(A_.size()),
+                                     A_offsets_i64_.data(),
+                                     const_cast<i_t*>(op_problem.variables.data()),
+                                     const_cast<f_t*>(op_problem.coefficients.data()));
+
+  A_T = make_csr_i64_offsets<i_t, f_t>(op_problem.n_variables,
+                                       op_problem.n_constraints,
+                                       static_cast<int64_t>(A_T_.size()),
+                                       A_T_offsets_i64_.data(),
+                                       const_cast<i_t*>(A_T_indices_.data()),
+                                       const_cast<f_t*>(A_T_.data()));
 
   c = make_dnvec<f_t>(op_problem.n_variables,
                       const_cast<f_t*>(op_problem.objective_coefficients.data()));
@@ -921,6 +947,8 @@ cusparse_view_t<i_t, f_t>::cusparse_view_t(
     A_{existing_cusparse_view.A_},
     A_offsets_{existing_cusparse_view.A_offsets_},
     A_indices_{existing_cusparse_view.A_indices_},
+    A_offsets_i64_{0, handle_ptr->get_stream()},
+    A_T_offsets_i64_{0, handle_ptr->get_stream()},
     climber_strategies_(existing_cusparse_view.climber_strategies_),
     A_float_{0, handle_ptr->get_stream()},
     A_T_float_{0, handle_ptr->get_stream()},
@@ -935,25 +963,29 @@ cusparse_view_t<i_t, f_t>::cusparse_view_t(
                                                                  CUSPARSE_POINTER_MODE_DEVICE,
                                                                  handle_ptr->get_stream().get()));
 
+  widen_offsets_to_i64(A_offsets_, A_offsets_i64_, handle_ptr->get_stream());
+  widen_offsets_to_i64(
+    existing_cusparse_view.A_T_offsets_, A_T_offsets_i64_, handle_ptr->get_stream());
+
   // Need to reinstanciate the cuSparse views
   // Copying them from the existing cuSparse view is a bad practice and creates segfault post
   // CUDA 12.4 Using the saved pointer of the existing cusparse view to make sure we capture the
   // correct pointer
   // See comment in the PDHG cusparse_view_t ctor: bind the descriptor nnz to
   // the actual value-buffer length so A and A_T stay symmetric and shard-safe.
-  A = make_csr<i_t, f_t>(op_problem.n_constraints,
-                         op_problem.n_variables,
-                         static_cast<int64_t>(A_.size()),
-                         const_cast<i_t*>(A_offsets_.data()),
-                         const_cast<i_t*>(A_indices_.data()),
-                         const_cast<f_t*>(A_.data()));
+  A = make_csr_i64_offsets<i_t, f_t>(op_problem.n_constraints,
+                                     op_problem.n_variables,
+                                     static_cast<int64_t>(A_.size()),
+                                     A_offsets_i64_.data(),
+                                     const_cast<i_t*>(A_indices_.data()),
+                                     const_cast<f_t*>(A_.data()));
 
-  A_T = make_csr<i_t, f_t>(op_problem.n_variables,
-                           op_problem.n_constraints,
-                           static_cast<int64_t>(existing_cusparse_view.A_T_.size()),
-                           const_cast<i_t*>(existing_cusparse_view.A_T_offsets_.data()),
-                           const_cast<i_t*>(existing_cusparse_view.A_T_indices_.data()),
-                           const_cast<f_t*>(existing_cusparse_view.A_T_.data()));
+  A_T = make_csr_i64_offsets<i_t, f_t>(op_problem.n_variables,
+                                       op_problem.n_constraints,
+                                       static_cast<int64_t>(existing_cusparse_view.A_T_.size()),
+                                       A_T_offsets_i64_.data(),
+                                       const_cast<i_t*>(existing_cusparse_view.A_T_indices_.data()),
+                                       const_cast<f_t*>(existing_cusparse_view.A_T_.data()));
 
   c = make_dnvec<f_t>(op_problem.n_variables,
                       const_cast<f_t*>(op_problem.objective_coefficients.data()));
@@ -1050,6 +1082,8 @@ cusparse_view_t<i_t, f_t>::cusparse_view_t(
     A_(dummy_float),
     A_offsets_(dummy_int),
     A_indices_(dummy_int),
+    A_offsets_i64_{0, handle_ptr->get_stream()},
+    A_T_offsets_i64_{0, handle_ptr->get_stream()},
     climber_strategies_(climber_strategies),
     A_float_{0, handle_ptr->get_stream()},
     A_T_float_{0, handle_ptr->get_stream()},
@@ -1089,26 +1123,26 @@ void cusparse_view_t<i_t, f_t>::redirect_cusparse_csr_structure_pointers(
   const mip::problem_t<i_t, f_t>& original_problem)
 {
   RAFT_CUSPARSE_TRY(cusparseCsrSetPointers(A.get(),
-                                           const_cast<i_t*>(original_problem.offsets.data()),
+                                           A_offsets_i64_.data(),
                                            const_cast<i_t*>(original_problem.variables.data()),
                                            const_cast<f_t*>(A_.data())));
 
   RAFT_CUSPARSE_TRY(
     cusparseCsrSetPointers(A_T.get(),
-                           const_cast<i_t*>(original_problem.reverse_offsets.data()),
+                           A_T_offsets_i64_.data(),
                            const_cast<i_t*>(original_problem.reverse_constraints.data()),
                            const_cast<f_t*>(A_T_.data())));
 
   if constexpr (std::is_same_v<f_t, double>) {
     if (mixed_precision_enabled_) {
       RAFT_CUSPARSE_TRY(cusparseCsrSetPointers(A_mixed_.get(),
-                                               const_cast<i_t*>(original_problem.offsets.data()),
+                                               A_offsets_i64_.data(),
                                                const_cast<i_t*>(original_problem.variables.data()),
                                                A_float_.data()));
 
       RAFT_CUSPARSE_TRY(
         cusparseCsrSetPointers(A_T_mixed_.get(),
-                               const_cast<i_t*>(original_problem.reverse_offsets.data()),
+                               A_T_offsets_i64_.data(),
                                const_cast<i_t*>(original_problem.reverse_constraints.data()),
                                A_T_float_.data()));
     }

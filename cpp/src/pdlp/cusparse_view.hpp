@@ -83,6 +83,29 @@ cusparse_sp_mat_uptr make_csr(
   return cusparse_sp_mat_uptr{descr};
 }
 
+// Benchmark patch: CSR descriptor with int64_t row offsets (CUSPARSE_INDEX_64I)
+// and int32_t column indices (CUSPARSE_INDEX_32I).
+template <typename i_t, typename f_t>
+cusparse_sp_mat_uptr make_csr_i64_offsets(
+  int64_t m, int64_t n, int64_t nnz, int64_t* offsets, i_t* indices, f_t* values)
+{
+  static_assert(std::is_same_v<i_t, int32_t>, "Expected int32_t column indices");
+  constexpr cudaDataType value_type = std::is_same_v<f_t, float> ? CUDA_R_32F : CUDA_R_64F;
+  cusparseSpMatDescr_t descr{nullptr};
+  RAFT_CUSPARSE_TRY(cusparseCreateCsr(&descr,
+                                      m,
+                                      n,
+                                      nnz,
+                                      offsets,
+                                      indices,
+                                      values,
+                                      CUSPARSE_INDEX_64I,
+                                      CUSPARSE_INDEX_32I,
+                                      CUSPARSE_INDEX_BASE_ZERO,
+                                      value_type));
+  return cusparse_sp_mat_uptr{descr};
+}
+
 template <typename f_t>
 cusparse_dn_vec_uptr make_dnvec(int64_t size, f_t* values)
 {
@@ -263,6 +286,10 @@ class cusparse_view_t {
   const rmm::device_uvector<f_t>& A_;
   const rmm::device_uvector<i_t>& A_offsets_;
   const rmm::device_uvector<i_t>& A_indices_;
+
+  // Benchmark patch: int64_t copies of row offsets for CUSPARSE_INDEX_64I descriptors
+  rmm::device_uvector<int64_t> A_offsets_i64_;
+  rmm::device_uvector<int64_t> A_T_offsets_i64_;
 
   const std::vector<pdlp_climber_strategy_t>& climber_strategies_;
 
