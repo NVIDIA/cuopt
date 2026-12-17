@@ -548,6 +548,11 @@ void pdhg_solver_t<i_t, f_t>::compute_At_y()
                              CUSPARSE_SPMV_CSR_ALG2,
                              cusparse_view_.buffer_transpose_mixed_.data(),
                              stream_view_.get());
+      } else if (cusparse_view_.spmv_side_selected_At()) {
+        // runtime SpMV selection (hyper-parameter spmv_selection): the call chosen for this side
+        cusparse_view_.run_At_y(reusable_device_scalar_value_1_.data(),
+                                reusable_device_scalar_value_0_.data(),
+                                stream_view_.get());
       } else {
         spmvop_At_y();
       }
@@ -611,6 +616,10 @@ void pdhg_solver_t<i_t, f_t>::compute_A_x()
                              CUSPARSE_SPMV_CSR_ALG2,
                              cusparse_view_.buffer_non_transpose_mixed_.data(),
                              stream_view_.get());
+      } else if (cusparse_view_.spmv_side_selected_A()) {
+        cusparse_view_.run_A_x(reusable_device_scalar_value_1_.data(),
+                               reusable_device_scalar_value_0_.data(),
+                               stream_view_.get());
       } else {
         spmvop_A_x();
       }

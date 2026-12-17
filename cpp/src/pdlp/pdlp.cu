@@ -3327,6 +3327,14 @@ void pdlp_solver_t<i_t, f_t>::create_spmv_op_plans()
     if (!batch_mode_ && !pdhg_solver_.get_cusparse_view().mixed_precision_enabled_) {
       pdhg_solver_.get_cusparse_view().create_spmv_op_plans(
         settings_.hyper_params.use_reflected_primal_dual);
+      // Runtime SpMV selection: off by default, skipped inside the MIP heuristics (many small LPs).
+      if (settings_.hyper_params.spmv_selection && !inside_mip_) {
+        spmv_select::options_t options;
+        options.enabled = true;
+        options.min_nnz = settings_.hyper_params.spmv_selection_min_nnz;
+        pdhg_solver_.get_cusparse_view().select_spmv_impls(
+          settings_.hyper_params.use_reflected_primal_dual, options);
+      }
     }
   }
 }

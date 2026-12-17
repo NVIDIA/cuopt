@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 #include <cuopt/mathematical_optimization/constants.h>
 
 namespace cuopt::mathematical_optimization::pdlp {
@@ -69,6 +71,11 @@ struct pdlp_hyper_params_t {
   double restart_i_smooth                                         = 0.3;
   bool use_conditional_major                                      = true;
   reduced_matrix_mode_t reduced_matrix                            = reduced_matrix_mode_t::DEFAULT;
+  // Time the candidate cuSPARSE SpMV calls of A and A^T on the real matrices at solver setup and
+  // use the fastest for the rest of the solve (FP64 only, not in batch mode or inside the MIP
+  // heuristics). Matrices with fewer nonzeros than spmv_selection_min_nnz keep the default call.
+  bool spmv_selection            = false;
+  int64_t spmv_selection_min_nnz = 1000000;
 };
 
 // TODO most likely we want to get rid of pdlp_solver_mode and just have prebuilt

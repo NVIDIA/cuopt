@@ -32,6 +32,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 inline auto make_async() { return rmm::mr::cuda_async_memory_resource(); }
 inline auto make_pool()
@@ -55,6 +56,24 @@ template <>
 void parse_value(std::istringstream& iss, bool& value)
 {
   iss >> std::boolalpha >> value;
+}
+
+// Strict version for the newer settings: the whole value must parse and nothing may follow it.
+template <typename T>
+void parse_checked_value(std::istringstream& iss, T& value, const std::string& name)
+{
+  T parsed{};
+  if constexpr (std::is_same_v<T, bool>) {
+    iss >> std::boolalpha >> parsed;
+  } else {
+    iss >> parsed;
+  }
+  std::string rest;
+  if (iss.fail() || (iss >> rest)) {
+    std::cerr << "Bad value for parameter " << name << std::endl;
+    exit(-1);
+  }
+  value = parsed;
 }
 
 void fill_pdlp_hyper_params(const std::string& pdlp_hyper_params_path,
@@ -118,6 +137,11 @@ void fill_pdlp_hyper_params(const std::string& pdlp_hyper_params_path,
     {"use_fixed_point_error", &params.use_fixed_point_error},
     {"use_conditional_major", &params.use_conditional_major}};
 
+  std::map<std::string, bool*> checked_bool_settings = {{"spmv_selection", &params.spmv_selection}};
+
+  std::map<std::string, int64_t*> int64_settings = {
+    {"spmv_selection_min_nnz", &params.spmv_selection_min_nnz}};
+
   while (std::getline(file, line)) {
     std::istringstream iss(line);
     std::string var;
@@ -136,6 +160,18 @@ void fill_pdlp_hyper_params(const std::string& pdlp_hyper_params_path,
     auto int_it = int_settings.find(var);
     if (int_it != int_settings.end()) {
       parse_value(iss, *int_it->second);
+      continue;
+    }
+
+    auto int64_it = int64_settings.find(var);
+    if (int64_it != int64_settings.end()) {
+      parse_checked_value(iss, *int64_it->second, var);
+      continue;
+    }
+
+    auto checked_bool_it = checked_bool_settings.find(var);
+    if (checked_bool_it != checked_bool_settings.end()) {
+      parse_checked_value(iss, *checked_bool_it->second, var);
       continue;
     }
 

@@ -12,6 +12,7 @@
 #include <pdlp/pdlp.cuh>
 #include <pdlp/pdlp_constants.hpp>
 #include <pdlp/solve.cuh>
+#include <pdlp/spmv_select.hpp>
 #include <pdlp/utils.cuh>
 
 #include "utilities/pdlp_test_utilities.cuh"
@@ -93,6 +94,108 @@ TEST(pdlp_class, run_double)
   EXPECT_EQ((int)solution.get_termination_status(), CUOPT_TERMINATION_STATUS_OPTIMAL);
   EXPECT_FALSE(is_incorrect_objective(
     afiro_primal_objective, solution.get_additional_termination_information().primal_objective));
+}
+
+// The runtime SpMV selection (hyper-parameter spmv_selection) switched on for a matrix of any size:
+// whichever call it picks for A and A^T, the solve must end optimal at the same objective.
+TEST(pdlp_class, spmv_selection)
+{
+  using namespace cuopt::mathematical_optimization::pdlp;
+  const raft::handle_t handle_{};
+  auto path = make_path_absolute("linear_programming/afiro_original.mps");
+  cuopt::mathematical_optimization::io::mps_data_model_t<int, double> op_problem =
+    cuopt::mathematical_optimization::io::read_mps<int, double>(path, true);
+
+  auto settings                                = pdlp_solver_settings_t<int, double>{};
+  settings.method                              = cuopt::mathematical_optimization::method_t::PDLP;
+  settings.hyper_params.spmv_selection         = true;
+  settings.hyper_params.spmv_selection_min_nnz = 0;
+
+  optimization_problem_solution_t<int, double> solution = solve_lp(&handle_, op_problem, settings);
+  EXPECT_EQ((int)solution.get_termination_status(), CUOPT_TERMINATION_STATUS_OPTIMAL);
+  const auto objective = solution.get_additional_termination_information().primal_objective;
+  EXPECT_TRUE(std::isfinite(objective));
+  EXPECT_FALSE(is_incorrect_objective(afiro_primal_objective, objective));
+}
+
+// The decision rule of the selection: the default call stays unless another candidate is at least
+// `margin` faster; a failed default call is replaced by the fastest working candidate.
+TEST(pdlp_class, spmv_select_decide)
+{
+  using namespace cuopt::mathematical_optimization::pdlp::spmv_select;
+  timing_t t;
+  t.us = {10.0, 9.8, 8.0};
+  EXPECT_EQ(decide(t, 0, 0.03), 2);
+  t.us = {10.0, 9.8, 9.9};
+  EXPECT_EQ(decide(t, 0, 0.03), 0);
+  t.us = {kFailed, 9.0, 8.0};
+  EXPECT_EQ(decide(t, 0, 0.03), 2);
+  t.us = {10.0, kFailed, kFailed};
+  EXPECT_EQ(decide(t, 0, 0.03), 0);
+}
+
+__global__ void spmv_select_delay_kernel(long long cycles)
+{
+  const long long start = clock64();
+  while (clock64() - start < cycles) {}
+}
+
+// The whole selection path with controlled timings: the default call is slow, one alternative is
+// much faster, one throws. The selection must take the fast one, and must keep the default call
+// when no alternative beats the margin.
+TEST(pdlp_class, spmv_select_picks_faster_candidate)
+{
+  using namespace cuopt::mathematical_optimization::pdlp::spmv_select;
+  cudaStream_t stream;
+  ASSERT_EQ(cudaStreamCreate(&stream), cudaSuccess);
+  const auto delay = [](long long cycles) {
+    return [cycles](cudaStream_t s) { spmv_select_delay_kernel<<<1, 1, 0, s>>>(cycles); };
+  };
+  std::vector<candidate_t> cands = {
+    {"default", delay(400000)},
+    {"twin", delay(400000)},
+    {"faster", delay(100000)},
+    {"throws", [](cudaStream_t) { throw std::runtime_error("x"); }}};
+  const options_t options;
+  const auto t = time_candidates(stream, cands, options);
+  ASSERT_EQ(t.us.size(), 4u);
+  EXPECT_FALSE(std::isfinite(t.us[3]));
+  EXPECT_EQ(decide(t, 0, options.margin), 2);
+
+  // no alternative is faster than the margin: the default call stays
+  std::vector<candidate_t> equal = {
+    {"default", delay(200000)}, {"twin", delay(200000)}, {"same", delay(200000)}};
+  const auto t_equal = time_candidates(stream, equal, options);
+  EXPECT_EQ(decide(t_equal, 0, 0.5), 0);
+
+  // a failing default call: nothing is timed, so nothing can be selected
+  std::vector<candidate_t> broken = {
+    {"default", [](cudaStream_t) { throw std::runtime_error("x"); }}, {"other", delay(1000)}};
+  const auto t_broken = time_candidates(stream, broken, options);
+  EXPECT_FALSE(std::isfinite(t_broken.us[0]));
+  EXPECT_FALSE(std::isfinite(t_broken.us[1]));
+  cudaStreamDestroy(stream);
+}
+
+// A candidate that throws is dropped; the others are still timed.
+TEST(pdlp_class, spmv_select_timing_isolates_failures)
+{
+  using namespace cuopt::mathematical_optimization::pdlp::spmv_select;
+  cudaStream_t stream;
+  ASSERT_EQ(cudaStreamCreate(&stream), cudaSuccess);
+  void* buffer = nullptr;
+  ASSERT_EQ(cudaMalloc(&buffer, 1 << 20), cudaSuccess);
+  std::vector<candidate_t> cands = {
+    {"first", [&](cudaStream_t s) { cudaMemsetAsync(buffer, 0, 1 << 20, s); }},
+    {"throws", [](cudaStream_t) { throw std::runtime_error("candidate failed"); }},
+    {"third", [&](cudaStream_t s) { cudaMemsetAsync(buffer, 1, 1 << 20, s); }}};
+  const options_t options;
+  auto t = time_candidates(stream, cands, options);
+  EXPECT_TRUE(std::isfinite(t.us[0]));
+  EXPECT_FALSE(std::isfinite(t.us[1]));
+  EXPECT_TRUE(std::isfinite(t.us[2]));
+  cudaFree(buffer);
+  cudaStreamDestroy(stream);
 }
 
 TEST(pdlp_class, precision_mixed)
