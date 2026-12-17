@@ -11,6 +11,7 @@
 #include "../utilities/cuopt_utils.cuh"
 #include "compute_ejections.cuh"
 #include "compute_insertions.cuh"
+#include "compute_segment_ejections.cuh"
 #include "local_search.cuh"
 #include "routing/utilities/cuopt_utils.cuh"
 
@@ -232,20 +233,45 @@ bool local_search_t<i_t, f_t, REQUEST>::perform_prize_collection(solution_t<i_t,
                                                                          move_candidates.view());
   RAFT_CHECK_CUDA(sol.sol_handle->get_stream().get());
 
-  if (!move_candidates.prize_move_candidates.has_improving_routes(sol.sol_handle)) { return false; }
+  if (move_candidates.prize_move_candidates.has_improving_routes(sol.sol_handle)) {
+    n_blocks    = sol.get_n_routes();
+    shared_size = sol.check_routes_can_insert_and_get_sh_size(request_info_t<i_t, REQUEST>::size());
+    if (!set_shmem_of_kernel(execute_moves<i_t, f_t, REQUEST>, shared_size)) { return false; }
+    execute_moves<i_t, f_t, REQUEST>
+      <<<n_blocks, TPB, shared_size, sol.sol_handle->get_stream().get()>>>(sol.view(),
+                                                                           move_candidates.view());
+    RAFT_CHECK_CUDA(sol.sol_handle->get_stream().get());
 
-  n_blocks    = sol.get_n_routes();
-  shared_size = sol.check_routes_can_insert_and_get_sh_size(request_info_t<i_t, REQUEST>::size());
-  if (!set_shmem_of_kernel(execute_moves<i_t, f_t, REQUEST>, shared_size)) { return false; }
-  execute_moves<i_t, f_t, REQUEST>
-    <<<n_blocks, TPB, shared_size, sol.sol_handle->get_stream().get()>>>(sol.view(),
-                                                                         move_candidates.view());
-  RAFT_CHECK_CUDA(sol.sol_handle->get_stream().get());
+    sol.compute_cost();
 
-  sol.compute_cost();
-
-  sol.global_runtime_checks(false, false, "perform_prize_collection_end");
-  return true;
+    sol.global_runtime_checks(false, false, "perform_prize_collection_end");
+    return true;
+  } else {
+    if (sol.get_n_routes() == 0 || sol.get_num_requests() < 3) { return false; }
+    move_candidates.prize_move_candidates.reset_segments(sol.sol_handle);
+    shared_size = sol.check_routes_can_insert_and_get_sh_size(request_info_t<i_t, REQUEST>::size());
+    if (!set_shmem_of_kernel(execute_closed_segment_ejections<i_t, f_t, REQUEST>, shared_size)) {
+      return false;
+    }
+    find_closed_segment_ejections<i_t, f_t, REQUEST>
+      <<<sol.get_n_routes(), TPB, 0, sol.sol_handle->get_stream().get()>>>(sol.view(),
+                                                                           move_candidates.view());
+    RAFT_CHECK_CUDA(sol.sol_handle->get_stream().get());
+    if (!move_candidates.prize_move_candidates.has_improving_segments(sol.sol_handle)) {
+      return false;
+    }
+    execute_closed_segment_ejections<i_t, f_t, REQUEST>
+      <<<sol.get_n_routes(), TPB, shared_size, sol.sol_handle->get_stream().get()>>>(
+        sol.view(), move_candidates.view());
+    RAFT_CHECK_CUDA(sol.sol_handle->get_stream().get());
+    if (move_candidates.prize_move_candidates.n_applied_segments.value(
+          sol.sol_handle->get_stream()) == 0) {
+      return false;
+    }
+    sol.compute_cost();
+    sol.global_runtime_checks(false, false, "perform_prize_collection_segment_end");
+    return true;
+  }
 }
 
 template bool local_search_t<int, float, request_t::PDP>::perform_prize_collection(
