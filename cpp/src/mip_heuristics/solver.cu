@@ -65,6 +65,15 @@ mip_solver_t<i_t, f_t>::mip_solver_t(const problem_t<i_t, f_t>& op_problem,
 }
 
 template <typename i_t, typename f_t>
+void mip_solver_t<i_t, f_t>::record_branch_and_bound_result(mip_status_t status, bool has_incumbent)
+{
+  if (context.settings.determinism_mode == CUOPT_MODE_OPPORTUNISTIC &&
+      status == mip_status_t::OPTIMAL && has_incumbent) {
+    context.branch_and_bound_has_optimal_solution.store(true);
+  }
+}
+
+template <typename i_t, typename f_t>
 struct branch_and_bound_solution_helper_t {
   branch_and_bound_solution_helper_t(diversity_manager_t<i_t, f_t>* dm,
                                      simplex_solver_settings_t<i_t, f_t>& settings)
@@ -426,6 +435,8 @@ solution_t<i_t, f_t> mip_solver_t<i_t, f_t>::run_solver()
 #pragma omp task default(shared) priority(CUOPT_CRITICAL_TASK_PRIORITY)
     {
       branch_and_bound_status = branch_and_bound->solve(branch_and_bound_solution);
+      record_branch_and_bound_result(branch_and_bound_status,
+                                     branch_and_bound->has_solver_space_incumbent());
     }
 
     if (root_structural) {
