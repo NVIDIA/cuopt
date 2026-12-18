@@ -507,17 +507,6 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
   const i_t q_nnz = Q.row_start[Q.m];
   if (h_offsets[n] != q_nnz) { throw std::invalid_argument(pattern_error); }
 
-  // Map barrier columns back to pre-expansion problem columns (handles SOC expansion and slacks).
-  std::vector<i_t> barrier_to_problem(Q.m, -1);
-  for (i_t j = 0; j < n; ++j) {
-    const i_t bcol = expanded_col_to_converted_col(xf, problem_col_to_expanded_col(xf, j));
-    if (bcol < 0 || bcol >= Q.m) {
-      throw std::invalid_argument(
-        "update_quadratic_objective: cached column map points outside the barrier Q matrix.");
-    }
-    barrier_to_problem[bcol] = j;
-  }
-
   // Sign flips from negated variables (-inf < x <= u).
   std::vector<f_t> sign(Q.m, 1.0);
   for (i_t j : info.negated_variables) {
@@ -530,23 +519,27 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
   crushed_quadratic_objective_t<i_t, f_t> crushed;
   crushed.values.resize(q_nnz);
   if (!lower.empty()) { crushed.objective_delta.assign(xf.barrier_lp->num_cols, 0.0); }
-  std::vector<i_t> mark(n, -1);
-  std::vector<f_t> h_row(n, 0.0);
-  for (i_t row = 0; row < Q.m; ++row) {
-    if (Q.row_start[row] == Q.row_start[row + 1]) { continue; }
-    const i_t u_row = barrier_to_problem[row];
-    if (u_row < 0) { throw std::invalid_argument(pattern_error); }
+  std::vector<i_t> mark(Q.m, -1);
+  std::vector<f_t> h_row(Q.m, 0.0);
+  for (i_t u_row = 0; u_row < n; ++u_row) {
+    const i_t h_len = h_offsets[u_row + 1] - h_offsets[u_row];
+    if (h_len == 0) { continue; }
+    const i_t row = expanded_col_to_converted_col(xf, problem_col_to_expanded_col(xf, u_row));
+    if (Q.row_start[row + 1] - Q.row_start[row] != h_len) {
+      throw std::invalid_argument(pattern_error);
+    }
     for (i_t p = h_offsets[u_row]; p < h_offsets[u_row + 1]; ++p) {
-      mark[h_indices[p]]  = row;
-      h_row[h_indices[p]] = h_values[p];
+      const i_t col =
+        expanded_col_to_converted_col(xf, problem_col_to_expanded_col(xf, h_indices[p]));
+      mark[col]  = row;
+      h_row[col] = h_values[p];
     }
     f_t row_delta = 0.0;
     for (i_t p = Q.row_start[row]; p < Q.row_start[row + 1]; ++p) {
-      const i_t col   = Q.j[p];
-      const i_t u_col = barrier_to_problem[col];
-      if (u_col < 0 || mark[u_col] != row) { throw std::invalid_argument(pattern_error); }
+      const i_t col = Q.j[p];
+      if (mark[col] != row) { throw std::invalid_argument(pattern_error); }
       const f_t scale   = scales[row] * scales[col];
-      const f_t q_new   = sign[row] * sign[col] * h_row[u_col];
+      const f_t q_new   = sign[row] * sign[col] * h_row[col];
       crushed.values[p] = q_new / scale;
       if (!lower.empty()) { row_delta += (q_new - Q.x[p] * scale) * lower[col]; }
     }
