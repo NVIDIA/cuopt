@@ -449,17 +449,17 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
       "update_quadratic_objective: the cached problem has no quadratic objective; run a full "
       "Solve.");
   }
-  if (!xf.second_order_cone_dims.empty() || !xf.original_col_to_expanded_col.empty()) {
-    throw std::invalid_argument(
-      "update_quadratic_objective: problems with quadratic constraints are not supported; run a "
-      "full Solve.");
-  }
   auto const& info = xf.presolve_info;
   if (!info.removed_variables.empty() || !info.free_elimination_remaining_variables.empty()) {
     throw std::invalid_argument(
       "update_quadratic_objective: presolve removed columns; run a full Solve.");
   }
-  const i_t n = xf.user_num_cols;
+  const i_t n = problem_num_cols(xf);
+  if (!xf.original_col_to_expanded_col.empty() &&
+      static_cast<i_t>(xf.original_col_to_expanded_col.size()) != n) {
+    throw std::invalid_argument(
+      "update_quadratic_objective: cached column map size does not match problem column count.");
+  }
   if (offsets.data() == nullptr || offsets.size() != static_cast<std::size_t>(n) + 1) {
     throw std::invalid_argument(
       "update_quadratic_objective: Q_offsets length must be the cached problem column count "
@@ -508,7 +508,7 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
   if (h_offsets[n] != q_nnz) { throw std::invalid_argument(pattern_error); }
 
   // Sign flips from negated variables (-inf < x <= u).
-  std::vector<f_t> sign(xf.original_num_cols, 1.0);
+  std::vector<f_t> sign(Q.m, 1.0);
   for (i_t j : info.negated_variables) {
     sign[j] = -1.0;
   }
@@ -519,13 +519,20 @@ crushed_quadratic_objective_t<i_t, f_t> crush_user_quadratic_objective(
   crushed_quadratic_objective_t<i_t, f_t> crushed;
   crushed.values.resize(q_nnz);
   if (!lower.empty()) { crushed.objective_delta.assign(xf.barrier_lp->num_cols, 0.0); }
-  std::vector<i_t> mark(n, -1);
-  std::vector<f_t> h_row(n, 0.0);
-  for (i_t row = 0; row < Q.m; ++row) {
-    if (Q.row_start[row] == Q.row_start[row + 1]) { continue; }
-    for (i_t p = h_offsets[row]; p < h_offsets[row + 1]; ++p) {
-      mark[h_indices[p]]  = row;
-      h_row[h_indices[p]] = h_values[p];
+  std::vector<i_t> mark(Q.m, -1);
+  std::vector<f_t> h_row(Q.m, 0.0);
+  for (i_t u_row = 0; u_row < n; ++u_row) {
+    const i_t h_len = h_offsets[u_row + 1] - h_offsets[u_row];
+    if (h_len == 0) { continue; }
+    const i_t row = expanded_col_to_converted_col(xf, problem_col_to_expanded_col(xf, u_row));
+    if (Q.row_start[row + 1] - Q.row_start[row] != h_len) {
+      throw std::invalid_argument(pattern_error);
+    }
+    for (i_t p = h_offsets[u_row]; p < h_offsets[u_row + 1]; ++p) {
+      const i_t col =
+        expanded_col_to_converted_col(xf, problem_col_to_expanded_col(xf, h_indices[p]));
+      mark[col]  = row;
+      h_row[col] = h_values[p];
     }
     f_t row_delta = 0.0;
     for (i_t p = Q.row_start[row]; p < Q.row_start[row + 1]; ++p) {

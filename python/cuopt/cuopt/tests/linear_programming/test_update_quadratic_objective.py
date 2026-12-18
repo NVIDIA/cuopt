@@ -60,7 +60,7 @@ def _sequence_settings():
     return settings
 
 
-def _build(q, *, rows=ROWS, maximize=False, objective=None, rhs=None):
+def _build(q, *, rows=ROWS, maximize=False, objective=None, rhs=None, qcs=()):
     """Build the model; with ``maximize``, negate it so the optimum is the same."""
     sign = -1.0 if maximize else 1.0
     q_values, q_indices, q_offsets = q
@@ -88,6 +88,8 @@ def _build(q, *, rows=ROWS, maximize=False, objective=None, rhs=None):
         np.asarray(rows["upper"], dtype=np.float64)
     )
     model.set_maximize(maximize)
+    for qc in qcs:
+        model.add_quadratic_constraint(**qc)
     return model
 
 
@@ -281,18 +283,155 @@ def test_update_quadratic_objective_rejects_negative_diagonal(capfd):
         _update(model, ([1.0, -2.0, 3.0], [0, 1, 2], [0, 1, 2, 3]))
 
 
-def test_update_quadratic_objective_rejects_quadratic_constraints(capfd):
-    settings = _sequence_settings()
-    model = _build(DIAGONAL_Q["first"])
-    model.add_quadratic_constraint(
-        vals=np.array([1.0, 1.0], dtype=np.float64),
-        rows=np.array([0, 1], dtype=np.int32),
-        cols=np.array([0, 1], dtype=np.int32),
-        rhs_value=50.0,
-        sense="L",
+@pytest.mark.parametrize("maximize", [False, True], ids=["min", "max"])
+def test_update_quadratic_objective_dense_socp(maximize, capfd):
+    """Dense Lorentz cone with coupled Q, Ruiz scaling, and shifted lower."""
+    # x0 is linear (x0 >= 1.5); (x1, x2, x3) form -x1^2 + x2^2 + x3^2 <= 0.
+    rows = dict(
+        values=[1.0, 1.0, 1.0, -1.0],
+        indices=[0, 1, 2, 3],
+        offsets=[0, 2, 4],
+        rhs=[4.0, 1.0],
+        senses="GL",
+        lower=[1.5, 0.0, -np.inf, -np.inf],
+        upper=[10.0, np.inf, np.inf, np.inf],
+        objective=[-1.0, 0.5, -2.0, -1.5],
     )
+    qcs = [
+        dict(
+            vals=np.array([-1.0, 1.0, 1.0], dtype=np.float64),
+            rows=np.array([1, 2, 3], dtype=np.int32),
+            cols=np.array([1, 2, 3], dtype=np.int32),
+            rhs_value=0.0,
+            sense="L",
+        )
+    ]
+    # Couples linear x0 to cone x1 and cone (x2, x3); large diagonal spread
+    # triggers Ruiz scaling across linear and cone columns.
+    q_first = (
+        [200.0, 0.5, 3.0, 2.0, 0.4, 1.0],
+        [0, 1, 1, 2, 3, 3],
+        [0, 2, 3, 5, 6],
+    )
+    q_updates = [
+        (
+            [150.0, -0.3, 2.0, 3.5, 0.6, 1.5],
+            [0, 1, 1, 2, 3, 3],
+            [0, 2, 3, 5, 6],
+        ),
+        (
+            [300.0, 0.8, 1.5, 1.0, -0.2, 4.0],
+            [0, 1, 1, 2, 3, 3],
+            [0, 2, 3, 5, 6],
+        ),
+    ]
+    settings = _sequence_settings()
+    model = _build(q_first, rows=rows, qcs=qcs, maximize=maximize)
     assert _solve(model, settings, capfd)[0].get_termination_reason() == (
         "Optimal"
     )
-    with pytest.raises(Exception, match="quadratic constraints"):
-        _update(model, DIAGONAL_Q["updates"][0])
+    for q in q_updates:
+        _update(model, q, maximize=maximize)
+        reused, log = _solve(model, settings, capfd)
+        assert REUSE_LOG in log
+        _assert_matches_oracle(
+            reused, _oracle(q, rows=rows, qcs=qcs, maximize=maximize)
+        )
+
+
+def test_update_quadratic_objective_general_qc_chained(capfd):
+    """General quadratic constraint (SOC expansion) chained with c and b."""
+    # x0^2 + x1^2 + 2*x0 <= 20 triggers SOC expansion (extra cone columns).
+    qcs = [
+        dict(
+            vals=np.array([1.0, 1.0], dtype=np.float64),
+            rows=np.array([0, 1], dtype=np.int32),
+            cols=np.array([0, 1], dtype=np.int32),
+            linear_values=np.array([2.0], dtype=np.float64),
+            linear_indices=np.array([0], dtype=np.int32),
+            rhs_value=20.0,
+            sense="L",
+        )
+    ]
+    settings = _sequence_settings()
+    model = _build(COUPLED_Q["first"], qcs=qcs)
+    assert _solve(model, settings, capfd)[0].get_termination_reason() == (
+        "Optimal"
+    )
+
+    q = COUPLED_Q["updates"][0]
+    _update(model, q)
+    reused, log = _solve(model, settings, capfd)
+    assert REUSE_LOG in log
+    _assert_matches_oracle(reused, _oracle(q, qcs=qcs))
+
+    new_c = [-0.5, -3.0, 1.0]
+    new_b = [3.5, 1.5]
+    model.update_linear_objective(np.asarray(new_c, dtype=np.float64))
+    model.update_rhs(np.asarray(new_b, dtype=np.float64))
+    reused, log = _solve(model, settings, capfd)
+    assert REUSE_LOG in log
+    _assert_matches_oracle(
+        reused, _oracle(q, qcs=qcs, objective=new_c, rhs=new_b)
+    )
+
+
+def test_update_quadratic_objective_sparse_socp(capfd):
+    """Sparse cone (dim > 100) exercises sparse_hessian_Q and off-diag Q."""
+    cone_dim = 105
+    n = cone_dim + 1  # x0 linear (lower=1.0), x1..x105 Lorentz cone
+    lower = np.full(n, -np.inf, dtype=np.float64)
+    lower[0], lower[1] = 1.0, 0.0
+    upper = np.full(n, np.inf, dtype=np.float64)
+    upper[0] = 10.0
+    c = np.zeros(n, dtype=np.float64)
+    c[0], c[1] = -2.0, 1.0
+    c[2:] = np.linspace(-0.5, 0.5, cone_dim - 1)
+    rows = dict(
+        values=[1.0, 1.0, 1.0, 1.0],
+        indices=[0, 1, 2, 3],
+        offsets=[0, 2, 4],
+        rhs=[3.0, 4.0],
+        senses="GL",
+        lower=lower,
+        upper=upper,
+        objective=c,
+    )
+    qc_idx = np.arange(1, n, dtype=np.int32)
+    qc_vals = np.ones(cone_dim, dtype=np.float64)
+    qc_vals[0] = -1.0
+    qcs = [
+        dict(
+            vals=qc_vals,
+            rows=qc_idx,
+            cols=qc_idx,
+            rhs_value=0.0,
+            sense="L",
+        )
+    ]
+
+    def _make_q(diag_scale, lin_cone, in_cone):
+        # Diagonal on every variable plus (0, 1) linear-cone and (2, 3) in-cone.
+        vals, cols, offs = [], [], [0]
+        for i in range(n):
+            vals.append(diag_scale * (1.0 + 0.01 * i))
+            cols.append(i)
+            if i == 0:
+                vals.append(lin_cone)
+                cols.append(1)
+            elif i == 2:
+                vals.append(in_cone)
+                cols.append(3)
+            offs.append(len(vals))
+        return (vals, cols, offs)
+
+    settings = _sequence_settings()
+    model = _build(_make_q(1.0, 0.4, 0.3), rows=rows, qcs=qcs)
+    assert _solve(model, settings, capfd)[0].get_termination_reason() == (
+        "Optimal"
+    )
+    for q in [_make_q(2.0, -0.2, 0.5), _make_q(0.5, 0.6, -0.25)]:
+        _update(model, q)
+        reused, log = _solve(model, settings, capfd)
+        assert REUSE_LOG in log
+        _assert_matches_oracle(reused, _oracle(q, rows=rows, qcs=qcs))
