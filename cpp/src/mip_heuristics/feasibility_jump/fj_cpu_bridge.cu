@@ -67,6 +67,7 @@ void init_fj_cpu_from_problem(fj_cpu_climber_t<i_t, f_t>& fj_cpu,
                               bool copy_related_variables = true)
 {
   cuopt_expects(problem.nnz >= 0 && problem.nnz <= std::numeric_limits<i_t>::max(),
+                error_type_t::ValidationError,
                 "CPU feasibility jump requires a nonzero count that fits its index type");
   const auto nnz                         = static_cast<i_t>(problem.nnz);
   auto problem_data                      = std::make_shared<fj_cpu_problem_t<i_t, f_t>>();
