@@ -817,6 +817,34 @@ def test_solved_by():
     assert solution.get_solved_by() == SolverMethod.Barrier
 
 
+def test_barrier_cudss_threading_layer_loads(capfd):
+    # Test for #2387: the custom cuOpt cuDSS threading layer (only built for
+    # wheels) must load. A failed load just logs a fallback to single-threaded
+    # cuDSS and the solve still succeeds, so check the log.
+    data_model_obj = data_model.DataModel()
+    data_model_obj.set_csr_constraint_matrix(
+        np.array([1.0, 3.0, 3.0, 2.0]),
+        np.array([0, 1, 0, 1]),
+        np.array([0, 2, 4]),
+    )
+    data_model_obj.set_constraint_bounds(np.array([200.0, 160.0]))
+    data_model_obj.set_objective_coefficients(np.array([5.0, 20.0]))
+    data_model_obj.set_row_types(np.array(["L", "L"]))
+    data_model_obj.set_maximize(True)
+
+    settings = solver_settings.SolverSettings()
+    settings.set_parameter(CUOPT_METHOD, SolverMethod.Barrier)
+    settings.set_parameter(CUOPT_PRESOLVE, 0)  # reach cudssSetThreadingLayer
+
+    solution = solver.Solve(data_model_obj, settings)
+    assert solution.get_termination_reason() == "Optimal"
+
+    out = capfd.readouterr()
+    log = out.out + out.err
+    assert "cuDSS Threading layer" in log, log
+    assert "falling back to single-threaded cuDSS" not in log, log
+
+
 def test_bound_in_maximization():
     data_model_obj = data_model.DataModel()
 
