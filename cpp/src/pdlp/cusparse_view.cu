@@ -7,10 +7,12 @@
 
 #include <cuopt/error.hpp>
 #include <utilities/device_scalar_init.hpp>
+#include <utilities/logger.hpp>
 #include <utilities/macros.cuh>
 
 #include <mip_heuristics/mip_constants.hpp>
 #include <pdlp/cusparse_view.hpp>
+#include <pdlp/packed_spmv.cuh>
 #include <pdlp/pdlp_climber_strategy.hpp>
 #include <pdlp/utilities/pdlp_debug.hpp>
 #include <pdlp/utils.cuh>
@@ -24,7 +26,15 @@
 #include <cuda_runtime_api.h>
 #include <dlfcn.h>
 
+#include <thrust/fill.h>
 #include <cub/device/device_transform.cuh>
+
+#include <chrono>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
 
 struct double_to_float_functor {
   __host__ __device__ float operator()(double val) const { return static_cast<float>(val); }
@@ -194,12 +204,12 @@ cusparseStatus_t cusparse_spmvop_buffer_size(cusparseHandle_t handle,
                                              cusparseDnVecDescr_t vecY,
                                              cusparseDnVecDescr_t vecZ,
                                              cudaDataType computeType,
-                                             size_t* bufferSize)
+                                             size_t* bufferSize,
+                                             cusparseSpMVOpAlg_t alg = CUSPARSE_SPMVOP_ALG_DEFAULT)
 {
   static const auto fn =
     dynamic_load_runtime::function<cusparseSpMVOp_bufferSize_sig>("cusparseSpMVOp_bufferSize");
-  return (*fn)(
-    handle, opA, matA, vecX, vecY, vecZ, computeType, CUSPARSE_SPMVOP_ALG_DEFAULT, bufferSize);
+  return (*fn)(handle, opA, matA, vecX, vecY, vecZ, computeType, alg, bufferSize);
 }
 
 cusparseStatus_t cusparse_spmvop_create_descr(cusparseHandle_t handle,
@@ -210,12 +220,12 @@ cusparseStatus_t cusparse_spmvop_create_descr(cusparseHandle_t handle,
                                               cusparseDnVecDescr_t vecY,
                                               cusparseDnVecDescr_t vecZ,
                                               cudaDataType computeType,
-                                              void* buffer)
+                                              void* buffer,
+                                              cusparseSpMVOpAlg_t alg = CUSPARSE_SPMVOP_ALG_DEFAULT)
 {
   static const auto fn =
     dynamic_load_runtime::function<cusparseSpMVOp_createDescr_sig>("cusparseSpMVOp_createDescr");
-  return (*fn)(
-    handle, descr, opA, matA, vecX, vecY, vecZ, computeType, CUSPARSE_SPMVOP_ALG_DEFAULT, buffer);
+  return (*fn)(handle, descr, opA, matA, vecX, vecY, vecZ, computeType, alg, buffer);
 }
 
 void cusparse_spmvop_descr_deleter_t::operator()(cusparseSpMVOpDescr_t descr) const noexcept
@@ -241,11 +251,12 @@ cusparse_spmvop_descr_uptr make_spmvop_descr(cusparseHandle_t handle,
                                              cusparse_dn_vec_descr_view vecY,
                                              cusparse_dn_vec_descr_view vecZ,
                                              cudaDataType computeType,
-                                             rmm::device_uvector<uint8_t>& buffer)
+                                             rmm::device_uvector<uint8_t>& buffer,
+                                             cusparseSpMVOpAlg_t alg)
 {
   cusparseSpMVOpDescr_t descr{nullptr};
   RAFT_CUSPARSE_TRY(cusparse_spmvop_create_descr(
-    handle, &descr, opA, matA, vecX, vecY, vecZ, computeType, buffer.data()));
+    handle, &descr, opA, matA, vecX, vecY, vecZ, computeType, buffer.data(), alg));
   return cusparse_spmvop_descr_uptr{descr};
 }
 
@@ -1113,6 +1124,82 @@ void cusparse_view_t<i_t, f_t>::redirect_cusparse_csr_structure_pointers(
                                A_T_float_.data()));
     }
   }
+
+#if CUDA_VER_12_4_UP
+  // A cuSPARSE that drops the SpMV preprocess when the offsets or indices pointers change (newer
+  // than the CUDA 13.3 toolkit's) leaves the CSR_ALG2 calls on A and A_T unpreprocessed after the
+  // re-pointing above, which makes every call slower. Redo it on the final arrays: one pass over
+  // the offsets, and a no-op for a library that keeps the preprocess.
+  if (!batch_mode_) {
+    const auto stream = handle_ptr_->get_stream();
+    const rmm::device_scalar<f_t> alpha{one_v<f_t>, stream};
+    const rmm::device_scalar<f_t> beta{zero_v<f_t>, stream};
+    my_cusparsespmv_preprocess(handle_ptr_->get_cusparse_handle(),
+                               CUSPARSE_OPERATION_NON_TRANSPOSE,
+                               alpha.data(),
+                               A.get(),
+                               c.get(),
+                               beta.data(),
+                               dual_solution.get(),
+                               CUSPARSE_SPMV_CSR_ALG2,
+                               buffer_non_transpose.data(),
+                               stream.get());
+    my_cusparsespmv_preprocess(handle_ptr_->get_cusparse_handle(),
+                               CUSPARSE_OPERATION_NON_TRANSPOSE,
+                               alpha.data(),
+                               A_T.get(),
+                               dual_solution.get(),
+                               beta.data(),
+                               c.get(),
+                               CUSPARSE_SPMV_CSR_ALG2,
+                               buffer_transpose.data(),
+                               stream.get());
+  }
+#endif
+}
+
+namespace {
+// Switches the pointer mode of a cuSPARSE handle for the duration of one call and restores it.
+class pointer_mode_guard_t {
+ public:
+  pointer_mode_guard_t(cusparseHandle_t handle, cusparsePointerMode_t wanted) : handle_(handle)
+  {
+    RAFT_CUSPARSE_TRY(cusparseGetPointerMode(handle_, &previous_));
+    if (previous_ != wanted) {
+      RAFT_CUSPARSE_TRY(cusparseSetPointerMode(handle_, wanted));
+      changed_ = true;
+    }
+  }
+  ~pointer_mode_guard_t()
+  {
+    if (changed_) { RAFT_CUSPARSE_TRY_NO_THROW(cusparseSetPointerMode(handle_, previous_)); }
+  }
+  pointer_mode_guard_t(const pointer_mode_guard_t&)            = delete;
+  pointer_mode_guard_t& operator=(const pointer_mode_guard_t&) = delete;
+
+ private:
+  cusparseHandle_t handle_;
+  cusparsePointerMode_t previous_{CUSPARSE_POINTER_MODE_DEVICE};
+  bool changed_{false};
+};
+
+#if CUOPT_CUSPARSE_VER_12_8_UP
+constexpr cusparseSpMVOpAlg_t k_spmvop_alg2 = static_cast<cusparseSpMVOpAlg_t>(2);
+#endif
+}  // namespace
+
+template <typename i_t, typename f_t>
+const char* cusparse_view_t<i_t, f_t>::spmv_impl_name(spmv_impl_t impl)
+{
+  switch (impl) {
+    case spmv_impl_t::csr_alg2_device: return "csr_alg2_device";
+    case spmv_impl_t::csr_alg2_host: return "csr_alg2_host";
+    case spmv_impl_t::spmvop_device: return "spmvop_device";
+    case spmv_impl_t::spmvop_host: return "spmvop_host";
+    case spmv_impl_t::spmvop_alg2_host: return "spmvop_alg2_host";
+    case spmv_impl_t::packed: return "packed";
+  }
+  return "?";
 }
 
 // Mixed precision SpMV implementation: FP32 matrix with FP64 vectors and FP64 compute type
@@ -1267,6 +1354,312 @@ void cusparse_view_t<i_t, f_t>::create_spmv_op_plans(bool is_reflected)
     spmv_op_plan_A_ = make_spmvop_plan(handle_ptr_->get_cusparse_handle(), spmv_op_descr_A_.get());
   }
 #endif  // CUOPT_CUSPARSE_VER_12_8_UP
+}
+
+// One SpMV y = M x with alpha = 1 and beta = 0 through the given candidate. at_side: M = A^T (true)
+// or A.
+template <typename i_t, typename f_t>
+void cusparse_view_t<i_t, f_t>::spmv_call_(spmv_impl_t impl,
+                                           bool at_side,
+                                           cusparse_dn_vec_descr_view x,
+                                           cusparse_dn_vec_descr_view y,
+                                           const f_t* alpha_dev,
+                                           const f_t* beta_dev,
+                                           cudaStream_t stream)
+{
+  if constexpr (std::is_same_v<f_t, double>) {
+    if (impl == spmv_impl_t::packed) {
+      const spmv_side_t& pside = at_side ? sel_At_ : sel_A_;
+      cuopt_assert(pside.packed != nullptr, "packed plan missing");
+      int64_t xs = 0, ys = 0;
+      void *xp = nullptr, *yp = nullptr;
+      cudaDataType_t xt, yt;
+      RAFT_CUSPARSE_TRY(cusparseDnVecGet(x, &xs, &xp, &xt));
+      RAFT_CUSPARSE_TRY(cusparseDnVecGet(y, &ys, &yp, &yt));
+      pside.packed->launch(static_cast<const double*>(xp), static_cast<double*>(yp), stream);
+      return;
+    }
+    auto handle     = handle_ptr_->get_cusparse_handle();
+    const bool host = impl == spmv_impl_t::csr_alg2_host || impl == spmv_impl_t::spmvop_host ||
+                      impl == spmv_impl_t::spmvop_alg2_host;
+    const double* alpha = host ? &host_one_ : alpha_dev;
+    const double* beta  = host ? &host_zero_ : beta_dev;
+    pointer_mode_guard_t guard(handle,
+                               host ? CUSPARSE_POINTER_MODE_HOST : CUSPARSE_POINTER_MODE_DEVICE);
+    if (impl == spmv_impl_t::csr_alg2_device || impl == spmv_impl_t::csr_alg2_host) {
+      RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsespmv(
+        handle,
+        CUSPARSE_OPERATION_NON_TRANSPOSE,
+        alpha,
+        at_side ? A_T.get() : A.get(),
+        x,
+        beta,
+        y,
+        CUSPARSE_SPMV_CSR_ALG2,
+        reinterpret_cast<double*>(at_side ? buffer_transpose.data() : buffer_non_transpose.data()),
+        stream));
+      return;
+    }
+#if CUOPT_CUSPARSE_VER_12_8_UP
+    const spmv_side_t& side   = at_side ? sel_At_ : sel_A_;
+    cusparseSpMVOpPlan_t plan = (impl == spmv_impl_t::spmvop_alg2_host)
+                                  ? side.plan_alt.get()
+                                  : (at_side ? spmv_op_plan_A_t_.get() : spmv_op_plan_A_.get());
+    cusparse_spmvop_run(handle, plan, alpha, beta, x, y, y, stream);
+#else
+    EXE_CUOPT_FAIL("cusparseSpMVOp is not available in this build");
+#endif
+  }
+}
+
+template <typename i_t, typename f_t>
+void cusparse_view_t<i_t, f_t>::run_At_y(const f_t* alpha_dev,
+                                         const f_t* beta_dev,
+                                         cudaStream_t stream)
+{
+  spmv_call_(
+    sel_At_.impl, true, dual_solution.get(), current_AtY.get(), alpha_dev, beta_dev, stream);
+}
+
+template <typename i_t, typename f_t>
+void cusparse_view_t<i_t, f_t>::run_A_x(const f_t* alpha_dev,
+                                        const f_t* beta_dev,
+                                        cudaStream_t stream)
+{
+  spmv_call_(sel_A_.impl,
+             false,
+             reflected_primal_solution.get(),
+             dual_gradient.get(),
+             alpha_dev,
+             beta_dev,
+             stream);
+}
+
+// Runtime selection of the SpMV of both sides, see spmv_select.hpp. Candidates are timed with the
+// real matrices on scratch vectors (the solver state is not touched). The first candidate of every
+// side is the call the default code makes and the second is its twin with host scalars (same
+// algorithm); the faster of the two is the reference, and any other candidate is chosen only if it
+// beats the reference by the margin. Every candidate's result must equal the default call's result
+// (another summation order only); a wrong but fast candidate is dropped. In the non-reflected
+// (adaptive step) modes only the A-transpose side is selected: its call runs on the first
+// iteration and after a restart to the average, while the other SpMVs of those modes keep their
+// fixed calls.
+template <typename i_t, typename f_t>
+void cusparse_view_t<i_t, f_t>::select_spmv_impls(bool is_reflected,
+                                                  const spmv_select::options_t& opt)
+{
+  if (!opt.enabled) { return; }
+  if constexpr (std::is_same_v<f_t, double>) {
+    if (batch_mode_ || mixed_precision_enabled_) { return; }
+    const auto stream            = handle_ptr_->get_stream();
+    [[maybe_unused]] auto handle = handle_ptr_->get_cusparse_handle();
+    RAFT_CUSPARSE_TRY(cusparseSetStream(handle, stream.get()));
+    int64_t rows = 0, cols = 0, nnz = 0;
+    RAFT_CUSPARSE_TRY(cusparseSpMatGetSize(A.get(), &rows, &cols, &nnz));
+    if (nnz < opt.min_nnz) {
+      CUOPT_LOG_DEBUG("SpMV selection: %lld nonzeros are below the minimum %lld, default call kept",
+                      static_cast<long long>(nnz),
+                      static_cast<long long>(opt.min_nnz));
+      return;
+    }
+    if (!sel_alpha_dev_) {
+      // The selection is optional: if its scalars cannot be allocated the default calls stay.
+      try {
+        const double one_d  = 1.0;  // lvalues: this RMM deletes the constructor taking a temporary
+        const double zero_d = 0.0;
+        auto alpha          = std::make_unique<rmm::device_scalar<double>>(one_d, stream);
+        auto beta           = std::make_unique<rmm::device_scalar<double>>(zero_d, stream);
+        // the constructors enqueue copies from one_d and zero_d: finish them while those are alive
+        RAFT_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+        sel_alpha_dev_ = std::move(alpha);
+        sel_beta_dev_  = std::move(beta);
+      } catch (const std::exception& e) {
+        cudaGetLastError();
+        CUOPT_LOG_INFO("SpMV selection skipped, its scalars cannot be allocated: %s", e.what());
+        return;
+      }
+    }
+    [[maybe_unused]] const bool have_op = is_cusparse_runtime_spmvop_supported();
+
+    for (const bool at_side : {true, false}) {
+      if (!at_side && !is_reflected) { continue; }
+      spmv_side_t& side = at_side ? sel_At_ : sel_A_;
+      const char* label = at_side ? "A^T" : "A";
+      side.selected     = false;
+      const int64_t xl  = at_side ? rows : cols;
+      const int64_t yl  = at_side ? cols : rows;
+
+      bool default_is_spmvop = false;
+#if CUOPT_CUSPARSE_VER_12_8_UP
+      default_is_spmvop =
+        have_op && (at_side ? spmv_op_plan_A_t_.get() : spmv_op_plan_A_.get()) != nullptr;
+#endif
+      // Index 0 is the default call, index 1 its twin with host scalars (same algorithm, same
+      // risk).
+      std::vector<spmv_impl_t> impls;
+      if (default_is_spmvop) {
+        impls = {spmv_impl_t::spmvop_device, spmv_impl_t::spmvop_host, spmv_impl_t::csr_alg2_host};
+      } else {
+        impls = {spmv_impl_t::csr_alg2_device, spmv_impl_t::csr_alg2_host};
+      }
+
+#if CUOPT_CUSPARSE_VER_12_8_UP
+      // SpMVOp ALG2, which the default path does not have (extra workspace, only if it fits).
+      if (default_is_spmvop) {
+        try {
+          cusparse_sp_mat_descr_view mat = at_side ? A_T.get() : A.get();
+          cusparse_dn_vec_descr_view vx =
+            at_side ? dual_solution.get() : reflected_primal_solution.get();
+          cusparse_dn_vec_descr_view vy = at_side ? current_AtY.get() : dual_gradient.get();
+          size_t bytes                  = 0;
+          RAFT_CUSPARSE_TRY(cusparse_spmvop_buffer_size(handle,
+                                                        CUSPARSE_OPERATION_NON_TRANSPOSE,
+                                                        mat,
+                                                        vx,
+                                                        vy,
+                                                        vy,
+                                                        CUDA_R_64F,
+                                                        &bytes,
+                                                        k_spmvop_alg2));
+          size_t free_b = 0, total_b = 0;
+          if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && bytes > free_b / 10) {
+            CUOPT_LOG_INFO(
+              "SpMV selection (%s): SpMVOp ALG2 workspace of %zu bytes does not fit", label, bytes);
+          } else {
+            side.buffer_alt = std::make_unique<rmm::device_uvector<uint8_t>>(bytes, stream);
+            side.descr_alt  = make_spmvop_descr(handle,
+                                               CUSPARSE_OPERATION_NON_TRANSPOSE,
+                                               mat,
+                                               vx,
+                                               vy,
+                                               vy,
+                                               CUDA_R_64F,
+                                               *side.buffer_alt,
+                                               k_spmvop_alg2);
+            side.plan_alt   = make_spmvop_plan(handle, side.descr_alt.get());
+            impls.push_back(spmv_impl_t::spmvop_alg2_host);
+          }
+        } catch (const std::exception& e) {
+          side.plan_alt.reset();
+          side.descr_alt.reset();
+          side.buffer_alt.reset();
+          CUOPT_LOG_INFO("SpMV selection (%s): SpMVOp ALG2 not available: %s", label, e.what());
+        }
+      }
+#endif
+
+      // Packed backends (FP64 only): one plan per side, built on the device; kept only if it wins.
+      side.packed.reset();
+      std::string packed_kind;
+      if (opt.packed) {
+        try {
+          cusparse_sp_mat_descr_view mat = at_side ? A_T.get() : A.get();
+          int64_t r_ = 0, c_ = 0, z_ = 0;
+          void *p_off = nullptr, *p_idx = nullptr, *p_val = nullptr;
+          cusparseIndexType_t t_off, t_idx;
+          cusparseIndexBase_t base;
+          cudaDataType_t t_val;
+          RAFT_CUSPARSE_TRY(cusparseCsrGet(
+            mat, &r_, &c_, &z_, &p_off, &p_idx, &p_val, &t_off, &t_idx, &base, &t_val));
+          if (t_off != CUSPARSE_INDEX_32I || t_idx != CUSPARSE_INDEX_32I || t_val != CUDA_R_64F ||
+              base != CUSPARSE_INDEX_BASE_ZERO) {
+            throw std::runtime_error("packed needs a 32-bit, zero-based, FP64 CSR matrix");
+          }
+          const auto t_plan = std::chrono::steady_clock::now();
+          packed_info_t pinfo;
+          auto plan = packed_plan::try_build(static_cast<int>(r_),
+                                             static_cast<int>(c_),
+                                             z_,
+                                             static_cast<const int*>(p_off),
+                                             static_cast<const int*>(p_idx),
+                                             static_cast<const double*>(p_val),
+                                             stream.get(),
+                                             pinfo);
+          const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_plan)
+              .count();
+          if (plan) {
+            side.packed = std::move(plan);
+            packed_kind = pinfo.kind;
+            impls.push_back(spmv_impl_t::packed);
+            CUOPT_LOG_INFO("SpMV selection (%s): packed %s, %d distinct values, built in %.1f ms",
+                           label,
+                           pinfo.kind.c_str(),
+                           pinfo.distinct,
+                           ms);
+          } else {
+            CUOPT_LOG_INFO("SpMV selection (%s): packed not eligible: %s [%.1f ms]",
+                           label,
+                           pinfo.why_not.c_str(),
+                           ms);
+          }
+        } catch (const std::exception& e) {
+          cudaGetLastError();
+          side.packed.reset();
+          CUOPT_LOG_INFO("SpMV selection (%s): packed not available: %s", label, e.what());
+        }
+      }
+
+      try {
+        rmm::device_uvector<double> sx(static_cast<size_t>(xl), stream);
+        rmm::device_uvector<double> sy(static_cast<size_t>(yl), stream);
+        thrust::fill(handle_ptr_->get_thrust_policy(), sx.begin(), sx.end(), 1.0);
+        RAFT_CUDA_TRY(cudaMemsetAsync(sy.data(), 0, sizeof(double) * yl, stream.get()));
+        auto dx = make_dnvec<double>(xl, sx.data());
+        auto dy = make_dnvec<double>(yl, sy.data());
+
+        std::vector<spmv_select::candidate_t> cands;
+        for (const auto impl : impls) {
+          std::string name = spmv_impl_name(impl);
+          if (impl == spmv_impl_t::packed) { name += "_" + packed_kind; }
+          cands.push_back(
+            {name, [this, impl, at_side, x = dx.get(), y = dy.get()](cudaStream_t s) {
+               spmv_call_(impl, at_side, x, y, sel_alpha_dev_->data(), sel_beta_dev_->data(), s);
+             }});
+        }
+        const auto t = spmv_select::time_candidates(stream.get(), cands, opt);
+        RAFT_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+        if (!std::isfinite(t.us[0])) {
+          throw std::runtime_error("the default call could not be timed");
+        }
+
+        // The reference of the margin rule is the better of the default call and its host-scalar
+        // twin.
+        const int ref  = (std::isfinite(t.us[1]) && t.us[1] <= t.us[0]) ? 1 : 0;
+        const int pick = spmv_select::decide(t, ref, opt.margin);
+        side.impl      = impls[pick];
+        side.selected  = pick != 0;
+        std::string times;
+        for (size_t i = 0; i < impls.size(); ++i) {
+          char buf[96];
+          std::snprintf(buf, sizeof(buf), " %s=%.2f", cands[i].name.c_str(), t.us[i]);
+          times += buf;
+        }
+        CUOPT_LOG_DEBUG("SpMV selection %s: nnz=%lld K=%d us:%s",
+                        label,
+                        static_cast<long long>(nnz),
+                        t.k,
+                        times.c_str());
+        CUOPT_LOG_INFO("SpMV selection %s: %s (%.3fx over the default call) [%.1f ms]",
+                       label,
+                       cands[pick].name.c_str(),
+                       t.us[0] / t.us[pick],
+                       t.overhead_ms);
+      } catch (const std::exception& e) {
+        side.selected = false;
+        cudaGetLastError();  // a failed capture or candidate must not trip later error checks
+        CUOPT_LOG_INFO("SpMV selection (%s) failed, default call kept: %s", label, e.what());
+      }
+      if (!(side.selected && side.impl == spmv_impl_t::packed)) { side.packed.reset(); }
+#if CUOPT_CUSPARSE_VER_12_8_UP
+      if (!(side.selected && side.impl == spmv_impl_t::spmvop_alg2_host)) {
+        side.plan_alt.reset();
+        side.descr_alt.reset();
+        side.buffer_alt.reset();
+      }
+#endif
+    }
+  }
 }
 
 #if MIP_INSTANTIATE_FLOAT || PDLP_INSTANTIATE_FLOAT
