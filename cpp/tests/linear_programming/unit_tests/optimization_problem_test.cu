@@ -186,6 +186,8 @@ TEST(optimization_problem_t, test_set_get_fields)
   EXPECT_THROW(problem.set_csr_constraint_matrix_64(A_host, 3, indices_host, 2, wide_offsets, 3),
                cuopt::logic_error);
   problem.set_csr_constraint_matrix_64(A_host, 3, indices_host, 3, wide_offsets, 3);
+  static_assert(std::is_same_v<decltype(problem.get_nnz()), int64_t>);
+  EXPECT_EQ(problem.get_nnz(), 3);
   EXPECT_EQ(problem.get_constraint_matrix_offsets_host(), (std::vector<int>{0, 1, 3}));
 
   // Test b_

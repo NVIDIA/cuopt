@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -1479,7 +1480,12 @@ cuopt_int_t cuOptGetProblemIntAttribute(cuOptOptimizationProblem problem,
       *value_out = iface->get_n_constraints() +
                    static_cast<cuopt_int_t>(iface->get_quadratic_constraints().size());
       return CUOPT_SUCCESS;
-    case CUOPT_ATTR_NUM_NONZEROS: *value_out = iface->get_nnz(); return CUOPT_SUCCESS;
+    case CUOPT_ATTR_NUM_NONZEROS: {
+      const auto nnz = iface->get_nnz();
+      if (nnz > std::numeric_limits<cuopt_int_t>::max()) { return CUOPT_INVALID_ARGUMENT; }
+      *value_out = static_cast<cuopt_int_t>(nnz);
+      return CUOPT_SUCCESS;
+    }
     case CUOPT_ATTR_NUM_INTEGERS: *value_out = iface->get_n_integers(); return CUOPT_SUCCESS;
     case CUOPT_ATTR_OBJECTIVE_SENSE:
       *value_out = iface->get_sense() ? CUOPT_MAXIMIZE : CUOPT_MINIMIZE;
@@ -1626,8 +1632,10 @@ cuopt_int_t cuOptGetConstraintMatrixCSR(cuOptOptimizationProblem problem,
   if (constraint_matrix_column_indices_ptr == nullptr) { return CUOPT_INVALID_ARGUMENT; }
   if (constraint_matrix_coefficients_ptr == nullptr) { return CUOPT_INVALID_ARGUMENT; }
 
-  auto* iface          = get_iface(problem);
-  cuopt_int_t num_nnz  = iface->get_nnz();
+  auto* iface    = get_iface(problem);
+  const auto nnz = iface->get_nnz();
+  if (nnz > std::numeric_limits<cuopt_int_t>::max()) { return CUOPT_INVALID_ARGUMENT; }
+  const auto num_nnz   = static_cast<cuopt_int_t>(nnz);
   cuopt_int_t num_rows = iface->get_n_constraints();
 
   iface->copy_constraint_matrix_to_host(constraint_matrix_coefficients_ptr,
@@ -1650,11 +1658,13 @@ cuopt_int_t cuOptGetConstraintMatrixCSC(cuOptOptimizationProblem problem,
   auto* iface         = get_iface(problem);
   const cuopt_int_t n = iface->get_n_variables();
   const cuopt_int_t m = iface->get_n_constraints();
+  const auto count    = iface->get_nnz();
+  if (count > std::numeric_limits<cuopt_int_t>::max()) { return CUOPT_INVALID_ARGUMENT; }
 
   std::vector<cuopt_int_t> row_offsets = iface->get_constraint_matrix_offsets_host();
   std::vector<cuopt_int_t> col_indices = iface->get_constraint_matrix_indices_host();
   std::vector<cuopt_float_t> values    = iface->get_constraint_matrix_values_host();
-  const cuopt_int_t nnz                = static_cast<cuopt_int_t>(values.size());
+  const auto nnz                       = static_cast<cuopt_int_t>(count);
 
   // Empty / unset matrix: emit all-zero column offsets and nothing else.
   if (row_offsets.size() < m + 1 || nnz == 0) {

@@ -846,8 +846,7 @@ bool arc_flow_t<i_t, f_t>::recognize(
 {
   const i_t n_variables   = op_problem.get_n_variables();
   const i_t n_constraints = op_problem.get_n_constraints();
-  const auto nnz          = static_cast<int64_t>(op_problem.get_constraint_matrix_values().size());
-  if (!arcflow_accepts_shape(n_variables, n_constraints, nnz)) { return false; }
+  if (!arcflow_accepts_shape(n_variables, n_constraints, op_problem.get_nnz())) { return false; }
   if (op_problem.get_n_integers() != n_variables) { return false; }
   if (!op_problem.get_variable_lower_bounds().is_empty() &&
       (i_t)op_problem.get_variable_lower_bounds().size() != n_variables) {

@@ -350,9 +350,9 @@ i_t cpu_optimization_problem_t<i_t, f_t>::get_n_constraints() const
 }
 
 template <typename i_t, typename f_t>
-i_t cpu_optimization_problem_t<i_t, f_t>::get_nnz() const
+int64_t cpu_optimization_problem_t<i_t, f_t>::get_nnz() const
 {
-  return A_.size();
+  return static_cast<int64_t>(A_.size());
 }
 
 template <typename i_t, typename f_t>

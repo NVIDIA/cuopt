@@ -480,12 +480,9 @@ i_t optimization_problem_t<i_t, f_t>::get_n_constraints() const
 }
 
 template <typename i_t, typename f_t>
-i_t optimization_problem_t<i_t, f_t>::get_nnz() const
+int64_t optimization_problem_t<i_t, f_t>::get_nnz() const
 {
-  cuopt_expects(A_.size() <= static_cast<size_t>(std::numeric_limits<i_t>::max()),
-                error_type_t::ValidationError,
-                "This operation requires a 32-bit nonzero count");
-  return static_cast<i_t>(A_.size());
+  return static_cast<int64_t>(A_.size());
 }
 
 template <typename i_t, typename f_t>
@@ -868,7 +865,7 @@ typename optimization_problem_t<i_t, f_t>::view_t optimization_problem_t<i_t, f_
   optimization_problem_t<i_t, f_t>::view_t v;
   v.n_vars        = get_n_variables();
   v.n_constraints = get_n_constraints();
-  v.nnz           = static_cast<int64_t>(A_.size());
+  v.nnz           = get_nnz();
   v.A             = raft::device_span<f_t>{const_cast<f_t*>(get_constraint_matrix_values().data()),
                                            get_constraint_matrix_values().size()};
   v.A_indices     = raft::device_span<const i_t>{get_constraint_matrix_indices().data(),

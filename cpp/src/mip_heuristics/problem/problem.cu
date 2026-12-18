@@ -133,7 +133,7 @@ problem_t<i_t, f_t>::problem_t(
     n_constraints(problem_.get_n_constraints()),
     n_binary_vars(0),
     n_integer_vars(0),
-    nnz(problem_.get_constraint_matrix_values().size()),
+    nnz(problem_.get_nnz()),
     maximize(problem_.get_sense()),
     presolve_data(problem_, handle_ptr->get_stream()),
     reverse_coefficients(0, problem_.get_handle_ptr()->get_stream()),

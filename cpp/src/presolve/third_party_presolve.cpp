@@ -1066,6 +1066,11 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_op_problem(
   cuopt_expects(!op_problem.has_quadratic_constraints(),
                 error_type_t::ValidationError,
                 "Presolve does not support optimization_problem with quadratic constraints");
+  if (presolver == presolver_t::Papilo) {
+    cuopt_expects(op_problem.get_nnz() <= std::numeric_limits<i_t>::max(),
+                  error_type_t::ValidationError,
+                  "PaPILO requires a 32-bit nonzero count");
+  }
 
   auto mps = ::cuopt::mathematical_optimization::op_problem_to_mps_data_model<i_t, f_t>(op_problem);
 

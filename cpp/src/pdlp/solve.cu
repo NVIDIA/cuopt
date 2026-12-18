@@ -1101,7 +1101,7 @@ static double batch_pdlp_memory_estimator(const optimization_problem_t<i_t, f_t>
   // In PDLP we store the scaled version of the problem which contains all of those
   total_memory += problem.get_constraint_matrix_indices().size() * sizeof(i_t);
   total_memory += problem.get_constraint_matrix_offsets().size() * sizeof(int64_t);
-  total_memory += problem.get_constraint_matrix_values().size() * sizeof(f_t);
+  total_memory += problem.get_nnz() * sizeof(f_t);
   total_memory *= 2.0;  // To account for the A_t matrix
 
   // Internally we always use have a scaled and an unscaled version of the objective coefficients
@@ -2256,6 +2256,23 @@ static void clip_initial_primal_to_bounds(const optimization_problem_t<i_t, f_t>
 }
 
 template <typename i_t, typename f_t>
+static void select_lp_method_for_nnz(int64_t nnz, pdlp_solver_settings_t<i_t, f_t>& settings)
+{
+  if (nnz <= std::numeric_limits<i_t>::max()) { return; }
+  cuopt_expects(settings.method == method_t::Concurrent || settings.method == method_t::PDLP,
+                error_type_t::ValidationError,
+                "The matrix has %lld nonzeros. %s requires 32-bit row offsets.",
+                static_cast<long long>(nnz),
+                method_to_string(settings.method).c_str());
+  if (settings.method == method_t::Concurrent) {
+    CUOPT_LOG_INFO("Matrix exceeds INT_MAX nonzeros; using PDLP");
+    settings.method = method_t::PDLP;
+  }
+  settings.crossover = false;
+  settings.num_gpus  = 1;
+}
+
+template <typename i_t, typename f_t>
 optimization_problem_solution_t<i_t, f_t> solve_lp(
   optimization_problem_t<i_t, f_t>& op_problem,
   pdlp_solver_settings_t<i_t, f_t> const& settings_const,
@@ -2304,11 +2321,11 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
 
     if (!settings_const.inside_mip) {
       CUOPT_LOG_INFO(
-        "Solving a problem with %d constraints, %d variables (%d integers), and %zu nonzeros",
+        "Solving a problem with %d constraints, %d variables (%d integers), and %lld nonzeros",
         op_problem.get_n_constraints(),
         op_problem.get_n_variables(),
         0,
-        op_problem.get_constraint_matrix_values().size());
+        static_cast<long long>(op_problem.get_nnz()));
       op_problem.print_scaling_information();
     }
 
@@ -2331,8 +2348,8 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
         // (~20-30ms) exceeds the simplex solve time. Based on Netlib benchmarks,
         // problems with fewer than 8000 nonzeros never benefit from PSLP presolve.
         settings.presolver = presolver_t::None;
-        CUOPT_LOG_INFO("Skipping presolve for small problem (nnz=%d < %d)",
-                       op_problem.get_nnz(),
+        CUOPT_LOG_INFO("Skipping presolve for small problem (nnz=%lld < %d)",
+                       static_cast<long long>(op_problem.get_nnz()),
                        presolve_nnz_threshold);
       } else if (!(settings.sequence_solve && settings.method == method_t::Barrier)) {
         settings.presolver = presolver_t::PSLP;
@@ -2375,6 +2392,7 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
     // referenced by problem.original_problem_ptr) remains alive through the solve.
     std::optional<mip::third_party_presolve_device_result_t<i_t, f_t>> result;
 
+    if (!run_presolve) { select_lp_method_for_nnz(op_problem.get_nnz(), settings); }
     if (run_presolve) {
       sort_csr(op_problem);
       // allocate no more than 10% of the time limit to presolve.
@@ -2669,6 +2687,9 @@ cuopt::mathematical_optimization::io::mps_data_model_t<i_t, f_t> op_problem_to_m
   const optimization_problem_t<i_t, f_t>& op_problem)
 {
   raft::common::nvtx::range fun_scope("op_problem -> mps_data_model (D->H)");
+  cuopt_expects(op_problem.get_nnz() <= std::numeric_limits<i_t>::max(),
+                error_type_t::ValidationError,
+                "The 32-bit host MPS model cannot represent the nonzero count");
   cuopt::mathematical_optimization::io::mps_data_model_t<i_t, f_t> mps;
 
   mps.set_maximize(op_problem.get_sense());
@@ -2824,20 +2845,7 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
       return std::move(*terminal);
     }
 
-    const auto reduced_nnz = result.reduced_problem.get_nnz();
-    if (reduced_nnz > std::numeric_limits<i_t>::max()) {
-      cuopt_expects(settings.method == method_t::Concurrent || settings.method == method_t::PDLP,
-                    error_type_t::ValidationError,
-                    "The PSLP-reduced matrix has %lld nonzeros. %s requires 32-bit row offsets.",
-                    static_cast<long long>(reduced_nnz),
-                    method_to_string(settings.method).c_str());
-      if (settings.method == method_t::Concurrent) {
-        CUOPT_LOG_INFO("Reduced matrix exceeds INT_MAX nonzeros; using PDLP");
-        reduced_settings.method = method_t::PDLP;
-      }
-      reduced_settings.crossover = false;
-      reduced_settings.num_gpus  = 1;
-    }
+    select_lp_method_for_nnz(result.reduced_problem.get_nnz(), reduced_settings);
     auto problem           = upload_mps_data_model<i_t>(handle_ptr, result.reduced_problem);
     result.reduced_problem = {};
     const bool solved_by_presolve =

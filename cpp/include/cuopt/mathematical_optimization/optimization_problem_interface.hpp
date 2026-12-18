@@ -317,7 +317,7 @@ class optimization_problem_interface_t {
 
   virtual i_t get_n_variables() const                                               = 0;
   virtual i_t get_n_constraints() const                                             = 0;
-  virtual i_t get_nnz() const                                                       = 0;
+  virtual int64_t get_nnz() const                                                   = 0;
   virtual i_t get_n_integers() const                                                = 0;
   virtual const rmm::device_uvector<f_t>& get_constraint_matrix_values() const      = 0;
   virtual rmm::device_uvector<f_t>& get_constraint_matrix_values()                  = 0;

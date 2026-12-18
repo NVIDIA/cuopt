@@ -219,9 +219,12 @@ static simplex::user_problem_t<i_t, f_t> cuopt_optimization_problem_to_user_prob
   raft::common::nvtx::range fun_scope("QCQP: cuopt_optimization_problem_to_user_problem");
   simplex::user_problem_t<i_t, f_t> user_problem(handle_ptr);
 
-  i_t const m  = model.get_n_constraints();
-  i_t const n  = model.get_n_variables();
-  i_t const nz = model.get_nnz();
+  i_t const m = model.get_n_constraints();
+  i_t const n = model.get_n_variables();
+  cuopt_expects(model.get_nnz() <= std::numeric_limits<i_t>::max(),
+                error_type_t::ValidationError,
+                "The QCQP solver requires a 32-bit nonzero count");
+  const auto nz = static_cast<i_t>(model.get_nnz());
 
   user_problem.num_rows  = m;
   user_problem.num_cols  = n;

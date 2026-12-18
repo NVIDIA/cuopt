@@ -163,6 +163,10 @@ std::unique_ptr<fj_cpu_climber_t<i_t, f_t>> init_fj_cpu_from_optimization_proble
   fj_settings_t settings)
 {
   raft::common::nvtx::range scope("init_fj_cpu_from_optimization_problem");
+  cuopt_expects(problem.get_nnz() <= std::numeric_limits<i_t>::max(),
+                error_type_t::ValidationError,
+                "CPU feasibility jump requires a nonzero count that fits its index type");
+  i_t nnz     = static_cast<i_t>(problem.get_nnz());
   auto stream = problem.get_handle_ptr()->get_stream();
 
   const double download_start     = tic();
@@ -186,10 +190,8 @@ std::unique_ptr<fj_cpu_climber_t<i_t, f_t>> init_fj_cpu_from_optimization_proble
                                                   device_coefficients.end(),
                                                   f_t{0}) != device_coefficients.end();
   problem.get_handle_ptr()->sync_stream();
-  CUOPT_LOG_DEBUG(
-    "CPUFJ model download from device: %.4fs for %d nnz", toc(download_start), problem.get_nnz());
+  CUOPT_LOG_DEBUG("CPUFJ model download from device: %.4fs for %d nnz", toc(download_start), nnz);
 
-  i_t nnz = problem.get_nnz();
   if (has_zero_coefficients) {
     nnz = compact_zero_coefficients<i_t, f_t>(coefficients, variables, offsets);
   }
