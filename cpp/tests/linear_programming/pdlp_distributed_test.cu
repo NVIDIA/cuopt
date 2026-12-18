@@ -232,7 +232,8 @@ INSTANTIATE_TEST_SUITE_P(
 // the plumbing on small instances that both widths can represent.
 static void expect_distributed_int64_matches_int32(raft::handle_t const& handle,
                                                    std::string const& mps_rel_path,
-                                                   bool fixed_mps_format = false)
+                                                   bool fixed_mps_format,
+                                                   presolver_t presolver)
 {
   constexpr double loose_rel = 1e-3;
   auto approx_equal          = [](double a, double b, double rel) {
@@ -241,16 +242,14 @@ static void expect_distributed_int64_matches_int32(raft::handle_t const& handle,
   };
 
   auto path = make_path_absolute(mps_rel_path);
-  // Parse twice: once with the usual 32-bit model, once with the 64-bit model that only
-  // multi-GPU PDLP can consume. Same file, same contents, just a wider offset/index type.
+  // Read the same input into each index type.
   auto problem_i32 = io::read_mps<int, double>(path, fixed_mps_format);
   auto problem_i64 = io::read_mps<int64_t, double>(path, fixed_mps_format);
 
   pdlp_solver_settings_t<int, double> dist_settings{};
-  dist_settings.method   = method_t::PDLP;
-  dist_settings.num_gpus = -1;  // use every visible GPU
-  // Presolve is not supported for mPDLP64
-  dist_settings.presolver = presolver_t::None;
+  dist_settings.method    = method_t::PDLP;
+  dist_settings.num_gpus  = -1;  // use every visible GPU
+  dist_settings.presolver = presolver;
 
   auto sol_i32 = solve_lp(&handle, problem_i32, dist_settings);
   auto sol_i64 = solve_lp(&handle, problem_i64, dist_settings);
@@ -259,6 +258,8 @@ static void expect_distributed_int64_matches_int32(raft::handle_t const& handle,
     << mps_rel_path << ": int32 model did not reach optimal";
   ASSERT_EQ(static_cast<int>(sol_i64.get_termination_status()), CUOPT_TERMINATION_STATUS_OPTIMAL)
     << mps_rel_path << ": int64 model did not reach optimal";
+  EXPECT_EQ(sol_i64.get_primal_solution().size(), problem_i64.get_n_variables());
+  EXPECT_EQ(sol_i64.get_dual_solution().size(), problem_i64.get_n_constraints());
 
   const auto& info_i32 = sol_i32.get_additional_termination_information();
   const auto& info_i64 = sol_i64.get_additional_termination_information();
@@ -287,7 +288,15 @@ class DistributedPdlpInt64ParityTest
 TEST_P(DistributedPdlpInt64ParityTest, matches_int32_model)
 {
   const auto& param = GetParam();
-  expect_distributed_int64_matches_int32(handle, param.mps_path, param.fixed_mps_format);
+  expect_distributed_int64_matches_int32(
+    handle, param.mps_path, param.fixed_mps_format, presolver_t::None);
+}
+
+TEST_P(DistributedPdlpInt64ParityTest, matches_int32_model_with_pslp)
+{
+  const auto& param = GetParam();
+  expect_distributed_int64_matches_int32(
+    handle, param.mps_path, param.fixed_mps_format, presolver_t::Default);
 }
 
 INSTANTIATE_TEST_SUITE_P(

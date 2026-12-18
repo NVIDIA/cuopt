@@ -439,7 +439,7 @@ int main(int argc, char* argv[])
   program.add_argument("--mps-index-64bit")
     .help(
       "parse MPS/LP input with 64-bit indices (required above INT_MAX nonzeros). "
-      "Single-GPU LP solves use PSLP to presolve the 64-bit model before GPU solve.")
+      "PSLP supports presolve of 64-bit LP models for single-GPU and multi-GPU solves.")
     .default_value(false)
     .implicit_value(true);
 

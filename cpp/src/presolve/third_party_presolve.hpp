@@ -116,6 +116,10 @@ class third_party_presolve_t {
     double time_limit,
     method_t& method) requires std::is_same_v<f_t, double>;
 
+  third_party_presolve_host_result_t<int64_t, f_t> apply_pslp_from_wide_mps(
+    const io::mps_data_model_t<int64_t, f_t>& mps,
+    double time_limit) requires std::is_same_v<f_t, double>;
+
   // If set, only Papilo methods whose getName() is listed are registered
   void set_reduction_allowlist(std::optional<std::unordered_set<std::string>> allowlist)
   {
@@ -202,6 +206,10 @@ class third_party_presolve_t {
   ~third_party_presolve_t();
 
  private:
+  third_party_presolve_status_t run_pslp_from_wide_mps(
+    const io::mps_data_model_t<int64_t, f_t>& mps,
+    double time_limit) requires std::is_same_v<f_t, double>;
+
   template <typename index_t>
   third_party_presolve_status_t apply_pslp(io::mps_data_model_t<index_t, f_t> const& mps,
                                            double time_limit);

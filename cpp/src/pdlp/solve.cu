@@ -2752,6 +2752,14 @@ bool is_multigpu_pdlp_requested(pdlp_solver_settings_t<i_t, f_t> const& settings
   return settings.method == method_t::PDLP && (settings.num_gpus == -1 || settings.num_gpus > 1);
 }
 
+static bool has_postsolve_candidate(pdlp_termination_status_t status)
+{
+  return status == pdlp_termination_status_t::Optimal ||
+         status == pdlp_termination_status_t::PrimalFeasible ||
+         status == pdlp_termination_status_t::TimeLimit ||
+         status == pdlp_termination_status_t::IterationLimit;
+}
+
 template <typename i_t, typename index_t, typename f_t>
 optimization_problem_solution_t<i_t, f_t> solve_lp(
   raft::handle_t const* handle_ptr,
@@ -2815,13 +2823,7 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
       if (solution.get_error_status().get_error_type() != error_type_t::Success) {
         return solution;
       }
-      const auto status = solution.get_termination_status();
-      if (status != pdlp_termination_status_t::Optimal &&
-          status != pdlp_termination_status_t::PrimalFeasible &&
-          status != pdlp_termination_status_t::TimeLimit &&
-          status != pdlp_termination_status_t::IterationLimit) {
-        return solution;
-      }
+      if (!has_postsolve_candidate(solution.get_termination_status())) { return solution; }
       if (solution.get_primal_solution().size() != static_cast<size_t>(problem.get_n_variables()) ||
           solution.get_reduced_cost().size() != static_cast<size_t>(problem.get_n_variables()) ||
           solution.get_dual_solution().size() != static_cast<size_t>(problem.get_n_constraints())) {
@@ -2993,85 +2995,70 @@ optimization_problem_solution_t<i_t, f_t> solve_lp_distributed_from_mps(
     const bool run_presolve = settings_resolved.presolver != presolver_t::None;
 
     std::unique_ptr<mip::third_party_presolve_t<i_t, f_t>> presolver_ptr;
-    std::optional<mip::third_party_presolve_host_result_t<i_t, f_t>> host_res;
-    [[maybe_unused]] double presolve_time = 0.0;
-    // PSLP and PaPILO both take an int32 mps_data_model_t (PSLP's C API is int32-only), so a
-    // 64-bit index model cannot be presolved. Refuse rather than silently skipping presolve.
-    if constexpr (std::is_same_v<index_t, i_t>) {
-      if (run_presolve) {
-        // mirroring single-GPU solve.cu
-        const double presolve_time_limit =
-          std::max(1.0, std::min(0.1 * lp_timer.remaining_time(), 60.0));
-
-        presolver_ptr = std::make_unique<mip::third_party_presolve_t<i_t, f_t>>();
-        host_res      = presolver_ptr->apply_presolve_from_mps_data(
+    std::optional<mip::third_party_presolve_host_result_t<index_t, f_t>> host_res;
+    if (run_presolve) {
+      const double presolve_time_limit =
+        std::max(1.0, std::min(0.1 * lp_timer.remaining_time(), 60.0));
+      presolver_ptr = std::make_unique<mip::third_party_presolve_t<i_t, f_t>>();
+      if constexpr (std::is_same_v<index_t, i_t>) {
+        host_res = presolver_ptr->apply_presolve_from_mps_data(
           model,
-          cuopt::mathematical_optimization::problem_category_t::LP,
+          problem_category_t::LP,
           settings_resolved.presolver,
           settings_resolved.dual_postsolve,
           settings_resolved.tolerances.absolute_primal_tolerance,
           settings_resolved.tolerances.relative_primal_tolerance,
           presolve_time_limit);
-
-        if (auto terminal = terminal_solution_from_presolve_status<i_t, f_t>(
-              host_res->status, handle_ptr->get_stream())) {
-          return std::move(*terminal);
-        }
-
-        // Presolve completely solved the problem.
-        if (host_res->reduced_problem.get_n_variables() == 0 &&
-            host_res->reduced_problem.get_n_constraints() == 0) {
-          CUOPT_LOG_INFO("Presolve completely solved the problem");
-          presolve_time = lp_timer.elapsed_time();
-          CUOPT_LOG_INFO("%s presolve time: %.2fs",
-                         settings_resolved.presolver == presolver_t::PSLP ? "PSLP" : "Papilo",
-                         presolve_time);
-
-          // Postsolve is host-side here (no reduced GPU problem was ever built);
-          // bounce the resulting vectors to device to satisfy the solution API.
-          std::vector<f_t> h_primal, h_dual, h_rc;
-          presolver_ptr->undo(h_primal,
-                              h_dual,
-                              h_rc,
-                              cuopt::mathematical_optimization::problem_category_t::LP,
-                              /*status_to_skip=*/false,
-                              settings_resolved.dual_postsolve);
-          auto primal_uv = cuopt::device_copy(h_primal, handle_ptr->get_stream());
-          auto dual_uv   = cuopt::device_copy(h_dual, handle_ptr->get_stream());
-          auto rc_uv     = cuopt::device_copy(h_rc, handle_ptr->get_stream());
-          handle_ptr->sync_stream();
-
-          return build_presolve_optimal_solution<i_t, f_t>(
-            primal_uv,
-            dual_uv,
-            rc_uv,
-            host_res->reduced_problem.get_objective_offset(),
-            presolve_time,
-            model.get_objective_name(),
-            model.get_variable_names(),
-            model.get_row_names());
-        }
-
-        presolve_time = lp_timer.elapsed_time();
-        CUOPT_LOG_INFO("%s presolve time: %.2fs",
-                       settings_resolved.presolver == presolver_t::PSLP ? "PSLP" : "Papilo",
-                       presolve_time);
+      } else {
+        cuopt_expects(settings_resolved.presolver == presolver_t::PSLP,
+                      error_type_t::ValidationError,
+                      "64-bit MPS presolve requires PSLP");
+        host_res = presolver_ptr->apply_pslp_from_wide_mps(model, presolve_time_limit);
       }
-    } else {
-      cuopt_expects(!run_presolve,
-                    error_type_t::ValidationError,
-                    "Presolve is not supported for 64-bit index models; set presolver = None.");
+
+      const auto stream = handle_ptr->get_stream();
+      if (auto terminal =
+            terminal_solution_from_presolve_status<i_t, f_t>(host_res->status, stream)) {
+        return std::move(*terminal);
+      }
+
+      const auto presolve_time = lp_timer.elapsed_time();
+      CUOPT_LOG_INFO("%s presolve time: %.2fs",
+                     settings_resolved.presolver == presolver_t::PSLP ? "PSLP" : "Papilo",
+                     presolve_time);
+      const auto& reduced = host_res->reduced_problem;
+      if (reduced.get_n_variables() == 0 && reduced.get_n_constraints() == 0) {
+        CUOPT_LOG_INFO("Presolve completely solved the problem");
+        std::vector<f_t> primal, dual, reduced_costs;
+        presolver_ptr->undo(primal,
+                            dual,
+                            reduced_costs,
+                            problem_category_t::LP,
+                            false,
+                            settings_resolved.dual_postsolve);
+        auto primal_uv = cuopt::device_copy(primal, stream);
+        auto dual_uv   = cuopt::device_copy(dual, stream);
+        auto rc_uv     = cuopt::device_copy(reduced_costs, stream);
+        handle_ptr->sync_stream();
+
+        auto solution = build_presolve_optimal_solution<i_t, f_t>(
+          primal_uv,
+          dual_uv,
+          rc_uv,
+          reduced.get_objective_scaling_factor() * reduced.get_objective_offset(),
+          presolve_time,
+          model.get_objective_name(),
+          model.get_variable_names(),
+          model.get_row_names());
+        if (!settings_resolved.sol_file.empty()) {
+          solution.write_to_sol_file(settings_resolved.sol_file, stream);
+        }
+        return solution;
+      }
     }
 
-    // mps_for_solver is what the multi-GPU solver actually sees.
-    // the reduced
-    // problem when we ran presolve, the original otherwise. No data transits through device
-    const cuopt::mathematical_optimization::io::mps_data_model_t<index_t, f_t>* mps_for_solver_ptr =
-      &model;
-    if constexpr (std::is_same_v<index_t, i_t>) {
-      if (run_presolve) { mps_for_solver_ptr = &host_res->reduced_problem; }
-    }
-    const auto& mps_for_solver = *mps_for_solver_ptr;
+    // Partition the reduced host problem directly, without uploading the full matrix to one GPU.
+    const auto& mps_for_solver = host_res ? host_res->reduced_problem : model;
 
     // -------------------------- DISTRIBUTED SOLVE --------------------------
     // Shape-0 placeholder: needed to build an empty pdlp_solver
@@ -3100,41 +3087,55 @@ optimization_problem_solution_t<i_t, f_t> solve_lp_distributed_from_mps(
       handle_ptr->sync_stream();
     }
 
-    // postsolve
-    if constexpr (std::is_same_v<index_t, i_t>) {
-      if (run_presolve) {
-        auto h_primal = cuopt::host_copy(sol.get_primal_solution(), handle_ptr->get_stream());
-        auto h_dual   = cuopt::host_copy(sol.get_dual_solution(), handle_ptr->get_stream());
-        auto h_rc     = cuopt::host_copy(sol.get_reduced_cost(), handle_ptr->get_stream());
-        handle_ptr->sync_stream();
-
-        presolver_ptr->undo(h_primal,
-                            h_dual,
-                            h_rc,
-                            cuopt::mathematical_optimization::problem_category_t::LP,
-                            /*status_to_skip=*/false,
-                            settings_resolved.dual_postsolve);
-
-        auto primal_uv = cuopt::device_copy(h_primal, handle_ptr->get_stream());
-        auto dual_uv   = cuopt::device_copy(h_dual, handle_ptr->get_stream());
-        auto rc_uv     = cuopt::device_copy(h_rc, handle_ptr->get_stream());
-        handle_ptr->sync_stream();
-
-        auto term_vec   = sol.get_additional_termination_informations();
-        auto status_vec = sol.get_terminations_status();
-
-        // Return the solution to the caller. Lifetime safe because downstream ctor std::moves the
-        // solution.
-        sol = optimization_problem_solution_t<i_t, f_t>(primal_uv,
-                                                        dual_uv,
-                                                        rc_uv,
-                                                        std::move(sol.get_pdlp_warm_start_data()),
-                                                        model.get_objective_name(),
-                                                        model.get_variable_names(),
-                                                        model.get_row_names(),
-                                                        std::move(term_vec),
-                                                        std::move(status_vec));
+    if (run_presolve &&
+        (std::is_same_v<index_t, i_t> || has_postsolve_candidate(sol.get_termination_status()))) {
+      if constexpr (!std::is_same_v<index_t, i_t>) {
+        const auto cols = static_cast<size_t>(mps_for_solver.get_n_variables());
+        const auto rows = static_cast<size_t>(mps_for_solver.get_n_constraints());
+        cuopt_expects(sol.get_primal_solution().size() == cols &&
+                        sol.get_reduced_cost().size() == cols &&
+                        sol.get_dual_solution().size() == rows,
+                      error_type_t::RuntimeError,
+                      "Distributed PDLP returned unexpected reduced solution dimensions");
       }
+      auto h_primal = cuopt::host_copy(sol.get_primal_solution(), handle_ptr->get_stream());
+      auto h_dual   = cuopt::host_copy(sol.get_dual_solution(), handle_ptr->get_stream());
+      auto h_rc     = cuopt::host_copy(sol.get_reduced_cost(), handle_ptr->get_stream());
+      handle_ptr->sync_stream();
+
+      presolver_ptr->undo(h_primal,
+                          h_dual,
+                          h_rc,
+                          cuopt::mathematical_optimization::problem_category_t::LP,
+                          /*status_to_skip=*/false,
+                          settings_resolved.dual_postsolve);
+      if constexpr (!std::is_same_v<index_t, i_t>) {
+        cuopt_expects(h_primal.size() == static_cast<size_t>(model.get_n_variables()) &&
+                        h_rc.size() == h_primal.size() &&
+                        h_dual.size() == static_cast<size_t>(model.get_n_constraints()),
+                      error_type_t::RuntimeError,
+                      "PSLP postsolve returned unexpected original solution dimensions");
+      }
+
+      auto primal_uv = cuopt::device_copy(h_primal, handle_ptr->get_stream());
+      auto dual_uv   = cuopt::device_copy(h_dual, handle_ptr->get_stream());
+      auto rc_uv     = cuopt::device_copy(h_rc, handle_ptr->get_stream());
+      handle_ptr->sync_stream();
+
+      auto term_vec   = sol.get_additional_termination_informations();
+      auto status_vec = sol.get_terminations_status();
+
+      // Return the solution to the caller. Lifetime safe because downstream ctor std::moves the
+      // solution.
+      sol = optimization_problem_solution_t<i_t, f_t>(primal_uv,
+                                                      dual_uv,
+                                                      rc_uv,
+                                                      std::move(sol.get_pdlp_warm_start_data()),
+                                                      model.get_objective_name(),
+                                                      model.get_variable_names(),
+                                                      model.get_row_names(),
+                                                      std::move(term_vec),
+                                                      std::move(status_vec));
     }
 
     sol.set_solve_time(lp_timer.elapsed_time());

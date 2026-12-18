@@ -453,7 +453,10 @@ io::mps_data_model_t<i_t, f_t> build_reduced_mps_from_pslp(Presolver* pslp_preso
     auto* reduced    = pslp_presolver->reduced_prob;
     const i_t n_rows = static_cast<i_t>(reduced->m);
     const i_t n_cols = static_cast<i_t>(reduced->n);
-    const i_t nnz    = static_cast<i_t>(reduced->nnz);
+    cuopt_expects(std::in_range<i_t>(reduced->nnz),
+                  error_type_t::ValidationError,
+                  "The PSLP-reduced nonzero count exceeds the model index range");
+    const auto nnz = static_cast<i_t>(reduced->nnz);
     // PSLP folds the sign flip into obj_offset for maximise problems, and does
     // not track the original mps's objective offset — put both back.
     const f_t obj_offset =
@@ -468,10 +471,23 @@ io::mps_data_model_t<i_t, f_t> build_reduced_mps_from_pslp(Presolver* pslp_preso
       return mps;
     }
 
-    mps.set_csr_constraint_matrix(
-      std::span<const f_t>(reduced->Ax, static_cast<size_t>(nnz)),
-      std::span<const i_t>(reduced->Ai, static_cast<size_t>(nnz)),
-      std::span<const i_t>(reduced->Ap, static_cast<size_t>(n_rows + 1)));
+    if constexpr (std::is_same_v<i_t, int64_t>) {
+      if (nnz != 0) {
+        mps.get_constraint_matrix_values().assign(reduced->Ax, reduced->Ax + nnz);
+        mps.get_constraint_matrix_indices().assign(reduced->Ai, reduced->Ai + nnz);
+      }
+      auto& offsets = mps.get_constraint_matrix_offsets();
+      if (reduced->Ap64 != nullptr) {
+        offsets.assign(reduced->Ap64, reduced->Ap64 + n_rows + 1);
+      } else {
+        offsets.assign(reduced->Ap, reduced->Ap + n_rows + 1);
+      }
+    } else {
+      mps.set_csr_constraint_matrix(
+        std::span<const f_t>(reduced->Ax, static_cast<size_t>(nnz)),
+        std::span<const i_t>(reduced->Ai, static_cast<size_t>(nnz)),
+        std::span<const i_t>(reduced->Ap, static_cast<size_t>(n_rows + 1)));
+    }
 
     if (maximize) {
       std::vector<f_t> h_obj_coeffs(reduced->c, reduced->c + n_cols);
@@ -921,6 +937,44 @@ third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::apply_pslp(
 }
 
 template <typename i_t, typename f_t>
+third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::run_pslp_from_wide_mps(
+  const io::mps_data_model_t<int64_t, f_t>& mps,
+  double time_limit) requires std::is_same_v<f_t, double>
+{
+  presolver_           = presolver_t::PSLP;
+  maximize_            = mps.get_sense();
+  pslp_postsolve_skip_ = false;
+  const auto status    = apply_pslp(mps, time_limit);
+  if (status == third_party_presolve_status_t::INFEASIBLE ||
+      status == third_party_presolve_status_t::UNBNDORINFEAS) {
+    cuopt_expects(!has_large_magnitude_data(mps),
+                  error_type_t::RuntimeError,
+                  "PSLP reported infeasibility on a poorly scaled 64-bit model");
+  }
+  return status;
+}
+
+template <typename i_t, typename f_t>
+third_party_presolve_host_result_t<int64_t, f_t>
+third_party_presolve_t<i_t, f_t>::apply_pslp_from_wide_mps(
+  const io::mps_data_model_t<int64_t, f_t>& mps,
+  double time_limit) requires std::is_same_v<f_t, double>
+{
+  const auto status = run_pslp_from_wide_mps(mps, time_limit);
+  if (status == third_party_presolve_status_t::INFEASIBLE ||
+      status == third_party_presolve_status_t::UNBNDORINFEAS) {
+    return {status, {}, {}, {}, {}};
+  }
+
+  auto reduced = build_reduced_mps_from_pslp<int64_t, f_t>(
+    pslp_presolver_, maximize_, mps.get_objective_offset());
+  free_presolver_reduced_problem(pslp_presolver_);
+  reduced.set_problem_name(mps.get_problem_name());
+  reduced.set_objective_scaling_factor(mps.get_objective_scaling_factor());
+  return {status, std::move(reduced), {}, {}, {}};
+}
+
+template <typename i_t, typename f_t>
 third_party_presolve_device_result_t<i_t, f_t>
 third_party_presolve_t<i_t, f_t>::apply_pslp_from_wide_mps(
   const io::mps_data_model_t<int64_t, f_t>& mps,
@@ -928,16 +982,10 @@ third_party_presolve_t<i_t, f_t>::apply_pslp_from_wide_mps(
   double time_limit,
   method_t& method) requires std::is_same_v<f_t, double>
 {
-  presolver_           = presolver_t::PSLP;
-  maximize_            = mps.get_sense();
-  pslp_postsolve_skip_ = false;
-  const auto status    = apply_pslp(mps, time_limit);
+  const auto status = run_pslp_from_wide_mps(mps, time_limit);
   optimization_problem_t<i_t, f_t> problem(handle);
   if (status == third_party_presolve_status_t::INFEASIBLE ||
       status == third_party_presolve_status_t::UNBNDORINFEAS) {
-    cuopt_expects(!has_large_magnitude_data(mps),
-                  error_type_t::RuntimeError,
-                  "PSLP reported infeasibility on a poorly scaled 64-bit model");
     return {status, std::move(problem), {}, {}, {}};
   }
 
