@@ -66,6 +66,8 @@ struct mip_solver_context_t {
   problem_t<i_t, f_t>* problem_ptr;
   diversity_manager_t<i_t, f_t>* diversity_manager_ptr{nullptr};
   std::atomic<bool> preempt_heuristic_solver_ = false;
+  // A general preemption request can also mean a limit was reached without an incumbent.
+  std::atomic<bool> branch_and_bound_has_optimal_solution{false};
   // Owned by solve_mip and rethrown after its OpenMP team joins. Tasks write it inside
   // omp critical(cuopt_mip_task_exception).
   std::exception_ptr* task_exception{nullptr};
