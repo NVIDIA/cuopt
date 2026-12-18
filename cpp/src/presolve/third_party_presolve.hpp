@@ -11,7 +11,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
+#include <variant>
 #include <vector>
 
 #include <cuopt/mathematical_optimization/io/mps_data_model.hpp>
@@ -67,7 +69,12 @@ using third_party_presolve_device_result_t =
 
 template <typename i_t, typename f_t>
 using third_party_presolve_host_result_t =
-  third_party_presolve_result_t<i_t, f_t, io::mps_data_model_t<i_t, f_t>>;
+  third_party_presolve_result_t<i_t,
+                                f_t,
+                                std::conditional_t<std::is_same_v<f_t, double>,
+                                                   std::variant<io::mps_data_model_t<i_t, f_t>,
+                                                                io::mps_data_model_t<int64_t, f_t>>,
+                                                   std::variant<io::mps_data_model_t<i_t, f_t>>>>;
 
 template <typename i_t, typename f_t>
 class third_party_presolve_t {
@@ -98,7 +105,7 @@ class third_party_presolve_t {
   // Host entry: takes an mps_data_model_t and returns a host-side reduced
   // mps_data_model_t. Pure-host throughout
   template <typename index_t>
-  third_party_presolve_host_result_t<index_t, f_t> apply_presolve_from_mps_data(
+  third_party_presolve_host_result_t<i_t, f_t> apply_presolve_from_mps_data(
     io::mps_data_model_t<index_t, f_t> const& mps_problem,
     problem_category_t category,
     cuopt::mathematical_optimization::presolver_t presolver,

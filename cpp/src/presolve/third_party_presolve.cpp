@@ -34,6 +34,7 @@
 #include <dual_simplex/presolve.hpp>
 #include <mip_heuristics/mip_constants.hpp>
 #include <mip_heuristics/utils.hpp>
+#include <pdlp/solve.cuh>
 #include <presolve/bhw_coeff_reduce.hpp>
 #include <presolve/gf2_presolve.hpp>
 #include <presolve/indicator_strengthening.hpp>
@@ -453,10 +454,10 @@ io::mps_data_model_t<i_t, f_t> build_reduced_mps_from_pslp(Presolver* pslp_preso
     auto* reduced    = pslp_presolver->reduced_prob;
     const i_t n_rows = static_cast<i_t>(reduced->m);
     const i_t n_cols = static_cast<i_t>(reduced->n);
-    cuopt_expects(std::in_range<i_t>(reduced->nnz),
+    cuopt_expects(std::in_range<int64_t>(reduced->nnz),
                   error_type_t::ValidationError,
-                  "The PSLP-reduced nonzero count exceeds the model index range");
-    const auto nnz = static_cast<i_t>(reduced->nnz);
+                  "The PSLP-reduced nonzero count exceeds INT64_MAX");
+    const auto nnz = static_cast<int64_t>(reduced->nnz);
     // PSLP folds the sign flip into obj_offset for maximise problems, and does
     // not track the original mps's objective offset — put both back.
     const f_t obj_offset =
@@ -1098,9 +1099,11 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_op_problem(
       std::move(host_res.original_to_reduced_map)};
   }
 
-  auto reduced_opt =
-    ::cuopt::mathematical_optimization::mps_data_model_to_optimization_problem<i_t, f_t>(
-      handle, host_res.reduced_problem);
+  auto reduced_opt = std::visit(
+    [handle](const auto& reduced) {
+      return ::cuopt::mathematical_optimization::upload_mps_data_model<i_t>(handle, reduced);
+    },
+    host_res.reduced_problem);
   // mps_data_model doesn't carry problem_category; plumb it here so the
   // reduced op_problem matches the input's category
   reduced_opt.set_problem_category(category);
@@ -1115,7 +1118,7 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_op_problem(
 
 template <typename i_t, typename f_t>
 template <typename index_t>
-third_party_presolve_host_result_t<index_t, f_t>
+third_party_presolve_host_result_t<i_t, f_t>
 third_party_presolve_t<i_t, f_t>::apply_presolve_from_mps_data(
   io::mps_data_model_t<index_t, f_t> const& mps,
   problem_category_t category,
@@ -1169,22 +1172,33 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_mps_data(
         // pslp_presolver_ holds state from the aborted infeasible run, not a real reduction;
         // make sure undo_pslp() doesn't try to postsolve through it.
         pslp_postsolve_skip_ = true;
-        return third_party_presolve_host_result_t<index_t, f_t>{
+        return third_party_presolve_host_result_t<i_t, f_t>{
           third_party_presolve_status_t::UNCHANGED, mps, {}, {}, {}};
       }
-      return third_party_presolve_host_result_t<index_t, f_t>{
-        status, io::mps_data_model_t<index_t, f_t>{}, {}, {}, {}};
+      return {status, {}, {}, {}, {}};
     }
 
-    auto reduced_mps =
-      build_reduced_mps_from_pslp<index_t, f_t>(pslp_presolver_, maximize_, original_obj_offset);
+    third_party_presolve_host_result_t<i_t, f_t> result{status, {}, {}, {}, {}};
+    if constexpr (std::is_same_v<f_t, double>) {
+      if (std::is_same_v<index_t, int64_t> ||
+          std::cmp_greater(pslp_presolver_->reduced_prob->nnz, std::numeric_limits<i_t>::max())) {
+        result.reduced_problem = build_reduced_mps_from_pslp<int64_t, f_t>(
+          pslp_presolver_, maximize_, original_obj_offset);
+      } else {
+        result.reduced_problem =
+          build_reduced_mps_from_pslp<i_t, f_t>(pslp_presolver_, maximize_, original_obj_offset);
+      }
+    }
     // mps_data_model_t deep-copies every PSLP array. Keep only PSLP's compact
     // postsolve state while the reduced problem is being solved.
     free_presolver_reduced_problem(pslp_presolver_);
-    reduced_mps.set_problem_name(mps.get_problem_name());
-    reduced_mps.set_objective_scaling_factor(mps.get_objective_scaling_factor());
-    return third_party_presolve_host_result_t<index_t, f_t>{
-      status, std::move(reduced_mps), {}, {}, {}};
+    std::visit(
+      [&mps](auto& reduced_mps) {
+        reduced_mps.set_problem_name(mps.get_problem_name());
+        reduced_mps.set_objective_scaling_factor(mps.get_objective_scaling_factor());
+      },
+      result.reduced_problem);
+    return result;
   }
 
   if constexpr (std::is_same_v<index_t, i_t>) {
@@ -1937,7 +1951,7 @@ template presolve_features_t papilo_presolve_features(optimization_problem_t<int
 #if MIP_INSTANTIATE_DOUBLE
 template struct papilo_postsolve_deleter<double>;
 template class third_party_presolve_t<int, double>;
-template third_party_presolve_host_result_t<int64_t, double>
+template third_party_presolve_host_result_t<int, double>
 third_party_presolve_t<int, double>::apply_presolve_from_mps_data(
   const io::mps_data_model_t<int64_t, double>&,
   problem_category_t,
