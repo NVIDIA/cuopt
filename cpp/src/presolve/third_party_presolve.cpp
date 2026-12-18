@@ -928,109 +928,6 @@ third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::apply_pslp(
 }
 
 template <typename i_t, typename f_t>
-third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::run_pslp_from_wide_mps(
-  const io::mps_data_model_t<int64_t, f_t>& mps,
-  double time_limit) requires std::is_same_v<f_t, double>
-{
-  presolver_           = presolver_t::PSLP;
-  maximize_            = mps.get_sense();
-  pslp_postsolve_skip_ = false;
-  const auto status    = apply_pslp(mps, time_limit);
-  if (status == third_party_presolve_status_t::INFEASIBLE ||
-      status == third_party_presolve_status_t::UNBNDORINFEAS) {
-    cuopt_expects(!has_large_magnitude_data(mps),
-                  error_type_t::RuntimeError,
-                  "PSLP reported infeasibility on a poorly scaled 64-bit model");
-  }
-  return status;
-}
-
-template <typename i_t, typename f_t>
-third_party_presolve_host_result_t<int64_t, f_t>
-third_party_presolve_t<i_t, f_t>::apply_pslp_from_wide_mps(
-  const io::mps_data_model_t<int64_t, f_t>& mps,
-  double time_limit) requires std::is_same_v<f_t, double>
-{
-  const auto status = run_pslp_from_wide_mps(mps, time_limit);
-  if (status == third_party_presolve_status_t::INFEASIBLE ||
-      status == third_party_presolve_status_t::UNBNDORINFEAS) {
-    return {status, {}, {}, {}, {}};
-  }
-
-  auto reduced = build_reduced_mps_from_pslp<int64_t, f_t>(
-    pslp_presolver_, maximize_, mps.get_objective_offset());
-  free_presolver_reduced_problem(pslp_presolver_);
-  reduced.set_problem_name(mps.get_problem_name());
-  reduced.set_objective_scaling_factor(mps.get_objective_scaling_factor());
-  return {status, std::move(reduced), {}, {}, {}};
-}
-
-template <typename i_t, typename f_t>
-third_party_presolve_device_result_t<i_t, f_t>
-third_party_presolve_t<i_t, f_t>::apply_pslp_from_wide_mps(
-  const io::mps_data_model_t<int64_t, f_t>& mps,
-  const raft::handle_t* handle,
-  double time_limit,
-  method_t& method) requires std::is_same_v<f_t, double>
-{
-  const auto status = run_pslp_from_wide_mps(mps, time_limit);
-  optimization_problem_t<i_t, f_t> problem(handle);
-  if (status == third_party_presolve_status_t::INFEASIBLE ||
-      status == third_party_presolve_status_t::UNBNDORINFEAS) {
-    return {status, std::move(problem), {}, {}, {}};
-  }
-
-  if constexpr (std::is_same_v<f_t, double>) {
-    const auto& reduced = *pslp_presolver_->reduced_prob;
-    const auto rows     = static_cast<i_t>(reduced.m);
-    const auto cols     = static_cast<i_t>(reduced.n);
-    cuopt_expects(std::in_range<int64_t>(reduced.nnz),
-                  error_type_t::ValidationError,
-                  "The PSLP-reduced nonzero count exceeds INT64_MAX");
-    const auto nnz = static_cast<int64_t>(reduced.nnz);
-    if (nnz > std::numeric_limits<i_t>::max()) {
-      cuopt_expects(method == method_t::Concurrent || method == method_t::PDLP,
-                    error_type_t::ValidationError,
-                    "The PSLP-reduced matrix has %lld nonzeros. %s requires 32-bit row offsets.",
-                    static_cast<long long>(nnz),
-                    method_to_string(method).c_str());
-      if (method == method_t::Concurrent) {
-        CUOPT_LOG_INFO("Reduced matrix exceeds INT_MAX nonzeros; using PDLP");
-        method = method_t::PDLP;
-      }
-    }
-
-    problem.set_maximize(maximize_);
-    problem.set_objective_scaling_factor(mps.get_objective_scaling_factor());
-    problem.set_objective_offset(mps.get_objective_offset() +
-                                 (maximize_ ? -reduced.obj_offset : reduced.obj_offset));
-    if (cols != 0) {
-      cuopt_expects(reduced.Ap64 != nullptr && reduced.Ap64[rows] == nnz,
-                    error_type_t::RuntimeError,
-                    "PSLP returned invalid 64-bit row offsets");
-      problem.set_csr_constraint_matrix_64(
-        reduced.Ax, reduced.Ai, nnz, reduced.Ap64, static_cast<int64_t>(rows) + 1);
-      std::vector<f_t> objective(reduced.c, reduced.c + cols);
-      if (maximize_) {
-        for (auto& coefficient : objective) {
-          coefficient = -coefficient;
-        }
-      }
-      problem.set_objective_coefficients(objective.data(), cols);
-      problem.set_variable_lower_bounds(reduced.lbs, cols);
-      problem.set_variable_upper_bounds(reduced.ubs, cols);
-      if (rows != 0) {
-        problem.set_constraint_lower_bounds(reduced.lhs, rows);
-        problem.set_constraint_upper_bounds(reduced.rhs, rows);
-      }
-      handle->sync_stream();
-    }
-    free_presolver_reduced_problem(pslp_presolver_);
-  }
-  return {status, std::move(problem), {}, {}, {}};
-}
-
-template <typename i_t, typename f_t>
 third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::apply_papilo(
   papilo::Problem<f_t>& papilo_problem,
   problem_category_t category,
@@ -1212,9 +1109,10 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_op_problem(
 }
 
 template <typename i_t, typename f_t>
-third_party_presolve_host_result_t<i_t, f_t>
+template <typename index_t>
+third_party_presolve_host_result_t<index_t, f_t>
 third_party_presolve_t<i_t, f_t>::apply_presolve_from_mps_data(
-  io::mps_data_model_t<i_t, f_t> const& mps,
+  io::mps_data_model_t<index_t, f_t> const& mps,
   problem_category_t category,
   cuopt::mathematical_optimization::presolver_t presolver,
   bool dual_postsolve,
@@ -1255,6 +1153,9 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_mps_data(
       // terminating the solve on PSLP's say-so. Well-scaled problems keep the previous behaviour
       // of trusting PSLP's infeasibility result directly.
       if (has_large_magnitude_data(mps)) {
+        cuopt_expects(std::is_same_v<index_t, i_t>,
+                      error_type_t::RuntimeError,
+                      "PSLP reported infeasibility on a poorly scaled 64-bit model");
         CUOPT_LOG_WARN(
           "PSLP presolver flagged the problem as infeasible, but the problem has a large "
           "coefficient range (>= 1e9 within objective, constraint matrix, rhs/bounds, or "
@@ -1263,22 +1164,25 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_mps_data(
         // pslp_presolver_ holds state from the aborted infeasible run, not a real reduction;
         // make sure undo_pslp() doesn't try to postsolve through it.
         pslp_postsolve_skip_ = true;
-        return third_party_presolve_host_result_t<i_t, f_t>{
+        return third_party_presolve_host_result_t<index_t, f_t>{
           third_party_presolve_status_t::UNCHANGED, mps, {}, {}, {}};
       }
-      return third_party_presolve_host_result_t<i_t, f_t>{
-        status, io::mps_data_model_t<i_t, f_t>{}, {}, {}, {}};
+      return third_party_presolve_host_result_t<index_t, f_t>{
+        status, io::mps_data_model_t<index_t, f_t>{}, {}, {}, {}};
     }
 
     auto reduced_mps =
-      build_reduced_mps_from_pslp<i_t, f_t>(pslp_presolver_, maximize_, original_obj_offset);
+      build_reduced_mps_from_pslp<index_t, f_t>(pslp_presolver_, maximize_, original_obj_offset);
     // mps_data_model_t deep-copies every PSLP array. Keep only PSLP's compact
     // postsolve state while the reduced problem is being solved.
     free_presolver_reduced_problem(pslp_presolver_);
     reduced_mps.set_problem_name(mps.get_problem_name());
     reduced_mps.set_objective_scaling_factor(mps.get_objective_scaling_factor());
-    return third_party_presolve_host_result_t<i_t, f_t>{status, std::move(reduced_mps), {}, {}, {}};
-  } else {
+    return third_party_presolve_host_result_t<index_t, f_t>{
+      status, std::move(reduced_mps), {}, {}, {}};
+  }
+
+  if constexpr (std::is_same_v<index_t, i_t>) {
     // Papilo branch:  build papilo::Problem ->
     //                 apply_papilo -> reduced mps.
     // Stash the pre-presolve objective for post-solve diagnostics (e.g. the
@@ -1323,6 +1227,7 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_mps_data(
                                                         reduced_to_original_map_,
                                                         original_to_reduced_map_};
   }
+  throw cuopt::logic_error("64-bit MPS presolve requires PSLP", error_type_t::ValidationError);
 }
 
 template <typename i_t, typename f_t>
@@ -2027,6 +1932,18 @@ template presolve_features_t papilo_presolve_features(optimization_problem_t<int
 #if MIP_INSTANTIATE_DOUBLE
 template struct papilo_postsolve_deleter<double>;
 template class third_party_presolve_t<int, double>;
+template third_party_presolve_host_result_t<int64_t, double>
+third_party_presolve_t<int, double>::apply_presolve_from_mps_data(
+  const io::mps_data_model_t<int64_t, double>&,
+  problem_category_t,
+  presolver_t,
+  bool,
+  double,
+  double,
+  double,
+  int,
+  int,
+  int);
 template void papilo_round_trip(simplex::user_problem_t<int, double>&);
 template presolve_features_t papilo_presolve_features(optimization_problem_t<int, double> const&);
 #endif

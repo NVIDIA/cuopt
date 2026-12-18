@@ -2546,11 +2546,9 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
   }
 }
 
-template <typename i_t, typename f_t>
-cuopt::mathematical_optimization::optimization_problem_t<i_t, f_t>
-mps_data_model_to_optimization_problem(
-  raft::handle_t const* handle_ptr,
-  const cuopt::mathematical_optimization::io::mps_data_model_t<i_t, f_t>& data_model)
+template <typename i_t, typename index_t, typename f_t>
+static optimization_problem_t<i_t, f_t> upload_mps_data_model(
+  raft::handle_t const* handle_ptr, const io::mps_data_model_t<index_t, f_t>& data_model)
 {
   cuopt_expects(handle_ptr != nullptr,
                 error_type_t::ValidationError,
@@ -2558,17 +2556,29 @@ mps_data_model_to_optimization_problem(
   cuopt::mathematical_optimization::optimization_problem_t<i_t, f_t> op_problem(handle_ptr);
   op_problem.set_maximize(data_model.get_sense());
 
-  if (data_model.get_constraint_matrix_values().size() != 0) {
-    op_problem.set_csr_constraint_matrix(data_model.get_constraint_matrix_values().data(),
-                                         data_model.get_constraint_matrix_values().size(),
-                                         data_model.get_constraint_matrix_indices().data(),
-                                         data_model.get_constraint_matrix_indices().size(),
-                                         data_model.get_constraint_matrix_offsets().data(),
-                                         data_model.get_constraint_matrix_offsets().size());
+  const auto& values  = data_model.get_constraint_matrix_values();
+  const auto& indices = data_model.get_constraint_matrix_indices();
+  const auto& offsets = data_model.get_constraint_matrix_offsets();
+  std::vector<i_t> narrowed_indices;
+  if constexpr (std::is_same_v<index_t, i_t>) {
+    if (!values.empty()) {
+      op_problem.set_csr_constraint_matrix(values.data(),
+                                           values.size(),
+                                           indices.data(),
+                                           indices.size(),
+                                           offsets.data(),
+                                           offsets.size());
+    } else {
+      const i_t empty_offset = 0;
+      op_problem.set_csr_constraint_matrix(nullptr, 0, nullptr, 0, &empty_offset, 1);
+    }
   } else {
-    // Set empty constraint matrix
-    std::vector<i_t> offsets(1, 0);
-    op_problem.set_csr_constraint_matrix(nullptr, 0, nullptr, 0, offsets.data(), 1);
+    narrowed_indices.assign(indices.begin(), indices.end());
+    op_problem.set_csr_constraint_matrix_64(values.data(),
+                                            narrowed_indices.data(),
+                                            data_model.get_nnz(),
+                                            offsets.data(),
+                                            static_cast<int64_t>(offsets.size()));
   }
 
   if (data_model.get_constraint_bounds().size() != 0) {
@@ -2622,26 +2632,35 @@ mps_data_model_to_optimization_problem(
     op_problem.set_row_names(data_model.get_row_names());
   }
 
-  if (data_model.get_quadratic_objective_values().size() != 0) {
-    const std::vector<f_t> Q_values  = data_model.get_quadratic_objective_values();
-    const std::vector<i_t> Q_indices = data_model.get_quadratic_objective_indices();
-    const std::vector<i_t> Q_offsets = data_model.get_quadratic_objective_offsets();
-    op_problem.set_quadratic_objective_matrix(Q_values.data(),
-                                              Q_values.size(),
-                                              Q_indices.data(),
-                                              Q_indices.size(),
-                                              Q_offsets.data(),
-                                              Q_offsets.size());
-  }
+  if constexpr (std::is_same_v<index_t, i_t>) {
+    if (data_model.get_quadratic_objective_values().size() != 0) {
+      const std::vector<f_t> Q_values  = data_model.get_quadratic_objective_values();
+      const std::vector<i_t> Q_indices = data_model.get_quadratic_objective_indices();
+      const std::vector<i_t> Q_offsets = data_model.get_quadratic_objective_offsets();
+      op_problem.set_quadratic_objective_matrix(Q_values.data(),
+                                                Q_values.size(),
+                                                Q_indices.data(),
+                                                Q_indices.size(),
+                                                Q_offsets.data(),
+                                                Q_offsets.size());
+    }
 
-  // Preserve quadratic constraints.
-  if (data_model.has_quadratic_constraints()) {
-    static_cast<cuopt::mathematical_optimization::optimization_problem_interface_t<i_t, f_t>&>(
-      op_problem)
-      .set_quadratic_constraints(data_model.get_quadratic_constraints());
+    if (data_model.has_quadratic_constraints()) {
+      static_cast<optimization_problem_interface_t<i_t, f_t>&>(op_problem)
+        .set_quadratic_constraints(data_model.get_quadratic_constraints());
+    }
+  } else {
+    handle_ptr->sync_stream();
   }
 
   return op_problem;
+}
+
+template <typename i_t, typename f_t>
+optimization_problem_t<i_t, f_t> mps_data_model_to_optimization_problem(
+  raft::handle_t const* handle_ptr, const io::mps_data_model_t<i_t, f_t>& data_model)
+{
+  return upload_mps_data_model<i_t>(handle_ptr, data_model);
 }
 
 template <typename i_t, typename f_t>
@@ -2784,10 +2803,6 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
       settings.presolver == presolver_t::Default || settings.presolver == presolver_t::PSLP,
       error_type_t::ValidationError,
       "Single-GPU solves of 64-bit MPS models require PSLP presolve");
-    cuopt_expects(
-      !mps_data_model.has_quadratic_objective() && !mps_data_model.has_quadratic_constraints(),
-      error_type_t::ValidationError,
-      "64-bit MPS presolve requires a linear problem");
     cuopt_expects(!settings.has_initial_primal_solution() &&
                     !settings.has_initial_dual_solution() &&
                     !settings.get_pdlp_warm_start_data().is_populated(),
@@ -2796,23 +2811,36 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
 
     timer_t timer(settings.time_limit);
     mip::third_party_presolve_t<i_t, f_t> presolver;
-    auto result = presolver.apply_pslp_from_wide_mps(
+    auto result = presolver.apply_presolve_from_mps_data(
       mps_data_model,
-      handle_ptr,
-      std::max(1.0, std::min(0.1 * timer.remaining_time(), 60.0)),
-      reduced_settings.method);
+      problem_category_t::LP,
+      presolver_t::PSLP,
+      settings.dual_postsolve,
+      settings.tolerances.absolute_primal_tolerance,
+      settings.tolerances.relative_primal_tolerance,
+      std::max(1.0, std::min(0.1 * timer.remaining_time(), 60.0)));
     if (auto terminal = terminal_solution_from_presolve_status<i_t, f_t>(result.status, stream)) {
       return std::move(*terminal);
     }
 
-    auto& problem = result.reduced_problem;
-    const bool solved_by_presolve =
-      problem.get_n_variables() == 0 && problem.get_n_constraints() == 0;
-    const auto reduced_nnz = static_cast<int64_t>(problem.get_constraint_matrix_values().size());
+    const auto reduced_nnz = result.reduced_problem.get_nnz();
     if (reduced_nnz > std::numeric_limits<i_t>::max()) {
+      cuopt_expects(settings.method == method_t::Concurrent || settings.method == method_t::PDLP,
+                    error_type_t::ValidationError,
+                    "The PSLP-reduced matrix has %lld nonzeros. %s requires 32-bit row offsets.",
+                    static_cast<long long>(reduced_nnz),
+                    method_to_string(settings.method).c_str());
+      if (settings.method == method_t::Concurrent) {
+        CUOPT_LOG_INFO("Reduced matrix exceeds INT_MAX nonzeros; using PDLP");
+        reduced_settings.method = method_t::PDLP;
+      }
       reduced_settings.crossover = false;
       reduced_settings.num_gpus  = 1;
     }
+    auto problem           = upload_mps_data_model<i_t>(handle_ptr, result.reduced_problem);
+    result.reduced_problem = {};
+    const bool solved_by_presolve =
+      problem.get_n_variables() == 0 && problem.get_n_constraints() == 0;
     reduced_settings.presolver = presolver_t::None;
     reduced_settings.sol_file.clear();
     reduced_settings.time_limit = std::max(0.0, timer.remaining_time());
@@ -3000,21 +3028,14 @@ optimization_problem_solution_t<i_t, f_t> solve_lp_distributed_from_mps(
       const double presolve_time_limit =
         std::max(1.0, std::min(0.1 * lp_timer.remaining_time(), 60.0));
       presolver_ptr = std::make_unique<mip::third_party_presolve_t<i_t, f_t>>();
-      if constexpr (std::is_same_v<index_t, i_t>) {
-        host_res = presolver_ptr->apply_presolve_from_mps_data(
-          model,
-          problem_category_t::LP,
-          settings_resolved.presolver,
-          settings_resolved.dual_postsolve,
-          settings_resolved.tolerances.absolute_primal_tolerance,
-          settings_resolved.tolerances.relative_primal_tolerance,
-          presolve_time_limit);
-      } else {
-        cuopt_expects(settings_resolved.presolver == presolver_t::PSLP,
-                      error_type_t::ValidationError,
-                      "64-bit MPS presolve requires PSLP");
-        host_res = presolver_ptr->apply_pslp_from_wide_mps(model, presolve_time_limit);
-      }
+      host_res      = presolver_ptr->apply_presolve_from_mps_data(
+        model,
+        problem_category_t::LP,
+        settings_resolved.presolver,
+        settings_resolved.dual_postsolve,
+        settings_resolved.tolerances.absolute_primal_tolerance,
+        settings_resolved.tolerances.relative_primal_tolerance,
+        presolve_time_limit);
 
       const auto stream = handle_ptr->get_stream();
       if (auto terminal =
