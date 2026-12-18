@@ -1021,7 +1021,6 @@ static void write_sol_file(mip_solution_t<i_t, f_t> const& sol,
   if (sol_file.empty() || sol.get_error_status().get_error_type() != error_type_t::Success) {
     return;
   }
-  CUOPT_LOG_INFO("Writing solution to file %s", sol_file.c_str());
   sol.write_to_sol_file(sol_file, stream);
 }
 

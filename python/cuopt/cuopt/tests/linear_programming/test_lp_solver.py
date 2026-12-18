@@ -975,7 +975,7 @@ def test_lp_no_solution_status_returns_nan(tmp_path, method):
     assert math.isnan(solution.get_primal_objective())
     assert math.isnan(solution.get_dual_objective())
     assert all(math.isnan(v) for v in solution.get_vars().values())
-    assert _read_sol_file(sol_file) == ["# Status: IterationLimit"]
+    assert not os.path.exists(sol_file)
 
 
 def test_lp_solution_status_writes_values(tmp_path):
@@ -999,6 +999,38 @@ def test_lp_solution_status_writes_values(tmp_path):
     assert file_values == pytest.approx(solution.get_vars(), abs=1e-6)
 
 
+@pytest.mark.parametrize(
+    "row_lb, expected_status, writes_file",
+    [
+        (1.0, LPTerminationStatus.Optimal, True),
+        (5.0, LPTerminationStatus.PrimalInfeasible, False),
+    ],
+)
+def test_lp_presolve_exit_solution_file(
+    tmp_path, row_lb, expected_status, writes_file
+):
+    # Two singleton rows on one variable: presolve settles the problem.
+    dm = data_model.DataModel()
+    dm.set_csr_constraint_matrix(
+        np.array([1.0, 1.0]),
+        np.array([0, 0], dtype=np.int32),
+        np.array([0, 1, 2], dtype=np.int32),
+    )
+    dm.set_constraint_lower_bounds(np.array([row_lb, -np.inf]))
+    dm.set_constraint_upper_bounds(np.array([np.inf, 3.0]))
+    dm.set_variable_lower_bounds(np.array([0.0]))
+    dm.set_variable_upper_bounds(np.array([10.0]))
+    dm.set_objective_coefficients(np.array([1.0]))
+    sol_file = str(tmp_path / "lp.sol")
+    settings = solver_settings.SolverSettings()
+    settings.set_parameter(CUOPT_SOLUTION_FILE, sol_file)
+
+    solution = solver.Solve(dm, settings)
+
+    assert solution.get_termination_status() == expected_status
+    assert os.path.exists(sol_file) == writes_file
+
+
 def test_mip_no_solution_status_returns_nan(tmp_path):
     sol_file = str(tmp_path / "mip.sol")
     dm = _small_max_lp()
@@ -1014,7 +1046,7 @@ def test_mip_no_solution_status_returns_nan(tmp_path):
     primal = solution.get_primal_solution()
     assert len(primal) == 3 and np.isnan(primal).all()
     assert math.isnan(solution.get_primal_objective())
-    assert _read_sol_file(sol_file) == ["# Status: Infeasible"]
+    assert not os.path.exists(sol_file)
 
 
 def test_unbounded_problem():

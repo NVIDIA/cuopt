@@ -2654,7 +2654,6 @@ class Problem:
         return relaxed_problem
 
     def populate_solution(self, solution):
-        self._reset_solved_values()
         self.Status = solution.get_termination_status()
         self.SolveTime = solution.get_solve_time()
         self.warmstart_data = (
@@ -2714,6 +2713,10 @@ class Problem:
         >>> problem.setObjective(x + y, sense=MAXIMIZE)
         >>> problem.solve()
         """
+        # Before anything that can raise, so a failed attempt leaves no
+        # result from the previous solve.
+        self._reset_solved_values()
+        self.Status = -1
         if (
             self.model is None
             or self.constraint_csr_matrix is None

@@ -205,8 +205,13 @@ template <typename i_t, typename f_t>
 void mip_solution_t<i_t, f_t>::write_to_sol_file(std::string_view filename,
                                                  cuda::stream_ref stream_view) const
 {
-  const bool has_solution = termination_status_ == mip_termination_status_t::Optimal ||
-                            termination_status_ == mip_termination_status_t::FeasibleFound;
+  if (termination_status_ != mip_termination_status_t::Optimal &&
+      termination_status_ != mip_termination_status_t::FeasibleFound) {
+    CUOPT_LOG_INFO("No solution available (status: %s); solution file not written",
+                   get_termination_status_string().c_str());
+    return;
+  }
+  CUOPT_LOG_INFO("Writing solution to file %s", std::string(filename).c_str());
 
   f_t objective_value = get_objective_value();
   auto& var_names     = get_variable_names();
@@ -215,12 +220,8 @@ void mip_solution_t<i_t, f_t>::write_to_sol_file(std::string_view filename,
   raft::copy(solution.data(), solution_.data(), solution_.size(), stream_view.get());
   stream_view.sync();
 
-  solution_writer_t::write_solution_to_sol_file(std::string(filename),
-                                                get_termination_status_string(),
-                                                has_solution,
-                                                objective_value,
-                                                var_names,
-                                                solution);
+  solution_writer_t::write_solution_to_sol_file(
+    std::string(filename), get_termination_status_string(), objective_value, var_names, solution);
 }
 
 template <typename i_t, typename f_t>

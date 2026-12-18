@@ -16,9 +16,7 @@ We begin by describing parameters common to both the MIP and LP solvers.
 
 Time Limit
 ^^^^^^^^^^
-``CUOPT_TIME_LIMIT`` controls the time limit in seconds after which the solver will stop and return
-the best feasible solution found (status FeasibleFound). If no feasible solution was found, the
-solution values are NaN in the Python API and omitted from the solution file.
+``CUOPT_TIME_LIMIT`` controls the time limit in seconds after which the solver will stop and return the current solution.
 For performance reasons, cuOpt does not constantly checks for time limit. Thus, the solver
 may run slightly over the limit. If set along with the iteration limit, cuOpt will stop when
 the first limit (iteration or time) is hit.
@@ -45,6 +43,7 @@ Log File
 Solution File
 ^^^^^^^^^^^^^
 ``CUOPT_SOLUTION_FILE`` controls the name of a file where cuOpt should write the solution.
+The file is written only when the termination status is Optimal or FeasibleFound; otherwise no file is written.
 
 .. note:: The default value is ``""`` and no solution file is written. This setting is ignored by the cuOpt service.
 
@@ -419,8 +418,7 @@ Set this value to 1 to enable the dual degenerate feasibility pump.
 Work Limit
 ^^^^^^^^^^
 
-``CUOPT_WORK_LIMIT`` controls the work limit after which the solver will stop and return
-the best feasible solution found, if any (see ``CUOPT_TIME_LIMIT``).
+``CUOPT_WORK_LIMIT`` controls the work limit after which the solver will stop and return the current solution.
 Work units are a machine-independent measure of solver effort. If set along with the time limit or iteration limit, cuOpt will stop when the first limit is hit.
 
 .. note:: By default there is no work limit.

@@ -2024,10 +2024,7 @@ static optimization_problem_solution_t<i_t, f_t> with_sol_file(
   std::string const& sol_file,
   cuda::stream_ref stream)
 {
-  if (!sol_file.empty()) {
-    CUOPT_LOG_INFO("Writing solution to file %s", sol_file.c_str());
-    solution.write_to_sol_file(sol_file, stream);
-  }
+  if (!sol_file.empty()) { solution.write_to_sol_file(sol_file, stream); }
   return std::move(solution);
 }
 

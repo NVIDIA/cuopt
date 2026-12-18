@@ -3,9 +3,12 @@
 
 import math
 import os
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
+import cuopt.linear_programming.problem as problem_module
 from cuopt.linear_programming import SolverSettings
 from cuopt.linear_programming.internals import (
     GetSolutionCallback,
@@ -30,6 +33,9 @@ from cuopt.linear_programming.solver.solver_parameters import (
     CUOPT_METHOD,
     CUOPT_PDLP_SOLVER_MODE,
     CUOPT_PRESOLVE,
+)
+from cuopt.linear_programming.solver.solver_wrapper import (
+    MILPTerminationStatus,
 )
 from cuopt.linear_programming.solver_settings import (
     PDLPSolverMode,
@@ -207,6 +213,61 @@ def test_mip_get_value_raises_when_infeasible():
         x.getValue()
     with pytest.raises(RuntimeError, match="Infeasible"):
         prob.ObjValue
+
+
+def _mip_result(status, value):
+    # Stands in for a Solution so populate_solution runs without a solve.
+    values = np.array([value])
+    return SimpleNamespace(
+        problem_category=1,
+        get_termination_status=lambda: status,
+        get_solve_time=lambda: 0.0,
+        get_milp_stats=lambda: {},
+        get_primal_solution=lambda: values,
+        get_slack=lambda: values,
+    )
+
+
+def _one_var_mip():
+    prob = Problem()
+    x = prob.addVariable(lb=0, ub=1, vtype=INTEGER, name="x")
+    prob.addConstraint(x <= 1)
+    prob.setObjective(x)
+    return prob, x
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        MILPTerminationStatus.Unbounded,
+        MILPTerminationStatus.TimeLimit,
+        MILPTerminationStatus.NoTermination,
+    ],
+)
+def test_get_value_raises_for_status_without_solution(status):
+    prob, x = _one_var_mip()
+    prob.populate_solution(_mip_result(status, np.nan))
+    assert math.isnan(x.Value)
+    for get_value in (x.getValue, lambda: prob.ObjValue):
+        with pytest.raises(RuntimeError, match=status.name):
+            get_value()
+
+
+def test_failed_solve_clears_previous_solution(monkeypatch):
+    prob, x = _one_var_mip()
+    prob.populate_solution(_mip_result(MILPTerminationStatus.Optimal, 1.0))
+    assert x.getValue() == 1.0
+
+    def raise_error(*args, **kwargs):
+        raise ValueError("solve failed")
+
+    monkeypatch.setattr(problem_module.solver, "Solve", raise_error)
+    with pytest.raises(ValueError):
+        prob.solve()
+    assert math.isnan(x.Value)
+    assert not prob.solved
+    with pytest.raises(RuntimeError, match="solve the problem first"):
+        x.getValue()
 
 
 def test_constraint_duplicate_terms_slack():
