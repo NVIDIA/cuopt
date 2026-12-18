@@ -16,6 +16,7 @@
 
 #include <cuopt/mathematical_optimization/io/mps_data_model.hpp>
 #include <cuopt/mathematical_optimization/optimization_problem.hpp>
+#include <cuopt/mathematical_optimization/pdlp/solver_settings.hpp>
 #include <dual_simplex/simplex_solver_settings.hpp>
 #include <dual_simplex/user_problem.hpp>
 #include <presolve/presolve_budget_policy.hpp>
@@ -109,6 +110,12 @@ class third_party_presolve_t {
     i_t max_rounds      = -1,
     i_t max_badgesize   = -1);
 
+  third_party_presolve_device_result_t<i_t, f_t> apply_pslp_from_wide_mps(
+    const io::mps_data_model_t<int64_t, f_t>& mps,
+    const raft::handle_t* handle,
+    double time_limit,
+    method_t& method);
+
   // If set, only Papilo methods whose getName() is listed are registered
   void set_reduction_allowlist(std::optional<std::unordered_set<std::string>> allowlist)
   {
@@ -195,7 +202,8 @@ class third_party_presolve_t {
   ~third_party_presolve_t();
 
  private:
-  third_party_presolve_status_t apply_pslp(io::mps_data_model_t<i_t, f_t> const& mps,
+  template <typename index_t>
+  third_party_presolve_status_t apply_pslp(io::mps_data_model_t<index_t, f_t> const& mps,
                                            double time_limit);
 
   third_party_presolve_status_t apply_papilo(papilo::Problem<f_t>& papilo_problem,

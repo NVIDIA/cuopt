@@ -820,15 +820,16 @@ void set_presolve_parameters(
 }
 
 template <typename i_t, typename f_t>
+template <typename index_t>
 third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::apply_pslp(
-  io::mps_data_model_t<i_t, f_t> const& mps, double time_limit)
+  io::mps_data_model_t<index_t, f_t> const& mps, double time_limit)
 {
   raft::common::nvtx::range fun_scope("Apply PSLP presolver on host");
 
   if constexpr (std::is_same_v<f_t, double>) {
-    const i_t n_cols = mps.get_n_variables();
-    const i_t n_rows = mps.get_n_constraints();
-    const i_t nnz    = mps.get_nnz();
+    const auto n_cols = mps.get_n_variables();
+    const auto n_rows = mps.get_n_constraints();
+    const auto nnz    = mps.get_nnz();
 
     // Local owned copies of the fields that need mutation (sign flip on
     // maximise / ±inf fill for empty bounds / row_types materialisation);
@@ -839,7 +840,7 @@ third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::apply_pslp(
     std::vector<f_t> constr_lb(mps.get_constraint_lower_bounds());
     std::vector<f_t> constr_ub(mps.get_constraint_upper_bounds());
     f_t objective_offset = mps.get_objective_offset();
-    normalize_for_presolve<i_t, f_t>(
+    normalize_for_presolve(
       mps, maximize_, obj_coeffs, objective_offset, var_lb, var_ub, constr_lb, constr_ub);
     if (var_lb.empty()) { var_lb.assign(n_cols, -std::numeric_limits<f_t>::infinity()); }
     if (var_ub.empty()) { var_ub.assign(n_cols, std::numeric_limits<f_t>::infinity()); }
@@ -847,40 +848,68 @@ third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::apply_pslp(
     const auto& indices      = mps.get_constraint_matrix_indices();
     const auto& offsets      = mps.get_constraint_matrix_offsets();
 
-    Settings* settings = default_settings();
+    std::unique_ptr<Settings, decltype(&free_settings)> settings(default_settings(), free_settings);
+    cuopt_expects(
+      settings != nullptr, error_type_t::OutOfMemoryError, "PSLP settings allocation failed");
     settings->verbose  = false;
     settings->max_time = time_limit;
     settings->lp_fold  = pslp_lp_fold_;
 
-    auto start_time      = std::chrono::high_resolution_clock::now();
-    Presolver* presolver = new_presolver(coefficients.data(),
-                                         indices.data(),
-                                         offsets.data(),
-                                         n_rows,
-                                         n_cols,
-                                         nnz,
-                                         constr_lb.data(),
-                                         constr_ub.data(),
-                                         var_lb.data(),
-                                         var_ub.data(),
-                                         obj_coeffs.data(),
-                                         settings);
-    assert(presolver != nullptr && "Presolver initialization failed");
+    auto start_time = std::chrono::high_resolution_clock::now();
+    Presolver* presolver;
+    if constexpr (std::is_same_v<index_t, int64_t>) {
+      cuopt_expects(
+        n_rows < std::numeric_limits<i_t>::max() && n_cols < std::numeric_limits<i_t>::max(),
+        error_type_t::ValidationError,
+        "PSLP requires 32-bit row and column IDs");
+      std::vector<i_t> columns(indices.begin(), indices.end());
+      const ProblemData input{.Ax   = coefficients.data(),
+                              .Ai   = columns.data(),
+                              .Ap   = nullptr,
+                              .m    = static_cast<size_t>(n_rows),
+                              .n    = static_cast<size_t>(n_cols),
+                              .nnz  = static_cast<size_t>(nnz),
+                              .lhs  = constr_lb.data(),
+                              .rhs  = constr_ub.data(),
+                              .c    = obj_coeffs.data(),
+                              .lbs  = var_lb.data(),
+                              .ubs  = var_ub.data(),
+                              .Ap64 = offsets.data()};
+      CUOPT_LOG_INFO("PSLP input: %lld constraints, %lld variables, %lld nonzeros (64-bit offsets)",
+                     static_cast<long long>(n_rows),
+                     static_cast<long long>(n_cols),
+                     static_cast<long long>(nnz));
+      presolver = new_presolver_from_problem(&input, settings.get());
+    } else {
+      presolver = new_presolver(coefficients.data(),
+                                indices.data(),
+                                offsets.data(),
+                                n_rows,
+                                n_cols,
+                                nnz,
+                                constr_lb.data(),
+                                constr_ub.data(),
+                                var_lb.data(),
+                                var_ub.data(),
+                                obj_coeffs.data(),
+                                settings.get());
+    }
+    cuopt_expects(presolver != nullptr, error_type_t::RuntimeError, "PSLP initialization failed");
     const PresolveStatus pslp_status = run_presolver(presolver);
     auto end_time                    = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
     CUOPT_LOG_DEBUG("PSLP presolver time: %d milliseconds", duration.count());
-    CUOPT_LOG_INFO("PSLP Presolved problem: %d constraints, %d variables, %d non-zeros",
+    CUOPT_LOG_INFO("PSLP Presolved problem: %d constraints, %d variables, %lld non-zeros",
                    presolver->stats->n_rows_reduced,
                    presolver->stats->n_cols_reduced,
-                   presolver->stats->nnz_reduced);
+                   static_cast<long long>(presolver->stats->nnz_reduced));
 
     // Free previously allocated presolver and settings (if any) and stash the
     // new ones so undo_pslp / build_reduced_mps_from_pslp can find them later.
     if (pslp_presolver_ != nullptr) { free_presolver(pslp_presolver_); }
     if (pslp_stgs_ != nullptr) { free_settings(pslp_stgs_); }
     pslp_presolver_ = presolver;
-    pslp_stgs_      = settings;
+    pslp_stgs_      = settings.release();
 
     return convert_pslp_presolve_status_to_third_party_presolve_status(pslp_status);
   } else {
@@ -888,6 +917,79 @@ third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::apply_pslp(
       false, error_type_t::ValidationError, "PSLP presolver only supports double precision");
     return third_party_presolve_status_t::UNCHANGED;  // unreachable
   }
+}
+
+template <typename i_t, typename f_t>
+third_party_presolve_device_result_t<i_t, f_t>
+third_party_presolve_t<i_t, f_t>::apply_pslp_from_wide_mps(
+  const io::mps_data_model_t<int64_t, f_t>& mps,
+  const raft::handle_t* handle,
+  double time_limit,
+  method_t& method)
+{
+  presolver_           = presolver_t::PSLP;
+  maximize_            = mps.get_sense();
+  pslp_postsolve_skip_ = false;
+  const auto status    = apply_pslp(mps, time_limit);
+  optimization_problem_t<i_t, f_t> problem(handle);
+  if (status == third_party_presolve_status_t::INFEASIBLE ||
+      status == third_party_presolve_status_t::UNBNDORINFEAS) {
+    cuopt_expects(!has_large_magnitude_data(mps),
+                  error_type_t::RuntimeError,
+                  "PSLP reported infeasibility on a poorly scaled 64-bit model");
+    return {status, std::move(problem), {}, {}, {}};
+  }
+
+  if constexpr (std::is_same_v<f_t, double>) {
+    const auto& reduced = *pslp_presolver_->reduced_prob;
+    const auto rows     = static_cast<i_t>(reduced.m);
+    const auto cols     = static_cast<i_t>(reduced.n);
+    if (reduced.nnz > static_cast<size_t>(std::numeric_limits<i_t>::max())) {
+      cuopt_expects(method == method_t::Concurrent || method == method_t::PDLP,
+                    error_type_t::ValidationError,
+                    "The PSLP-reduced matrix has %zu nonzeros. %s requires 32-bit row offsets.",
+                    reduced.nnz,
+                    method_to_string(method).c_str());
+      if (method == method_t::Concurrent) {
+        CUOPT_LOG_INFO("Reduced matrix exceeds INT_MAX nonzeros; using PDLP");
+        method = method_t::PDLP;
+      }
+    }
+
+    problem.set_maximize(maximize_);
+    problem.set_objective_scaling_factor(mps.get_objective_scaling_factor());
+    problem.set_objective_offset(mps.get_objective_offset() +
+                                 (maximize_ ? -reduced.obj_offset : reduced.obj_offset));
+    if (cols != 0) {
+      if (reduced.Ap64 != nullptr) {
+        problem.set_csr_constraint_matrix_64(
+          reduced.Ax, reduced.Ai, reduced.nnz, reduced.Ap64, static_cast<size_t>(rows) + 1);
+      } else {
+        problem.set_csr_constraint_matrix(reduced.Ax,
+                                          static_cast<i_t>(reduced.nnz),
+                                          reduced.Ai,
+                                          static_cast<i_t>(reduced.nnz),
+                                          reduced.Ap,
+                                          rows + 1);
+      }
+      std::vector<f_t> objective(reduced.c, reduced.c + cols);
+      if (maximize_) {
+        for (auto& coefficient : objective) {
+          coefficient = -coefficient;
+        }
+      }
+      problem.set_objective_coefficients(objective.data(), cols);
+      problem.set_variable_lower_bounds(reduced.lbs, cols);
+      problem.set_variable_upper_bounds(reduced.ubs, cols);
+      if (rows != 0) {
+        problem.set_constraint_lower_bounds(reduced.lhs, rows);
+        problem.set_constraint_upper_bounds(reduced.rhs, rows);
+      }
+      handle->sync_stream();
+    }
+    free_presolver_reduced_problem(pslp_presolver_);
+  }
+  return {status, std::move(problem), {}, {}, {}};
 }
 
 template <typename i_t, typename f_t>
@@ -1329,7 +1431,11 @@ void third_party_presolve_t<i_t, f_t>::undo_pslp(std::vector<f_t>& primal_soluti
 
     // PSLP postsolve reads from the passed-in host buffers and writes the uncrushed solution
     // into pslp_presolver_->sol->{x, y, z}, which it allocates on the first call.
-    postsolve(pslp_presolver_, primal_solution.data(), dual_solution.data(), reduced_costs.data());
+    cuopt_expects(
+      postsolve(
+        pslp_presolver_, primal_solution.data(), dual_solution.data(), reduced_costs.data()),
+      error_type_t::RuntimeError,
+      "PSLP postsolve failed");
 
     auto uncrushed_sol = pslp_presolver_->sol;
     cuopt_expects(uncrushed_sol != nullptr,

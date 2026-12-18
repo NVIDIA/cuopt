@@ -23,6 +23,7 @@
 #include <rmm/mr/cuda_async_memory_resource.hpp>
 
 #include <unistd.h>
+#include <algorithm>
 #include <argparse/argparse.hpp>
 #include <cstdint>
 #include <iostream>
@@ -91,9 +92,8 @@ inline cuopt::init_logger_t dummy_logger(
  * @brief A parsed problem held with either 32-bit or 64-bit matrix indices.
  *
  * The 64-bit alternative exists for problems whose nonzero count exceeds INT_MAX.
- * Only multi-GPU PDLP can solve those (it partitions the matrix into per-GPU
- * sub-problems that are individually 32-bit), so every other code path in this
- * CLI works exclusively with the 32-bit alternative.
+ * The LP solver accepts this model directly, using host PSLP presolve on the
+ * single-GPU path or partitioning it across GPUs on the distributed PDLP path.
  */
 using problem_variant_t =
   std::variant<cuopt::mathematical_optimization::io::mps_data_model_t<int, double>,
@@ -207,12 +207,34 @@ int run_single_file(const std::string& file_path,
     }
     return 0;
   }
-  // Only the 32-bit model is wired into the solver; the 64-bit one stops here for now.
-  if (std::holds_alternative<
-        cuopt::mathematical_optimization::io::mps_data_model_t<int64_t, double>>(problem)) {
-    CUOPT_LOG_ERROR(
-      "64-bit index is only supported for multi-GPU PDLP, set it using --num-gpus and --method 1.");
-    return -1;
+  using wide_model_t = cuopt::mathematical_optimization::io::mps_data_model_t<int64_t, double>;
+  if (const auto* mps = std::get_if<wide_model_t>(&problem)) {
+    if (handle_ptr == nullptr || !initial_solution_file.empty()) {
+      CUOPT_LOG_ERROR("64-bit MPS solves require the GPU backend and no initial solution.");
+      return -1;
+    }
+    const auto& types = mps->get_variable_types();
+    if (!solve_relaxation &&
+        std::any_of(types.begin(), types.end(), [](char type) { return type != 'C'; })) {
+      CUOPT_LOG_ERROR(
+        "64-bit MPS solves support LPs and MIP relaxations. Use --relaxation for MIPs.");
+      return -1;
+    }
+    try {
+      const auto solution =
+        cuopt::mathematical_optimization::solve_lp(handle_ptr.get(), *mps, pdlp_settings_ref);
+      if (solution.get_error_status().get_error_type() != cuopt::error_type_t::Success) {
+        CUOPT_LOG_ERROR("64-bit MPS solve failed: %s", solution.get_error_status().what());
+        return -1;
+      }
+      CUOPT_LOG_INFO("Status: %s   Objective: %.8e",
+                     solution.get_termination_status_string().c_str(),
+                     solution.get_objective_value());
+      return 0;
+    } catch (const std::exception& e) {
+      CUOPT_LOG_ERROR("64-bit MPS solve failed: %s", e.what());
+      return -1;
+    }
   }
   auto& mps_data_model =
     std::get<cuopt::mathematical_optimization::io::mps_data_model_t<int, double>>(problem);
@@ -417,7 +439,8 @@ int main(int argc, char* argv[])
   program.add_argument("--mps-index-64bit")
     .help(
       "parse the input MPS/LP file into a 64-bit index model (required when the nonzero "
-      "count exceeds INT_MAX; only usable with --presolve 0, --method 1 and --num-gpus >1 or -1)")
+      "count exceeds INT_MAX; use PSLP for single-GPU LP solves or --presolve 0 with multi-GPU "
+      "PDLP)")
     .default_value(false)
     .implicit_value(true);
 

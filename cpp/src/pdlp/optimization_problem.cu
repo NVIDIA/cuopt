@@ -852,7 +852,7 @@ typename optimization_problem_t<i_t, f_t>::view_t optimization_problem_t<i_t, f_
   optimization_problem_t<i_t, f_t>::view_t v;
   v.n_vars        = get_n_variables();
   v.n_constraints = get_n_constraints();
-  v.nnz           = get_nnz();
+  v.nnz           = A_.size();
   v.A             = raft::device_span<f_t>{const_cast<f_t*>(get_constraint_matrix_values().data()),
                                            get_constraint_matrix_values().size()};
   v.A_indices     = raft::device_span<const i_t>{get_constraint_matrix_indices().data(),

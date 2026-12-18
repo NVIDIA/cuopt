@@ -93,7 +93,7 @@ class optimization_problem_t : public optimization_problem_interface_t<i_t, f_t>
     /** number of constraints in the LP representation */
     i_t n_constraints;
     /** number of non-zero elements in the constraint matrix */
-    i_t nnz;
+    int64_t nnz;
     /**
      * constraint matrix in the CSR format
      * @{

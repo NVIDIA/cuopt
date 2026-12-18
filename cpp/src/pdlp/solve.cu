@@ -2304,11 +2304,11 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
 
     if (!settings_const.inside_mip) {
       CUOPT_LOG_INFO(
-        "Solving a problem with %d constraints, %d variables (%d integers), and %d nonzeros",
+        "Solving a problem with %d constraints, %d variables (%d integers), and %zu nonzeros",
         op_problem.get_n_constraints(),
         op_problem.get_n_variables(),
         0,
-        op_problem.get_nnz());
+        op_problem.get_constraint_matrix_values().size());
       op_problem.print_scaling_information();
     }
 
@@ -2752,6 +2752,53 @@ bool is_multigpu_pdlp_requested(pdlp_solver_settings_t<i_t, f_t> const& settings
   return settings.method == method_t::PDLP && (settings.num_gpus == -1 || settings.num_gpus > 1);
 }
 
+template <typename f_t>
+static void log_wide_mps_primal_residuals(const io::mps_data_model_t<int64_t, f_t>& model,
+                                          const std::vector<f_t>& primal)
+{
+  const auto& offsets = model.get_constraint_matrix_offsets();
+  const auto& columns = model.get_constraint_matrix_indices();
+  const auto& values  = model.get_constraint_matrix_values();
+  const auto& costs   = model.get_objective_coefficients();
+  const auto& lower   = model.get_variable_lower_bounds();
+  const auto& upper   = model.get_variable_upper_bounds();
+  std::vector<f_t> expanded_lower, expanded_upper;
+  expand_rhs(model, expanded_lower, expanded_upper);
+  const auto& row_lower =
+    expanded_lower.empty() ? model.get_constraint_lower_bounds() : expanded_lower;
+  const auto& row_upper =
+    expanded_upper.empty() ? model.get_constraint_upper_bounds() : expanded_upper;
+  const auto inf          = std::numeric_limits<f_t>::infinity();
+  f_t objective           = 0;
+  f_t max_bound_violation = 0;
+  f_t max_row_violation   = 0;
+#pragma omp parallel for reduction(+ : objective) reduction(max : max_bound_violation)
+  for (int64_t j = 0; j < model.get_n_variables(); ++j) {
+    const f_t x = primal[j];
+    objective += costs[j] * x;
+    const f_t lb = lower.empty() ? -inf : lower[j];
+    const f_t ub = upper.empty() ? inf : upper[j];
+    max_bound_violation =
+      std::max(max_bound_violation, std::isfinite(x) ? std::max(lb - x, x - ub) : inf);
+  }
+#pragma omp parallel for reduction(max : max_row_violation)
+  for (int64_t row = 0; row < model.get_n_constraints(); ++row) {
+    f_t activity = 0;
+    for (int64_t k = offsets[row]; k < offsets[row + 1]; ++k) {
+      activity += values[k] * primal[columns[k]];
+    }
+    max_row_violation = std::max(max_row_violation,
+                                 std::isfinite(activity)
+                                   ? std::max(row_lower[row] - activity, activity - row_upper[row])
+                                   : inf);
+  }
+  CUOPT_LOG_INFO(
+    "Original MPS solution: objective %.16g, max row violation %.6g, max bound violation %.6g",
+    model.get_objective_scaling_factor() * (objective + model.get_objective_offset()),
+    max_row_violation,
+    max_bound_violation);
+}
+
 template <typename i_t, typename index_t, typename f_t>
 optimization_problem_solution_t<i_t, f_t> solve_lp(
   raft::handle_t const* handle_ptr,
@@ -2764,19 +2811,114 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
     return solve_lp_distributed_from_mps(
       handle_ptr, mps_data_model, settings, use_pdlp_solver_mode);
   }
-  // A 64-bit index model only goes through multi-GPU PDLP, which partitions it into per-GPU
-  // sub-problems that are individually 32-bit. Every single-GPU path below assumes the model
-  // index type matches the solver index type, so it is compiled out for index_t != i_t.
   if constexpr (std::is_same_v<index_t, i_t>) {
     auto op_problem = mps_data_model_to_optimization_problem(handle_ptr, mps_data_model);
     return solve_lp(op_problem, settings, problem_checking, use_pdlp_solver_mode, false);
   } else {
-    cuopt_expects(false,
+    cuopt_expects(handle_ptr != nullptr, error_type_t::ValidationError, "A GPU handle is required");
+    const auto stream = handle_ptr->get_stream();
+    init_logger_t log(settings.log_file, settings.log_to_console);
+    auto reduced_settings = settings;
+    cuopt_expects(
+      settings.presolver == presolver_t::Default || settings.presolver == presolver_t::PSLP,
+      error_type_t::ValidationError,
+      "Single-GPU solves of 64-bit MPS models require PSLP presolve");
+    cuopt_expects(
+      !mps_data_model.has_quadratic_objective() && !mps_data_model.has_quadratic_constraints(),
+      error_type_t::ValidationError,
+      "64-bit MPS presolve requires a linear problem");
+    cuopt_expects(!settings.has_initial_primal_solution() &&
+                    !settings.has_initial_dual_solution() &&
+                    !settings.get_pdlp_warm_start_data().is_populated(),
                   error_type_t::ValidationError,
-                  "A 64-bit index model is only supported by multi-GPU PDLP (method=PDLP with "
-                  "num_gpus > 1 or num_gpus == -1)");
-    return optimization_problem_solution_t<i_t, f_t>(pdlp_termination_status_t::NumericalError,
-                                                     handle_ptr->get_stream());
+                  "Initial solutions are not supported with 64-bit MPS presolve");
+
+    timer_t timer(settings.time_limit);
+    mip::third_party_presolve_t<i_t, f_t> presolver;
+    auto result = presolver.apply_pslp_from_wide_mps(
+      mps_data_model,
+      handle_ptr,
+      std::max(1.0, std::min(0.1 * timer.remaining_time(), 60.0)),
+      reduced_settings.method);
+    if (auto terminal = terminal_solution_from_presolve_status<i_t, f_t>(result.status, stream)) {
+      return std::move(*terminal);
+    }
+
+    auto& problem = result.reduced_problem;
+    const bool solved_by_presolve =
+      problem.get_n_variables() == 0 && problem.get_n_constraints() == 0;
+    if (problem.get_constraint_matrix_values().size() >
+        static_cast<size_t>(std::numeric_limits<i_t>::max())) {
+      reduced_settings.crossover = false;
+      reduced_settings.num_gpus  = 1;
+    }
+    reduced_settings.presolver = presolver_t::None;
+    reduced_settings.sol_file.clear();
+    reduced_settings.time_limit = std::max(0.0, timer.remaining_time());
+
+    optimization_problem_solution_t<i_t, f_t> solution(pdlp_termination_status_t::Optimal, stream);
+    if (!solved_by_presolve) {
+      solution = solve_lp(problem, reduced_settings, problem_checking, use_pdlp_solver_mode, false);
+      if (solution.get_error_status().get_error_type() != error_type_t::Success) {
+        return solution;
+      }
+      const auto status = solution.get_termination_status();
+      if (status != pdlp_termination_status_t::Optimal &&
+          status != pdlp_termination_status_t::PrimalFeasible &&
+          status != pdlp_termination_status_t::TimeLimit &&
+          status != pdlp_termination_status_t::IterationLimit) {
+        return solution;
+      }
+      if (solution.get_primal_solution().size() != static_cast<size_t>(problem.get_n_variables()) ||
+          solution.get_reduced_cost().size() != static_cast<size_t>(problem.get_n_variables()) ||
+          solution.get_dual_solution().size() != static_cast<size_t>(problem.get_n_constraints())) {
+        return solution;
+      }
+    }
+
+    auto primal       = cuopt::host_copy(solution.get_primal_solution(), stream);
+    auto dual         = cuopt::host_copy(solution.get_dual_solution(), stream);
+    auto reduced_cost = cuopt::host_copy(solution.get_reduced_cost(), stream);
+    presolver.undo(
+      primal, dual, reduced_cost, problem_category_t::LP, false, settings.dual_postsolve);
+    cuopt_expects(primal.size() == static_cast<size_t>(mps_data_model.get_n_variables()) &&
+                    reduced_cost.size() == primal.size() &&
+                    dual.size() == static_cast<size_t>(mps_data_model.get_n_constraints()),
+                  error_type_t::RuntimeError,
+                  "PSLP postsolve returned unexpected original solution dimensions");
+
+    auto device_primal       = cuopt::device_copy(primal, stream);
+    auto device_dual         = cuopt::device_copy(dual, stream);
+    auto device_reduced_cost = cuopt::device_copy(reduced_cost, stream);
+    handle_ptr->sync_stream();
+    if (solved_by_presolve) {
+      solution = build_presolve_optimal_solution<i_t, f_t>(
+        device_primal,
+        device_dual,
+        device_reduced_cost,
+        problem.get_objective_scaling_factor() * problem.get_objective_offset(),
+        timer.elapsed_time(),
+        mps_data_model.get_objective_name(),
+        mps_data_model.get_variable_names(),
+        mps_data_model.get_row_names());
+    } else {
+      solution = optimization_problem_solution_t<i_t, f_t>(
+        device_primal,
+        device_dual,
+        device_reduced_cost,
+        std::move(solution.get_pdlp_warm_start_data()),
+        mps_data_model.get_objective_name(),
+        mps_data_model.get_variable_names(),
+        mps_data_model.get_row_names(),
+        std::move(solution.get_additional_termination_informations()),
+        std::move(solution.get_terminations_status()));
+    }
+    solution.set_solve_time(timer.elapsed_time());
+    CUOPT_LOG_INFO(
+      "PSLP postsolve recovered %zu primal values and %zu row duals", primal.size(), dual.size());
+    log_wide_mps_primal_residuals(mps_data_model, primal);
+    if (!settings.sol_file.empty()) { solution.write_to_sol_file(settings.sol_file, stream); }
+    return solution;
   }
 }
 

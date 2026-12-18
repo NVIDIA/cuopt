@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstdint>
+#include <limits>
 
 namespace cuopt::mathematical_optimization::pdlp {
 namespace {
@@ -244,7 +245,9 @@ bool reduced_matrix_enabled(const pdlp_hyper_params_t& hyper_params,
     error_type_t::ValidationError,
     "Unknown reduced matrix mode");
   const char* reason = nullptr;
-  if (is_distributed) {
+  if (nnz > std::numeric_limits<int>::max()) {
+    reason = "the matrix exceeds the 32-bit nonzero limit";
+  } else if (is_distributed) {
     reason = "multi-GPU PDLP is not supported";
   } else if (is_legacy_batch_mode) {
     reason = "legacy stream batching is not supported";

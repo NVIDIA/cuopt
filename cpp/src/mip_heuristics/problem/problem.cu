@@ -133,7 +133,7 @@ problem_t<i_t, f_t>::problem_t(
     n_constraints(problem_.get_n_constraints()),
     n_binary_vars(0),
     n_integer_vars(0),
-    nnz(problem_.get_nnz()),
+    nnz(problem_.get_constraint_matrix_values().size()),
     maximize(problem_.get_sense()),
     presolve_data(problem_, handle_ptr->get_stream()),
     reverse_coefficients(0, problem_.get_handle_ptr()->get_stream()),
@@ -407,12 +407,12 @@ problem_t<i_t, f_t>::problem_t(const problem_t<i_t, f_t>& problem_, bool no_deep
 }
 
 // Scatter kernel for CSR to CSC transpose: 1 block per row, threads process row entries in parallel
-template <typename i_t, typename f_t>
+template <typename i_t, typename f_t, typename offset_t>
 __global__ void csr_to_csc_scatter_kernel(i_t n_rows,
                                           const int64_t* __restrict__ row_ptr,
                                           const i_t* __restrict__ col_ind,
                                           const f_t* __restrict__ csr_val,
-                                          i_t* __restrict__ next_pos,
+                                          offset_t* __restrict__ next_pos,
                                           i_t* __restrict__ row_ind_out,
                                           f_t* __restrict__ val_out)
 {
@@ -425,14 +425,14 @@ __global__ void csr_to_csc_scatter_kernel(i_t n_rows,
   for (int64_t idx = threadIdx.x + row_start; idx < row_end; idx += blockDim.x) {
     i_t col = col_ind[idx];
 
-    i_t p          = atomicAdd(&next_pos[col], 1);
+    const auto p   = atomicAdd(&next_pos[col], offset_t{1});
     row_ind_out[p] = row;
     val_out[p]     = csr_val[idx];
   }
 }
 
 // CSR to CSC transpose with sorted row indices within each column
-template <typename i_t, typename f_t>
+template <typename i_t, typename f_t, typename offset_t>
 void csr_to_csc_transpose(const int64_t* csr_offsets,
                           const i_t* csr_indices,
                           const f_t* csr_values,
@@ -441,7 +441,7 @@ void csr_to_csc_transpose(const int64_t* csr_offsets,
                           f_t* csc_values,
                           i_t n_rows,
                           i_t n_cols,
-                          i_t nnz,
+                          int64_t nnz,
                           const raft::handle_t* handle_ptr)
 {
   auto stream = handle_ptr->get_stream();
@@ -457,8 +457,11 @@ void csr_to_csc_transpose(const int64_t* csr_offsets,
     [counts = col_counts.data()] __device__(i_t col) { atomicAdd(&counts[col], 1); });
 
   // Exclusive scan to get column pointers
-  thrust::exclusive_scan(
-    handle_ptr->get_thrust_policy(), col_counts.begin(), col_counts.end(), csc_offsets);
+  thrust::exclusive_scan(handle_ptr->get_thrust_policy(),
+                         col_counts.begin(),
+                         col_counts.end(),
+                         csc_offsets,
+                         offset_t{0});
 
   // Set final entry
   i_t last_count = col_counts.element(n_cols - 1, stream);
@@ -469,13 +472,17 @@ void csr_to_csc_transpose(const int64_t* csr_offsets,
   raft::copy(csc_offsets + n_cols, &total_nnz, 1, stream);
 
   // Scatter values
-  rmm::device_uvector<i_t> next_pos(n_cols, stream);
+  rmm::device_uvector<offset_t> next_pos(n_cols, stream);
   thrust::copy(
     handle_ptr->get_thrust_policy(), csc_offsets, csc_offsets + n_cols, next_pos.begin());
 
-  csr_to_csc_scatter_kernel<i_t, f_t><<<n_rows, 256, 0, stream.get()>>>(
+  csr_to_csc_scatter_kernel<<<n_rows, 256, 0, stream.get()>>>(
     n_rows, csr_offsets, csr_indices, csr_values, next_pos.data(), csc_indices, csc_values);
   RAFT_CUDA_TRY(cudaPeekAtLastError());
+
+  // PDLP's cuSPARSE SpMV accepts unsorted columns. The legacy segmented
+  // sort used by MIP callers and small LPs takes a 32-bit entry count.
+  if constexpr (sizeof(offset_t) > sizeof(i_t)) { return; }
 
   // Sort row indices
   rmm::device_uvector<i_t> row_ind_sorted(nnz, stream);
@@ -517,10 +524,10 @@ template <typename i_t, typename f_t>
 void problem_t<i_t, f_t>::compute_transpose_of_problem()
 {
   raft::common::nvtx::range fun_scope("compute_transpose_of_problem");
-  cuopt_expects(nnz >= 0 && nnz <= std::numeric_limits<i_t>::max(),
-                error_type_t::ValidationError,
-                "The CSR transpose requires a 32-bit nonzero count");
-  csrsort_cusparse(coefficients, variables, offsets, n_constraints, n_variables, handle_ptr);
+  const bool wide = nnz > std::numeric_limits<i_t>::max();
+  if (!wide) {
+    csrsort_cusparse(coefficients, variables, offsets, n_constraints, n_variables, handle_ptr);
+  }
   RAFT_CUBLAS_TRY(raft::linalg::detail::cublassetpointermode(
     handle_ptr->get_cublas_handle(), CUBLAS_POINTER_MODE_DEVICE, handle_ptr->get_stream().get()));
   RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsesetpointermode(handle_ptr->get_cusparse_handle(),
@@ -544,16 +551,29 @@ void problem_t<i_t, f_t>::compute_transpose_of_problem()
   check_csr_representation(
     coefficients, offsets, variables, handle_ptr, n_variables, n_constraints);
 
-  csr_to_csc_transpose(offsets.data(),
-                       variables.data(),
-                       coefficients.data(),
-                       reverse_offsets.data(),
-                       reverse_constraints.data(),
-                       reverse_coefficients.data(),
-                       n_constraints,
-                       n_variables,
-                       static_cast<i_t>(nnz),
-                       handle_ptr);
+  if (wide) {
+    csr_to_csc_transpose<i_t, f_t, unsigned long long>(offsets.data(),
+                                                       variables.data(),
+                                                       coefficients.data(),
+                                                       reverse_offsets.data(),
+                                                       reverse_constraints.data(),
+                                                       reverse_coefficients.data(),
+                                                       n_constraints,
+                                                       n_variables,
+                                                       nnz,
+                                                       handle_ptr);
+    return;
+  }
+  csr_to_csc_transpose<i_t, f_t, i_t>(offsets.data(),
+                                      variables.data(),
+                                      coefficients.data(),
+                                      reverse_offsets.data(),
+                                      reverse_constraints.data(),
+                                      reverse_coefficients.data(),
+                                      n_constraints,
+                                      n_variables,
+                                      static_cast<i_t>(nnz),
+                                      handle_ptr);
 
   check_csr_representation(reverse_coefficients,
                            reverse_offsets,
