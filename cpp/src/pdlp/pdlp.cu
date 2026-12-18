@@ -3332,6 +3332,7 @@ void pdlp_solver_t<i_t, f_t>::create_spmv_op_plans()
         spmv_select::options_t options;
         options.enabled = true;
         options.min_nnz = settings_.hyper_params.spmv_selection_min_nnz;
+        options.packed  = settings_.hyper_params.spmv_selection_packed;
         pdhg_solver_.get_cusparse_view().select_spmv_impls(
           settings_.hyper_params.use_reflected_primal_dual, options);
       }

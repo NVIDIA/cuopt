@@ -76,6 +76,10 @@ struct pdlp_hyper_params_t {
   // heuristics). Matrices with fewer nonzeros than spmv_selection_min_nnz keep the default call.
   bool spmv_selection            = false;
   int64_t spmv_selection_min_nnz = 1000000;
+  // With spmv_selection: also time the packed SpMV backends (signed-packed for +1/-1 matrices,
+  // packed dictionary for matrices with at most 65535 distinct coefficients) against the cuSPARSE
+  // calls and use one only if it wins by the margin. FP64 only.
+  bool spmv_selection_packed = false;
 };
 
 // TODO most likely we want to get rid of pdlp_solver_mode and just have prebuilt

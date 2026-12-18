@@ -33,6 +33,7 @@ namespace cuopt::mathematical_optimization::pdlp::spmv_select {
 struct options_t {
   bool enabled{false};       // hyper-parameter spmv_selection
   int64_t min_nnz{1000000};  // hyper-parameter spmv_selection_min_nnz
+  bool packed{false};        // hyper-parameter spmv_selection_packed
   // a candidate replaces the default call only if it is at least this fraction faster
   double margin{0.03};
   double target_ms{0.5};  // length of one timing replay

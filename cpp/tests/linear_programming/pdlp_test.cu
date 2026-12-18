@@ -9,6 +9,7 @@
 #include <mps_parser_internal.hpp>
 #include <pdlp/cusparse_view.hpp>
 #include <pdlp/initial_scaling_strategy/initial_scaling.cuh>
+#include <pdlp/packed_spmv.cuh>
 #include <pdlp/pdlp.cuh>
 #include <pdlp/pdlp_constants.hpp>
 #include <pdlp/solve.cuh>
@@ -52,6 +53,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <thread>
 #include <tuple>
@@ -5267,6 +5269,170 @@ TEST(pdlp_class, batch_with_optimal_size_query)
     test_constraint_sanity(
       ref_problems[v], batch_sol.get_additional_termination_information(c), primal, 1e-4, false);
   }
+}
+
+// ---- packed SpMV backends (signed-packed, packed dictionary) ---------------------------------
+
+namespace {
+struct packed_test_csr_t {
+  int rows{0}, cols{0};
+  std::vector<int> rowptr, col;
+  std::vector<double> val;
+};
+
+// Random CSR matrix with the given row lengths; value(rng) draws every coefficient.
+template <typename ValueFn>
+packed_test_csr_t make_packed_test_csr(int cols,
+                                       const std::vector<int>& row_lengths,
+                                       std::mt19937& rng,
+                                       ValueFn value)
+{
+  packed_test_csr_t m;
+  m.rows = static_cast<int>(row_lengths.size());
+  m.cols = cols;
+  m.rowptr.assign(1, 0);
+  std::uniform_int_distribution<int> pick_col(0, cols - 1);
+  for (int len : row_lengths) {
+    for (int k = 0; k < len; ++k) {
+      m.col.push_back(pick_col(rng));
+      m.val.push_back(value(rng));
+    }
+    m.rowptr.push_back(static_cast<int>(m.col.size()));
+  }
+  return m;
+}
+
+// Builds a plan on the device, runs y = A x and compares with the host. Returns the plan's kind
+// ("" if the matrix is not eligible); `wide` receives the word width.
+std::string run_packed_plan_and_check(const packed_test_csr_t& m, std::mt19937& rng, bool* wide)
+{
+  using namespace cuopt::mathematical_optimization::pdlp;
+  const raft::handle_t handle{};
+  const auto stream = handle.get_stream();
+  const int64_t nnz = static_cast<int64_t>(m.col.size());
+  rmm::device_uvector<int> d_rp(m.rowptr.size(), stream), d_col(m.col.size(), stream);
+  rmm::device_uvector<double> d_val(m.val.size(), stream);
+  raft::copy(d_rp.data(), m.rowptr.data(), m.rowptr.size(), stream);
+  raft::copy(d_col.data(), m.col.data(), m.col.size(), stream);
+  raft::copy(d_val.data(), m.val.data(), m.val.size(), stream);
+  RAFT_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+
+  packed_info_t info;
+  auto plan = packed_plan::try_build(
+    m.rows, m.cols, nnz, d_rp.data(), d_col.data(), d_val.data(), stream.get(), info);
+  if (!plan) {
+    EXPECT_FALSE(info.why_not.empty());
+    return "";
+  }
+  if (wide != nullptr) { *wide = plan->wide(); }
+
+  std::uniform_real_distribution<double> ux(-1.0, 1.0);
+  std::vector<double> x(m.cols);
+  for (auto& v : x) {
+    v = ux(rng);
+  }
+  rmm::device_uvector<double> d_x(x.size(), stream), d_y(m.rows, stream);
+  raft::copy(d_x.data(), x.data(), x.size(), stream);
+  // poison y: every row, empty ones included, must be written
+  RAFT_CUDA_TRY(cudaMemsetAsync(d_y.data(), 0xff, sizeof(double) * m.rows, stream.get()));
+  plan->launch(d_x.data(), d_y.data(), stream.get());
+  std::vector<double> y(m.rows);
+  raft::copy(y.data(), d_y.data(), y.size(), stream);
+  RAFT_CUDA_TRY(cudaStreamSynchronize(stream.get()));
+
+  for (int r = 0; r < m.rows; ++r) {
+    double ref = 0.0, mag = 0.0;
+    for (int k = m.rowptr[r]; k < m.rowptr[r + 1]; ++k) {
+      ref += m.val[k] * x[m.col[k]];
+      mag += std::abs(m.val[k] * x[m.col[k]]);
+    }
+    EXPECT_NEAR(y[r], ref, 1e-12 * (mag + 1.0)) << "row " << r << " of " << m.rows;
+  }
+  return plan->kind();
+}
+
+// Row lengths that hit every launch bucket: empty, thread (<= 8), warp (<= 256), block (< 8192)
+// and the split path (>= 8192, several tiles).
+std::vector<int> packed_test_row_lengths()
+{
+  return {0, 1, 2, 5, 8, 9, 31, 100, 256, 257, 1000, 5000, 8191, 8192, 9000, 20000, 3, 0, 17};
+}
+}  // namespace
+
+TEST(pdlp_class, packed_spmv_signed)
+{
+  std::mt19937 rng(1);
+  const auto sign = [](std::mt19937& g) { return (g() & 1) ? 1.0 : -1.0; };
+  bool wide       = false;
+  // many columns: the word needs 17 bits, so it is 32 bits wide
+  auto big = make_packed_test_csr(40000, packed_test_row_lengths(), rng, sign);
+  EXPECT_EQ(run_packed_plan_and_check(big, rng, &wide), "signed_packed");
+  EXPECT_TRUE(wide);
+  // few columns: column and sign fit 16 bits
+  auto small = make_packed_test_csr(1000, packed_test_row_lengths(), rng, sign);
+  EXPECT_EQ(run_packed_plan_and_check(small, rng, &wide), "signed_packed");
+  EXPECT_FALSE(wide);
+  // all +1 is signed too
+  auto ones =
+    make_packed_test_csr(1000, packed_test_row_lengths(), rng, [](std::mt19937&) { return 1.0; });
+  EXPECT_EQ(run_packed_plan_and_check(ones, rng, nullptr), "signed_packed");
+}
+
+TEST(pdlp_class, packed_spmv_dictionary)
+{
+  std::mt19937 rng(2);
+  // at most 256 distinct values: the table sits in shared memory; 0.0 and -0.0 are two entries
+  const std::vector<double> few = {-2.5, -1.0, -0.0, 0.0, 0.5, 1.0, 3.25, 1e-300, 1e300};
+  auto pick_few                 = [&](std::mt19937& g) { return few[g() % few.size()]; };
+  bool wide                     = true;
+  auto shared = make_packed_test_csr(1000, packed_test_row_lengths(), rng, pick_few);
+  EXPECT_EQ(run_packed_plan_and_check(shared, rng, &wide), "dict_shared");
+  EXPECT_FALSE(wide);  // 10 column bits + 4 code bits
+  auto shared_wide = make_packed_test_csr(40000, packed_test_row_lengths(), rng, pick_few);
+  EXPECT_EQ(run_packed_plan_and_check(shared_wide, rng, &wide), "dict_shared");
+  EXPECT_TRUE(wide);
+
+  // 257 to 65535 distinct values: the table stays in global memory
+  std::vector<double> pool(1000);
+  std::uniform_real_distribution<double> uv(-50.0, 50.0);
+  for (auto& v : pool) {
+    v = uv(rng);
+  }
+  auto pick_pool = [&](std::mt19937& g) { return pool[g() % pool.size()]; };
+  auto global    = make_packed_test_csr(5000, packed_test_row_lengths(), rng, pick_pool);
+  EXPECT_EQ(run_packed_plan_and_check(global, rng, nullptr), "dict_global");
+}
+
+// More than 65535 distinct values: the matrix is not eligible and no plan is built.
+TEST(pdlp_class, packed_spmv_not_eligible)
+{
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<double> uv(-1.0, 1.0);
+  auto m = make_packed_test_csr(
+    1000, std::vector<int>(200, 1000), rng, [&](std::mt19937& g) { return uv(g); });
+  EXPECT_EQ(run_packed_plan_and_check(m, rng, nullptr), "");
+}
+
+// The selection with the packed candidates on must end at the same objective as without them.
+TEST(pdlp_class, spmv_selection_packed)
+{
+  using namespace cuopt::mathematical_optimization::pdlp;
+  const raft::handle_t handle_{};
+  auto path = make_path_absolute("linear_programming/afiro_original.mps");
+  cuopt::mathematical_optimization::io::mps_data_model_t<int, double> op_problem =
+    cuopt::mathematical_optimization::io::read_mps<int, double>(path, true);
+
+  auto settings                                = pdlp_solver_settings_t<int, double>{};
+  settings.method                              = cuopt::mathematical_optimization::method_t::PDLP;
+  settings.hyper_params.spmv_selection         = true;
+  settings.hyper_params.spmv_selection_min_nnz = 0;
+  settings.hyper_params.spmv_selection_packed  = true;
+
+  optimization_problem_solution_t<int, double> solution = solve_lp(&handle_, op_problem, settings);
+  EXPECT_EQ((int)solution.get_termination_status(), CUOPT_TERMINATION_STATUS_OPTIMAL);
+  const auto objective = solution.get_additional_termination_information().primal_objective;
+  EXPECT_TRUE(std::isfinite(objective));
+  EXPECT_FALSE(is_incorrect_objective(afiro_primal_objective, objective));
 }
 
 }  // namespace cuopt::mathematical_optimization::test

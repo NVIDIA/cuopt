@@ -12,6 +12,7 @@
 
 #include <mip_heuristics/mip_constants.hpp>
 #include <pdlp/cusparse_view.hpp>
+#include <pdlp/packed_spmv.cuh>
 #include <pdlp/pdlp_climber_strategy.hpp>
 #include <pdlp/utilities/pdlp_debug.hpp>
 #include <pdlp/utils.cuh>
@@ -1195,6 +1196,7 @@ const char* cusparse_view_t<i_t, f_t>::spmv_impl_name(spmv_impl_t impl)
     case spmv_impl_t::spmvop_device: return "spmvop_device";
     case spmv_impl_t::spmvop_host: return "spmvop_host";
     case spmv_impl_t::spmvop_alg2_host: return "spmvop_alg2_host";
+    case spmv_impl_t::packed: return "packed";
   }
   return "?";
 }
@@ -1348,6 +1350,17 @@ void cusparse_view_t<i_t, f_t>::spmv_call_(spmv_impl_t impl,
                                            cudaStream_t stream)
 {
   if constexpr (std::is_same_v<f_t, double>) {
+    if (impl == spmv_impl_t::packed) {
+      const spmv_side_t& pside = at_side ? sel_At_ : sel_A_;
+      cuopt_assert(pside.packed != nullptr, "packed plan missing");
+      int64_t xs = 0, ys = 0;
+      void *xp = nullptr, *yp = nullptr;
+      cudaDataType_t xt, yt;
+      RAFT_CUSPARSE_TRY(cusparseDnVecGet(x, &xs, &xp, &xt));
+      RAFT_CUSPARSE_TRY(cusparseDnVecGet(y, &ys, &yp, &yt));
+      pside.packed->launch(static_cast<const double*>(xp), static_cast<double*>(yp), stream);
+      return;
+    }
     auto handle     = handle_ptr_->get_cusparse_handle();
     const bool host = impl == spmv_impl_t::csr_alg2_host || impl == spmv_impl_t::spmvop_host ||
                       impl == spmv_impl_t::spmvop_alg2_host;
@@ -1517,6 +1530,58 @@ void cusparse_view_t<i_t, f_t>::select_spmv_impls(bool is_reflected,
       }
 #endif
 
+      // Packed backends (FP64 only): one plan per side, built on the device; kept only if it wins.
+      side.packed.reset();
+      std::string packed_kind;
+      if (opt.packed) {
+        try {
+          cusparse_sp_mat_descr_view mat = at_side ? A_T.get() : A.get();
+          int64_t r_ = 0, c_ = 0, z_ = 0;
+          void *p_off = nullptr, *p_idx = nullptr, *p_val = nullptr;
+          cusparseIndexType_t t_off, t_idx;
+          cusparseIndexBase_t base;
+          cudaDataType_t t_val;
+          RAFT_CUSPARSE_TRY(cusparseCsrGet(
+            mat, &r_, &c_, &z_, &p_off, &p_idx, &p_val, &t_off, &t_idx, &base, &t_val));
+          if (t_off != CUSPARSE_INDEX_32I || t_idx != CUSPARSE_INDEX_32I || t_val != CUDA_R_64F ||
+              base != CUSPARSE_INDEX_BASE_ZERO) {
+            throw std::runtime_error("packed needs a 32-bit, zero-based, FP64 CSR matrix");
+          }
+          const auto t_plan = std::chrono::steady_clock::now();
+          packed_info_t pinfo;
+          auto plan = packed_plan::try_build(static_cast<int>(r_),
+                                             static_cast<int>(c_),
+                                             z_,
+                                             static_cast<const int*>(p_off),
+                                             static_cast<const int*>(p_idx),
+                                             static_cast<const double*>(p_val),
+                                             stream.get(),
+                                             pinfo);
+          const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_plan)
+              .count();
+          if (plan) {
+            side.packed = std::move(plan);
+            packed_kind = pinfo.kind;
+            impls.push_back(spmv_impl_t::packed);
+            CUOPT_LOG_INFO("SpMV selection (%s): packed %s, %d distinct values, built in %.1f ms",
+                           label,
+                           pinfo.kind.c_str(),
+                           pinfo.distinct,
+                           ms);
+          } else {
+            CUOPT_LOG_INFO("SpMV selection (%s): packed not eligible: %s [%.1f ms]",
+                           label,
+                           pinfo.why_not.c_str(),
+                           ms);
+          }
+        } catch (const std::exception& e) {
+          cudaGetLastError();
+          side.packed.reset();
+          CUOPT_LOG_INFO("SpMV selection (%s): packed not available: %s", label, e.what());
+        }
+      }
+
       try {
         rmm::device_uvector<double> sx(static_cast<size_t>(xl), stream);
         rmm::device_uvector<double> sy(static_cast<size_t>(yl), stream);
@@ -1527,9 +1592,10 @@ void cusparse_view_t<i_t, f_t>::select_spmv_impls(bool is_reflected,
 
         std::vector<spmv_select::candidate_t> cands;
         for (const auto impl : impls) {
+          std::string name = spmv_impl_name(impl);
+          if (impl == spmv_impl_t::packed) { name += "_" + packed_kind; }
           cands.push_back(
-            {spmv_impl_name(impl),
-             [this, impl, at_side, x = dx.get(), y = dy.get()](cudaStream_t s) {
+            {name, [this, impl, at_side, x = dx.get(), y = dy.get()](cudaStream_t s) {
                spmv_call_(impl, at_side, x, y, sel_alpha_dev_->data(), sel_beta_dev_->data(), s);
              }});
         }
@@ -1566,6 +1632,7 @@ void cusparse_view_t<i_t, f_t>::select_spmv_impls(bool is_reflected,
         cudaGetLastError();  // a failed capture or candidate must not trip later error checks
         CUOPT_LOG_INFO("SpMV selection (%s) failed, default call kept: %s", label, e.what());
       }
+      if (!(side.selected && side.impl == spmv_impl_t::packed)) { side.packed.reset(); }
 #if CUOPT_CUSPARSE_VER_12_8_UP
       if (!(side.selected && side.impl == spmv_impl_t::spmvop_alg2_host)) {
         side.plan_alt.reset();

@@ -141,6 +141,8 @@ cusparse_spmvop_descr_uptr make_spmvop_descr(cusparseHandle_t handle,
 cusparse_spmvop_plan_uptr make_spmvop_plan(cusparseHandle_t handle, cusparseSpMVOpDescr_t descr);
 #endif  // CUOPT_CUSPARSE_VER_12_8_UP
 
+class packed_plan;  // packed_spmv.cuh (device code: included by cusparse_view.cu only)
+
 template <typename i_t, typename f_t>
 class cusparse_view_t {
  public:
@@ -298,6 +300,8 @@ class cusparse_view_t {
   //   spmvop_device     cusparseSpMVOp, device scalars                (shipped with SpMVOp)
   //   spmvop_host       cusparseSpMVOp, host scalars
   //   spmvop_alg2_host  cusparseSpMVOp ALG2, host scalars (extra workspace)
+  //   packed            signed-packed or packed-dictionary SpMV of packed_spmv.cuh, one 16/32-bit
+  //                     word per nonzero (spmv_selection_packed)
   // clang-format on
   // Host scalars are baked into the captured CUDA graph; the pointer mode of the shared handle is
   // switched only around the call.
@@ -306,13 +310,15 @@ class cusparse_view_t {
     csr_alg2_host,
     spmvop_device,
     spmvop_host,
-    spmvop_alg2_host
+    spmvop_alg2_host,
+    packed
   };
   static const char* spmv_impl_name(spmv_impl_t impl);
 
   struct spmv_side_t {
     spmv_impl_t impl{spmv_impl_t::spmvop_device};
     bool selected{false};  // a call other than the default was chosen: dispatch through run_*
+    std::shared_ptr<packed_plan> packed;  // plan of the packed candidate, kept only if chosen
 #if CUOPT_CUSPARSE_VER_12_8_UP
     // SpMVOp ALG2 objects, which the default path does not have. Declared buffer, descriptor, plan
     // so that the plan is destroyed first and the buffer last.

@@ -116,6 +116,7 @@ void fill_pdlp_hyper_params(const std::string& pdlp_hyper_params_path,
   std::map<std::string, bool*> bool_settings = {
     {"do_pock_chambolle_scaling", &params.do_pock_chambolle_scaling},
     {"do_ruiz_scaling", &params.do_ruiz_scaling},
+    {"do_curtis_reid_scaling", &params.do_curtis_reid_scaling},
     {"compute_initial_step_size_before_scaling", &params.compute_initial_step_size_before_scaling},
     {"compute_initial_primal_weight_before_scaling",
      &params.compute_initial_primal_weight_before_scaling},
@@ -137,7 +138,9 @@ void fill_pdlp_hyper_params(const std::string& pdlp_hyper_params_path,
     {"use_fixed_point_error", &params.use_fixed_point_error},
     {"use_conditional_major", &params.use_conditional_major}};
 
-  std::map<std::string, bool*> checked_bool_settings = {{"spmv_selection", &params.spmv_selection}};
+  std::map<std::string, bool*> checked_bool_settings = {
+    {"spmv_selection", &params.spmv_selection},
+    {"spmv_selection_packed", &params.spmv_selection_packed}};
 
   std::map<std::string, int64_t*> int64_settings = {
     {"spmv_selection_min_nnz", &params.spmv_selection_min_nnz}};
