@@ -164,7 +164,11 @@ class optimization_problem_t : public optimization_problem_interface_t<i_t, f_t>
                                  const i_t* A_offsets,
                                  i_t size_offsets) override;
 
-  // Linear CSR storage uses 64-bit offsets and nonzero counts.
+  /**
+   * @brief Set the linear CSR matrix with 64-bit row offsets and counts.
+   * @note This setter is a stopgap until the C and Python APIs fully migrate to 64-bit CSR row
+   * offsets and nonzero counts.
+   */
   void set_csr_constraint_matrix_64(const f_t* values,
                                     const i_t* indices,
                                     int64_t nnz,
