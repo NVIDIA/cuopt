@@ -41,6 +41,18 @@ set(BUILD_TESTS OFF)
 set(BUILD_BENCHMARKS OFF)
 set(CUOPT_BUILD_TESTUTIL OFF)
 
+# unset(cuopt_FOUND) in the caller does not remove imported targets; reuse any
+# component already imported by find_package(cuopt) rather than redefining its alias.
+if(TARGET cuopt::client)
+  set(CUOPT_FIND_CLIENT_EXTERNALLY ON)
+endif()
+if(TARGET cuopt::mathopt)
+  set(CUOPT_FIND_MATHOPT_EXTERNALLY ON)
+endif()
+if(TARGET cuopt::routing)
+  set(CUOPT_FIND_ROUTING_EXTERNALLY ON)
+endif()
+
 add_subdirectory(../../cpp cuopt-cpp)
 
 # cuopt is an INTERFACE target (libcuopt.so is a linker script) and compiles nothing,
@@ -58,8 +70,6 @@ set(rpaths
   "$ORIGIN/../../librmm/lib64"
   "$ORIGIN/../../nvidia/cudss/lib"
   "$ORIGIN/../../nvidia/cublas/lib"
-  "$ORIGIN/../../nvidia/curand/lib"
-  "$ORIGIN/../../nvidia/cusolver/lib"
   "$ORIGIN/../../nvidia/cusparse/lib"
   "$ORIGIN/../../nvidia/nccl/lib"
   "$ORIGIN/../../nvidia/nvjitlink/lib"

@@ -5,12 +5,14 @@
  */
 /* clang-format on */
 #include <pdlp/distributed_pdlp/multi_gpu_engine.hpp>
+#include <pdlp/halpern_weights.cuh>
 #include <pdlp/pdhg.hpp>
 #include <pdlp/pdlp.cuh>
 #include <pdlp/pdlp_climber_strategy.hpp>
 #include <pdlp/pdlp_constants.hpp>
 #include <pdlp/primal_projection.cuh>
 #include <pdlp/swap_and_resize_helper.cuh>
+#include <pdlp/utilities/pdlp_debug.hpp>
 #include <pdlp/utilities/ping_pong_graph.cuh>
 #include <pdlp/utils.cuh>
 
@@ -22,10 +24,6 @@
 #include <cuopt/error.hpp>
 
 #include <utilities/device_scalar_init.hpp>
-
-#ifdef CUPDLP_DEBUG_MODE
-#include <utilities/copy_helpers.hpp>
-#endif
 
 #include <raft/sparse/detail/cusparse_wrappers.h>
 #include <raft/core/cusparse_macros.hpp>
@@ -43,6 +41,7 @@
 
 #include <cstdint>
 #include <set>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -300,9 +299,7 @@ void pdhg_solver_t<i_t, f_t>::swap_context(
     matrix_swap(problem_ptr->constraint_upper_bounds, dual_size_h_, swap_pairs);
   }
 
-#ifdef CUPDLP_DEBUG_MODE
-  std::cout << "Swap context for " << swap_pairs.size() << " pairs" << std::endl;
-#endif
+  PDLP_DEBUG_LOG("Swap context for pairs", swap_pairs.size());
 }
 
 template <typename i_t, typename f_t>
@@ -347,12 +344,10 @@ void pdhg_solver_t<i_t, f_t>::resize_and_swap_new_bounds_context(
                             new_bounds_lower_,
                             new_bounds_upper_,
                             stream_view_);
-#ifdef CUPDLP_DEBUG_MODE
-  print("new_bounds_climber_id_", new_bounds_climber_id_);
-  print("new_bounds_idx_", new_bounds_idx_);
-  print("new_bounds_lower_", new_bounds_lower_);
-  print("new_bounds_upper_", new_bounds_upper_);
-#endif
+  PDLP_DEBUG_LOG("new_bounds_climber_id_", new_bounds_climber_id_);
+  PDLP_DEBUG_LOG("new_bounds_idx_", new_bounds_idx_);
+  PDLP_DEBUG_LOG("new_bounds_lower_", new_bounds_lower_);
+  PDLP_DEBUG_LOG("new_bounds_upper_", new_bounds_upper_);
 }
 
 template <typename i_t, typename f_t>
@@ -720,9 +715,7 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution(
   i_t total_pdlp_iterations)
 {
   raft::common::nvtx::range fun_scope("compute_next_primal_solution");
-#ifdef PDLP_DEBUG_MODE
-  std::cout << "  compute_next_primal_solution:" << std::endl;
-#endif
+  PDLP_DEBUG_LOG("  compute_next_primal_solution:");
 
   // proj(x-(tau(c-K^Ty)))
   // K = A, tau = primal_step_size, x = primal_solution, y = dual_solution
@@ -736,11 +729,9 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution(
   // so we don't need to recompute it here
   if (total_pdhg_iterations_ == 0 ||
       (iterations_since_last_restart == 0 && last_restart_was_average)) {
-#ifdef PDLP_DEBUG_MODE
-    std::cout << "    Very first or first iteration since last restart and was average, "
-                 "recomputing A_t * Y"
-              << std::endl;
-#endif
+    PDLP_DEBUG_LOG(
+      "    Very first or first iteration since last restart and was average, "
+      "recomputing A_t * Y");
 
     // Primal and dual steps are captured in a cuda graph since called very often
     graph_all.run(total_pdlp_iterations, [&]() {
@@ -752,9 +743,7 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution(
       compute_next_dual_solution(dual_step_size);
     });
   } else {
-#ifdef PDLP_DEBUG_MODE
-    std::cout << "    Not computing A_t * Y" << std::endl;
-#endif
+    PDLP_DEBUG_LOG("    Not computing A_t * Y");
     // A_t * y was already computed in previous iteration
     graph_prim_proj_gradient_dual.run(total_pdlp_iterations, [&]() {
       compute_primal_projection_with_gradient(primal_step_size);
@@ -1322,12 +1311,10 @@ void pdhg_solver_t<i_t, f_t>::refine_initial_primal_projection(
   const rmm::device_uvector<f_t>& bound_rescaling)
 {
   if (new_bounds_idx_.size() == 0) return;
-#ifdef CUPDLP_DEBUG_MODE
-  print("new_bounds_climber_id_", new_bounds_climber_id_);
-  print("new_bounds_idx_", new_bounds_idx_);
-  print("new_bounds_lower_", new_bounds_lower_);
-  print("new_bounds_upper_", new_bounds_upper_);
-#endif
+  PDLP_DEBUG_LOG("new_bounds_climber_id_", new_bounds_climber_id_);
+  PDLP_DEBUG_LOG("new_bounds_idx_", new_bounds_idx_);
+  PDLP_DEBUG_LOG("new_bounds_lower_", new_bounds_lower_);
+  PDLP_DEBUG_LOG("new_bounds_upper_", new_bounds_upper_);
   cuopt_assert(new_bounds_climber_id_.size() == new_bounds_idx_.size(),
                "New bounds climber id and index sizes must match");
   cuopt_assert(new_bounds_lower_.size() == new_bounds_idx_.size(),
@@ -1361,11 +1348,6 @@ void pdhg_solver_t<i_t, f_t>::save_new_bounds_primal()
                          (int)climber_strategies_.size()},
                        stream_view_.get());
 }
-
-template <typename i_t, typename f_t>
-struct halpern_weight_from_iteration {
-  __device__ __forceinline__ f_t operator()(i_t k) const { return f_t(k + 1) / f_t(k + 2); }
-};
 
 template <typename i_t, typename f_t>
 void pdhg_solver_t<i_t, f_t>::refresh_halpern_weight(const i_t* d_iterations_since_last_restart)
@@ -1444,12 +1426,10 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
           stream_view_.get());
       }
       if (new_bounds_idx_.size() != 0) {
-#ifdef CUPDLP_DEBUG_MODE
-        print("new_bounds_climber_id_", new_bounds_climber_id_);
-        print("new_bounds_idx_", new_bounds_idx_);
-        print("new_bounds_lower_", new_bounds_lower_);
-        print("new_bounds_upper_", new_bounds_upper_);
-#endif
+        PDLP_DEBUG_LOG("new_bounds_climber_id_", new_bounds_climber_id_);
+        PDLP_DEBUG_LOG("new_bounds_idx_", new_bounds_idx_);
+        PDLP_DEBUG_LOG("new_bounds_lower_", new_bounds_lower_);
+        PDLP_DEBUG_LOG("new_bounds_upper_", new_bounds_upper_);
         cuopt_assert(new_bounds_climber_id_.size() == new_bounds_idx_.size(),
                      "New bounds climber id and index sizes must match");
         cuopt_assert(new_bounds_lower_.size() == new_bounds_idx_.size(),
@@ -1479,11 +1459,9 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
             problem_ptr->objective_coefficients.size() > static_cast<size_t>(primal_size_h_)},
           stream_view_.get());
       }
-#ifdef CUPDLP_DEBUG_MODE
-      print("potential_next_primal_solution_", potential_next_primal_solution_);
-      print("reflected_primal_", reflected_primal_);
-      print("dual_slack_", dual_slack_);
-#endif
+      PDLP_DEBUG_LOG("potential_next_primal_solution_", potential_next_primal_solution_);
+      PDLP_DEBUG_LOG("reflected_primal_", reflected_primal_);
+      PDLP_DEBUG_LOG("dual_slack_", dual_slack_);
 
       // Compute next dual
       compute_A_x();
@@ -1516,10 +1494,8 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
           stream_view_.get());
       }
 
-#ifdef CUPDLP_DEBUG_MODE
-      print("potential_next_dual_solution_", potential_next_dual_solution_);
-      print("reflected_dual_", reflected_dual_);
-#endif
+      PDLP_DEBUG_LOG("potential_next_dual_solution_", potential_next_dual_solution_);
+      PDLP_DEBUG_LOG("reflected_dual_", reflected_dual_);
 
       // Multi-GPU: close the fork by joining every shard stream back into
       // the master stream so cudaStreamEndCapture sees a single graph
@@ -1539,13 +1515,11 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
 
       save_new_bounds_primal();
 
-#ifdef CUPDLP_DEBUG_MODE
-      print("current_saddle_point_state_.get_primal_solution()",
-            current_saddle_point_state_.get_primal_solution());
-      print("problem_ptr->objective_coefficients", problem_ptr->objective_coefficients);
-      print("current_saddle_point_state_.get_current_AtY()",
-            current_saddle_point_state_.get_current_AtY());
-#endif
+      PDLP_DEBUG_LOG("current_saddle_point_state_.get_primal_solution()",
+                     current_saddle_point_state_.get_primal_solution());
+      PDLP_DEBUG_LOG("problem_ptr->objective_coefficients", problem_ptr->objective_coefficients);
+      PDLP_DEBUG_LOG("current_saddle_point_state_.get_current_AtY()",
+                     current_saddle_point_state_.get_current_AtY());
 
       if (is_distributed_master()) {
         mgpu_engine_->for_each_shard([](auto& shard) {
@@ -1577,12 +1551,10 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
           stream_view_.get());
       }
       if (new_bounds_idx_.size() != 0) {
-#ifdef CUPDLP_DEBUG_MODE
-        print("new_bounds_climber_id_", new_bounds_climber_id_);
-        print("new_bounds_idx_", new_bounds_idx_);
-        print("new_bounds_lower_", new_bounds_lower_);
-        print("new_bounds_upper_", new_bounds_upper_);
-#endif
+        PDLP_DEBUG_LOG("new_bounds_climber_id_", new_bounds_climber_id_);
+        PDLP_DEBUG_LOG("new_bounds_idx_", new_bounds_idx_);
+        PDLP_DEBUG_LOG("new_bounds_lower_", new_bounds_lower_);
+        PDLP_DEBUG_LOG("new_bounds_upper_", new_bounds_upper_);
         cuopt_assert(new_bounds_climber_id_.size() == new_bounds_idx_.size(),
                      "New bounds climber id and index sizes must match");
         cuopt_assert(new_bounds_lower_.size() == new_bounds_idx_.size(),
@@ -1610,16 +1582,14 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
             problem_ptr->objective_coefficients.size() > static_cast<size_t>(primal_size_h_)},
           stream_view_.get());
       }
-#ifdef CUPDLP_DEBUG_MODE
-      print("reflected_primal_", reflected_primal_);
-      print("current_saddle_point_state_.get_dual_solution()",
-            current_saddle_point_state_.get_dual_solution());
-      print("current_saddle_point_state_.get_dual_gradient()",
-            current_saddle_point_state_.get_dual_gradient());
-      print("problem_ptr->constraint_lower_bounds", problem_ptr->constraint_lower_bounds);
-      print("problem_ptr->constraint_upper_bounds", problem_ptr->constraint_upper_bounds);
-      print("dual_step_size", dual_step_size);
-#endif
+      PDLP_DEBUG_LOG("reflected_primal_", reflected_primal_);
+      PDLP_DEBUG_LOG("current_saddle_point_state_.get_dual_solution()",
+                     current_saddle_point_state_.get_dual_solution());
+      PDLP_DEBUG_LOG("current_saddle_point_state_.get_dual_gradient()",
+                     current_saddle_point_state_.get_dual_gradient());
+      PDLP_DEBUG_LOG("problem_ptr->constraint_lower_bounds", problem_ptr->constraint_lower_bounds);
+      PDLP_DEBUG_LOG("problem_ptr->constraint_upper_bounds", problem_ptr->constraint_upper_bounds);
+      PDLP_DEBUG_LOG("dual_step_size", dual_step_size);
 
       // Compute next dual
       compute_A_x();
@@ -1650,9 +1620,7 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
             problem_ptr->constraint_lower_bounds.size() > static_cast<size_t>(dual_size_h_)},
           stream_view_.get());
       }
-#ifdef CUPDLP_DEBUG_MODE
-      print("reflected_dual_", reflected_dual_);
-#endif
+      PDLP_DEBUG_LOG("reflected_dual_", reflected_dual_);
 
       if (is_distributed_master()) { mgpu_engine_->graph_capture_join_from_shards(stream_view_); }
     });
@@ -1674,9 +1642,7 @@ void pdhg_solver_t<i_t, f_t>::take_step(rmm::device_uvector<f_t>& primal_step_si
                                         i_t total_pdlp_iterations,
                                         bool is_major_iteration)
 {
-#ifdef PDLP_DEBUG_MODE
-  std::cout << "Take Step:" << std::endl;
-#endif
+  PDLP_DEBUG_LOG("Take Step:");
 
   const bool should_major =
     is_major_iteration ||
@@ -1719,6 +1685,87 @@ void pdhg_solver_t<i_t, f_t>::take_step(rmm::device_uvector<f_t>& primal_step_si
     reset_iteration_graphs();
   }
   total_pdhg_iterations_ += 1;
+}
+
+template <typename i_t, typename f_t>
+void pdhg_solver_t<i_t, f_t>::run_iteration_graph(manual_cuda_graph_t& graph,
+                                                  i_t iterations_per_graph,
+                                                  rmm::device_uvector<f_t>& primal_step_size,
+                                                  rmm::device_uvector<f_t>& dual_step_size,
+                                                  rmm::device_uvector<f_t>& initial_primal,
+                                                  rmm::device_uvector<f_t>& initial_dual,
+                                                  i_t* d_iterations_since_last_restart,
+                                                  rmm::device_uvector<f_t>& graph_halpern_weights)
+{
+  cuopt_assert(!batch_mode_ && !is_distributed_master() && !reduced_matrix_.active() &&
+                 new_bounds_idx_.is_empty(),
+               "Ordinary iteration graphs require the unchanged full single-problem operator");
+  cuopt_assert(iterations_per_graph > 0 &&
+                 graph_halpern_weights.size() >= static_cast<size_t>(iterations_per_graph),
+               "Iteration graph requires one persistent Halpern weight per step");
+  graph.run(stream_view_, [&]() {
+    enqueue_ordinary_iteration_graph(iterations_per_graph,
+                                     primal_step_size,
+                                     dual_step_size,
+                                     initial_primal,
+                                     initial_dual,
+                                     d_iterations_since_last_restart,
+                                     graph_halpern_weights);
+  });
+  total_pdhg_iterations_ += iterations_per_graph;
+}
+
+template <typename i_t, typename f_t>
+void pdhg_solver_t<i_t, f_t>::enqueue_ordinary_iteration_graph(
+  i_t iterations_per_graph,
+  rmm::device_uvector<f_t>& primal_step_size,
+  rmm::device_uvector<f_t>& dual_step_size,
+  rmm::device_uvector<f_t>& initial_primal,
+  rmm::device_uvector<f_t>& initial_dual,
+  i_t* d_iterations_since_last_restart,
+  rmm::device_uvector<f_t>& graph_halpern_weights)
+{
+  // No restart or checkpoint occurs within this graph. Preserve the original
+  // device weight expression and keep all host bookkeeping outside capture.
+  detail::prepare_graph_halpern_weights(d_iterations_since_last_restart,
+                                        graph_halpern_weights.data(),
+                                        iterations_per_graph,
+                                        stream_view_);
+  for (i_t step = 0; step < iterations_per_graph; ++step) {
+    compute_At_y();
+    cub::DeviceTransform::Transform(
+      cuda::std::make_tuple(current_saddle_point_state_.get_primal_solution().data(),
+                            initial_primal.data(),
+                            problem_ptr->objective_coefficients.data(),
+                            current_saddle_point_state_.get_current_AtY().data(),
+                            problem_ptr->variable_bounds.data()),
+      thrust::make_zip_iterator(reflected_primal_.data(),
+                                current_saddle_point_state_.get_primal_solution().data()),
+      primal_size_h_,
+      primal_reflected_projection<f_t>(primal_step_size.data(),
+                                       graph_halpern_weights.data() + step,
+                                       hyper_params_.reflection_coefficient),
+      stream_view_.get());
+    compute_A_x();
+    cub::DeviceTransform::Transform(
+      cuda::std::make_tuple(current_saddle_point_state_.get_dual_solution().data(),
+                            initial_dual.data(),
+                            current_saddle_point_state_.get_dual_gradient().data(),
+                            problem_ptr->constraint_lower_bounds.data(),
+                            problem_ptr->constraint_upper_bounds.data()),
+      thrust::make_zip_iterator(reflected_dual_.data(),
+                                current_saddle_point_state_.get_dual_solution().data()),
+      dual_size_h_,
+      dual_reflected_projection<f_t>(dual_step_size.data(),
+                                     graph_halpern_weights.data() + step,
+                                     hyper_params_.reflection_coefficient),
+      stream_view_.get());
+  }
+  detail::finish_graph_halpern(d_iterations_since_last_restart,
+                               d_halpern_weight_.data(),
+                               graph_halpern_weights.data(),
+                               iterations_per_graph,
+                               stream_view_);
 }
 
 template <typename i_t, typename f_t>

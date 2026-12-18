@@ -14,6 +14,7 @@ import cuopt.linear_programming.data_model as data_model
 from cuopt.linear_programming import ParseMps, Read
 import cuopt.linear_programming.solver as solver
 import cuopt.linear_programming.solver_settings as solver_settings
+from cuopt.linear_programming.solver.solver_wrapper import ErrorStatus
 import warnings
 
 
@@ -136,7 +137,7 @@ class Variable:
     _INPUT_ATTRIBUTE = {
         "LB": "variable",
         "UB": "variable",
-        "Obj": "objective",
+        "Obj": "linear_objective",
         "VariableType": "variable",
         "VariableName": "variable",
         "MIPStart": "variable",
@@ -1575,10 +1576,12 @@ class Problem:
         self._constraint_index_to_csr_row = None
         # Value/structure dirtiness for warm DataModel sync.
         # True = must refresh that category before the next solve.
+        # objective also covers the sense, the constant, and Q.
         self._stale = {
             "structure": True,
             "variable": True,
             "objective": True,
+            "linear_objective": True,
             "rhs": True,
             "A_values": True,
         }
@@ -1861,10 +1864,21 @@ class Problem:
         if not any(self._stale.values()):
             return
 
-        if self._stale["objective"]:
+        # Release before update_linear_objective/update_rhs crush into it.
+        if (
+            self._stale["variable"]
+            or self._stale["objective"]
+            or self._stale["A_values"]
+        ):
+            self.model.clear_barrier_cache()
+
+        if self._stale["objective"] or self._stale["linear_objective"]:
             for j in range(n):
                 self.objective[j] = self.vars[j].getObjectiveCoefficient()
-            self.model.set_objective_coefficients(self.objective)
+            self.model.update_linear_objective(self.objective)
+            self._stale["linear_objective"] = False
+
+        if self._stale["objective"]:
             self.model.set_objective_offset(self.ObjConstant)
             self.model.set_maximize(self.ObjSense == -1)
             # Q is independent of A topology; replace or clear in place.
@@ -1919,7 +1933,7 @@ class Problem:
                     continue
                 self.rhs[linear_row] = constr.RHS
                 linear_row += 1
-            self.model.set_constraint_bounds(self.rhs)
+            self.model.update_rhs(self.rhs)
             self._stale["rhs"] = False
 
         if self._stale["A_values"]:
@@ -2246,13 +2260,15 @@ class Problem:
             coeffs = []
         if isinstance(coeffs, dict):
             coeffs = coeffs.items()
+        # Each coefficient marks only linear_objective, through Variable.Obj.
         for var, coeff in coeffs:
             var.setObjectiveCoefficient(coeff)
         if constant is not None:
             self.ObjConstant = constant
         if sense is not None:
             self.ObjSense = sense
-        self._mark_stale("objective")
+        if constant is not None or sense is not None:
+            self._mark_stale("objective")
 
     def getIncumbentValues(self, solution, vars):
         """
@@ -2421,18 +2437,77 @@ class Problem:
         problem._clear_stale()
         return problem
 
-    def writeMPS(self, mps_file):
+    def writeMPS(self, mps_file: str) -> None:
         """
         Write the problem into an `MPS <https://en.wikipedia.org/wiki/MPS_(format)>`__ file.  # noqa
+
+        .. deprecated::
+            Use :meth:`write` instead.
+
+        Parameters
+        ----------
+        mps_file : str
+            Path to the MPS output file.
+
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        Exception
+            Propagates validation or I/O failures from the underlying writer.
+
         Examples
         --------
         >>> problem.writeMPS("model.mps")
+        """
+        warnings.warn(
+            "Problem.writeMPS is deprecated and will be removed in a future "
+            "release. Use Problem.write instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        if self.model is None or self._stale["structure"]:
+            self._to_data_model()
+        elif any(self._stale.values()):
+            self._refresh_data_model_values()
+        self.model._write_mps(mps_file)
+
+    def write(self, file_path: str) -> None:
+        """
+        Write the problem to an MPS, QPS, or LP file.
+
+        Dispatches on the file extension in Python (case-insensitive):
+        ``.mps`` / ``.qps`` use the MPS writer and ``.lp`` uses the LP writer.
+        Compressed output is not supported.
+
+        Parameters
+        ----------
+        file_path : str
+            Path to an uncompressed MPS, QPS, or LP output file.
+
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        RuntimeError
+            If the file extension is not one of the supported suffixes.
+        Exception
+            Propagates validation or I/O failures from the underlying writer.
+
+        Examples
+        --------
+        >>> problem.write("model.mps")
+        >>> problem.write("model.lp")
         """
         if self.model is None or self._stale["structure"]:
             self._to_data_model()
         elif any(self._stale.values()):
             self._refresh_data_model_values()
-        self.model.writeMPS(mps_file)
+        self.model.write(file_path)
 
     @property
     def NumVariables(self):
@@ -2623,6 +2698,12 @@ class Problem:
             self._refresh_data_model_values()
         # Call Solver
         solution = solver.Solve(self.model, settings)
+        if solution.get_error_status() != ErrorStatus.Success:
+            warnings.warn(
+                f"Solve failed: {solution.get_error_message()}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         # Post Solve
         self.populate_solution(solution)
         return solution

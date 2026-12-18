@@ -16,10 +16,12 @@
 #include <thrust/binary_search.h>
 #include <thrust/iterator/transform_iterator.h>
 #include <thrust/iterator/zip_iterator.h>
+#include <thrust/sequence.h>
 #include <thrust/sort.h>
 #include <thrust/tuple.h>
 #include <cub/device/device_segmented_reduce.cuh>
 #include <cuda/std/functional>
+#include <cuda/stream>
 #include <utilities/copy_helpers.hpp>
 #include <utilities/timer.hpp>
 
@@ -28,6 +30,17 @@
 #include <utilities/omp_helpers.hpp>
 
 namespace cuopt::mathematical_optimization::mip {
+
+template <typename i_t, typename f_t>
+void copy_baseline_activities(const bounds_update_data_t<i_t, f_t>& baseline,
+                              bounds_update_data_t<i_t, f_t>& update,
+                              cuda::stream_ref stream)
+{
+  raft::copy(
+    update.min_activity.data(), baseline.min_activity.data(), baseline.min_activity.size(), stream);
+  raft::copy(
+    update.max_activity.data(), baseline.max_activity.data(), baseline.max_activity.size(), stream);
+}
 
 template <typename i_t, typename f_t>
 i_t probing_cache_t<i_t, f_t>::check_number_of_conflicting_vars(
@@ -445,8 +458,19 @@ void compute_cache_for_var(i_t var_idx,
       }
     }
   }
+  const auto& baseline = bound_presolve.upd;
+  copy_baseline_activities(baseline, multi_probe_presolve.upd_0, handle.get_stream());
+  copy_baseline_activities(baseline, multi_probe_presolve.upd_1, handle.get_stream());
   auto bounds_presolve_result =
     multi_probe_presolve.solve_for_interval(problem, var_interval_vals, &handle);
+
+  // Untouched rows retain their baseline activities. Only a branch stopped at a limit can
+  // have stale activities after propagation.
+  if (!multi_probe_presolve.skip_0 || !multi_probe_presolve.skip_1) {
+    multi_probe_presolve.calculate_activity(problem, &handle);
+  }
+  multi_probe_presolve.constraint_stats(problem, &handle);
+
   if (bounds_presolve_result != termination_criterion_t::NO_UPDATE) {
     CUOPT_LOG_TRACE("Adding cached bounds for var %d", var_idx);
   }
@@ -556,9 +580,12 @@ void compute_cache_for_var(i_t var_idx,
   handle.sync_stream();
 }
 
-template <typename i_t, typename f_t>
-void apply_modification_queue_to_problem(
+// Returns the variables whose bounds differ from h_var_bounds after the update. The queue keeps
+// every modification of earlier steps, so most entries reapply bounds the problem already has.
+template <typename i_t, typename f_t, typename f_t2>
+std::vector<i_t> apply_modification_queue_to_problem(
   std::vector<std::vector<std::tuple<f_t, i_t, f_t, f_t>>>& modification_vector_pool,
+  const std::vector<f_t2>& h_var_bounds,
   problem_t<i_t, f_t>& problem)
 {
   // since each thread has its own deterministic chunk and the order of insertion here is
@@ -580,15 +607,21 @@ void apply_modification_queue_to_problem(
   std::vector<i_t> var_indices;
   std::vector<f_t> lb_values;
   std::vector<f_t> ub_values;
+  std::vector<i_t> changed_vars;
   for (const auto& [var_idx, modifications] : var_bounds_modifications) {
     var_indices.push_back(var_idx);
     lb_values.push_back(modifications.first);
     ub_values.push_back(modifications.second);
+    if (modifications.first != get_lower(h_var_bounds[var_idx]) ||
+        modifications.second != get_upper(h_var_bounds[var_idx])) {
+      changed_vars.push_back(var_idx);
+    }
   }
   if (var_indices.size() > 0) {
     problem.update_variable_bounds(var_indices, lb_values, ub_values);
     CUOPT_LOG_DEBUG("Updated %d variable bounds", var_indices.size());
   }
+  return changed_vars;
 }
 
 // Ensures that if A subs B and B subs A, we only keep one deterministic direction.
@@ -922,6 +955,10 @@ bool compute_probing_cache(bound_presolve_t<i_t, f_t>& bound_presolve,
   size_t num_tasks = bound_presolve.settings.num_tasks < 0 ? omp_get_num_threads() - 1
                                                            : bound_presolve.settings.num_tasks;
 
+  bound_presolve.upd.resize(problem);
+  // Baseline activities on the global bounds, shared read-only by the worker streams.
+  bound_presolve.calculate_activity_on_problem_bounds(problem);
+
   // Create a vector of multi_probe_t objects
   std::vector<multi_probe_t<i_t, f_t>> multi_probe_presolve_pool;
   std::vector<std::vector<std::tuple<f_t, i_t, f_t, f_t>>> modification_vector_pool(num_tasks);
@@ -933,7 +970,7 @@ bool compute_probing_cache(bound_presolve_t<i_t, f_t>& bound_presolve,
   for (size_t i = 0; i < num_tasks; i++) {
     multi_probe_presolve_pool.emplace_back(bound_presolve.context);
     multi_probe_presolve_pool[i].resize(problem);
-    multi_probe_presolve_pool[i].compute_stats          = true;
+    multi_probe_presolve_pool[i].compute_stats          = false;
     multi_probe_presolve_pool[i].local_iter_accumulator = &iter_accum_pool[i];
   }
 
@@ -1010,7 +1047,11 @@ bool compute_probing_cache(bound_presolve_t<i_t, f_t>& bound_presolve,
     probes_done += step_end - step_start;
     work_used = iters_done * iter_cost + (double)probes_done * probe_cost;
 
-    apply_modification_queue_to_problem(modification_vector_pool, problem);
+    auto changed_vars =
+      apply_modification_queue_to_problem(modification_vector_pool, h_var_bounds, problem);
+    if (!changed_vars.empty()) {
+      bound_presolve.calculate_activity_on_changed_variables(problem, changed_vars);
+    }
     // copy host bounds again, because we changed some problem bounds
     raft::copy(h_var_bounds.data(),
                problem.variable_bounds.data(),

@@ -7,7 +7,7 @@
 
 // cuDSS threading layer implemented against the same GNU libgomp cuOpt itself links against
 // (see cpp/CMakeLists.txt, ci/utils/install_modern_libgomp.py), instead of NVIDIA's prebuilt
-// libcudss_mtlayer_gomp.so.0, which resolves libgomp.so.1 from the host and can end up a
+// libcudss_mtlayer_gomp.so.1, which resolves libgomp.so.1 from the host and can end up a
 // different instance than the one cuOpt uses. Adapted from cuDSS's own example
 // (cudss_mtlayer_gomp.cu); see https://github.com/NVIDIA/cuopt/issues/1219.
 
@@ -42,8 +42,21 @@ void cudssParallelFor(int nthr_requested, int ntasks, void* ctx, cudss_thr_func_
   }
 }
 
+// Required since cuDSS 1.0: cudssSetThreadingLayer() rejects a layer without it (status 3).
+int cudssThreadingGetProperty(libraryPropertyType type, int* value)
+{
+  if (value == nullptr) return -1;
+  switch (type) {
+    case MAJOR_VERSION: *value = CUDSS_VERSION_MAJOR; return 0;
+    case MINOR_VERSION: *value = CUDSS_VERSION_MINOR; return 0;
+    case PATCH_LEVEL: *value = CUDSS_VERSION_PATCH; return 0;
+    default: return -1;
+  }
+}
+
 // Symbol name is fixed by cuDSS's ABI: cudssSetThreadingLayer() looks it up by this exact
 // name.
-cudssThreadingInterface_t cudssThreadingInterface = {cudssGetMaxThreads, cudssParallelFor};
+cudssThreadingInterface_t cudssThreadingInterface = {
+  cudssGetMaxThreads, cudssParallelFor, cudssThreadingGetProperty};
 
 }  // extern "C"

@@ -8,6 +8,7 @@
 #include <utilities/common_utils.hpp>
 
 #include <cuopt/mathematical_optimization/io/parser.hpp>
+#include <cuopt/mathematical_optimization/optimization_problem_interface.hpp>
 #include <mip_heuristics/problem/problem.cuh>
 #include <pdlp/utilities/problem_checking.cuh>
 #include <utilities/error.hpp>
@@ -23,6 +24,29 @@
 #include <vector>
 
 namespace cuopt::mathematical_optimization {
+
+TEST(file_format_from_path, supports_only_uncompressed_output)
+{
+  EXPECT_EQ(file_format_from_path("problem.lp"), file_format_t::lp);
+  EXPECT_EQ(file_format_from_path("problem.LP"), file_format_t::lp);
+  EXPECT_EQ(file_format_from_path("problem.mps"), file_format_t::mps);
+  EXPECT_EQ(file_format_from_path("problem.qps"), file_format_t::mps);
+
+  EXPECT_THROW(file_format_from_path("problem.lp.gz"), std::invalid_argument);
+  EXPECT_THROW(file_format_from_path("problem.lp.bz2"), std::invalid_argument);
+  EXPECT_THROW(file_format_from_path("problem.mps.gz"), std::invalid_argument);
+  EXPECT_THROW(file_format_from_path("problem.qps.bz2"), std::invalid_argument);
+  EXPECT_THROW(file_format_from_path("problem.unknown"), std::invalid_argument);
+}
+
+TEST(dump_file_format_from_path, lp_extension_else_mps)
+{
+  EXPECT_EQ(dump_file_format_from_path("problem.lp"), file_format_t::lp);
+  EXPECT_EQ(dump_file_format_from_path("problem.LP"), file_format_t::lp);
+  EXPECT_EQ(dump_file_format_from_path("problem.mps"), file_format_t::mps);
+  EXPECT_EQ(dump_file_format_from_path("problem.qps"), file_format_t::mps);
+  EXPECT_EQ(dump_file_format_from_path("bob"), file_format_t::mps);
+}
 
 cuopt::mathematical_optimization::io::mps_data_model_t<int, double> read_from_mps(
   const std::string& file, bool fixed_mps_format = true)
@@ -77,7 +101,7 @@ TEST(optimization_problem_t, good_mps_file_comments)
   handle_.sync_stream(handle_.get_stream());
   ASSERT_EQ(int(2), op_problem.get_n_variables());
   ASSERT_EQ(int(2), op_problem.get_n_constraints());
-  ASSERT_EQ(int(3), op_problem.get_nnz());
+  ASSERT_EQ(int(5), op_problem.get_nnz());
   ASSERT_EQ(op_problem.get_constraint_matrix_values().size(),
             op_problem.get_constraint_matrix_indices().size());
   ASSERT_EQ(std::size_t(3), op_problem.get_constraint_matrix_offsets().size());
@@ -86,19 +110,23 @@ TEST(optimization_problem_t, good_mps_file_comments)
   ASSERT_EQ(false, op_problem.get_sense());
   auto h_A = op_problem.get_constraint_matrix_values();
   EXPECT_EQ(3., h_A[0]);
-  EXPECT_EQ(4., h_A[1]);
-  EXPECT_EQ(2.7, h_A[2]);
+  EXPECT_EQ(2.5, h_A[1]);
+  EXPECT_EQ(4., h_A[2]);
+  EXPECT_EQ(2.7, h_A[3]);
+  EXPECT_EQ(2.6, h_A[4]);
   auto h_A_indices = op_problem.get_constraint_matrix_indices();
   EXPECT_EQ(int(0), h_A_indices[0]);
-  EXPECT_EQ(int(1), h_A_indices[1]);
-  EXPECT_EQ(int(0), h_A_indices[2]);
+  EXPECT_EQ(int(0), h_A_indices[1]);
+  EXPECT_EQ(int(1), h_A_indices[2]);
+  EXPECT_EQ(int(0), h_A_indices[3]);
+  EXPECT_EQ(int(0), h_A_indices[4]);
   auto h_A_offsets = op_problem.get_constraint_matrix_offsets();
   EXPECT_EQ(int(0), h_A_offsets[0]);
-  EXPECT_EQ(int(2), h_A_offsets[1]);
-  EXPECT_EQ(int(3), h_A_offsets[2]);
+  EXPECT_EQ(int(3), h_A_offsets[1]);
+  EXPECT_EQ(int(5), h_A_offsets[2]);
   auto h_b = op_problem.get_constraint_bounds();
-  EXPECT_EQ(5.4, h_b[0]);
-  EXPECT_EQ(4.9, h_b[1]);
+  EXPECT_EQ(1.4, h_b[0]);
+  EXPECT_EQ(2.9, h_b[1]);
   auto h_c = op_problem.get_objective_coefficients();
   EXPECT_EQ(0.2, h_c[0]);
   EXPECT_EQ(0.1, h_c[1]);

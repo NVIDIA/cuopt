@@ -10,6 +10,8 @@
 
 #include <thrust/count.h>
 #include <thrust/extrema.h>
+#include <thrust/fill.h>
+#include <thrust/for_each.h>
 #include <thrust/functional.h>
 #include <thrust/iterator/transform_iterator.h>
 #include <thrust/iterator/zip_iterator.h>
@@ -204,6 +206,32 @@ void bound_presolve_t<i_t, f_t>::calculate_activity_on_problem_bounds(problem_t<
 {
   auto& handle_ptr = pb.handle_ptr;
   upd.init_changed_constraints(handle_ptr);
+  copy_input_bounds(pb);
+  calculate_activity(pb);
+}
+
+// Recomputes the activities of the rows that contain a changed variable; the other rows keep the
+// activities of the previous call, which must have been on the same bounds for those rows.
+template <typename i_t, typename f_t>
+void bound_presolve_t<i_t, f_t>::calculate_activity_on_changed_variables(
+  problem_t<i_t, f_t>& pb, const std::vector<i_t>& changed_vars)
+{
+  auto& handle_ptr    = pb.handle_ptr;
+  auto d_changed_vars = device_copy(changed_vars, handle_ptr->get_stream());
+  thrust::fill(handle_ptr->get_thrust_policy(),
+               upd.changed_constraints.begin(),
+               upd.changed_constraints.end(),
+               0);
+  thrust::for_each(handle_ptr->get_thrust_policy(),
+                   d_changed_vars.begin(),
+                   d_changed_vars.end(),
+                   [pb_v                = pb.view(),
+                    changed_constraints = make_span(upd.changed_constraints)] __device__(i_t var) {
+                     for (i_t j = pb_v.reverse_offsets[var]; j < pb_v.reverse_offsets[var + 1];
+                          ++j) {
+                       changed_constraints[pb_v.reverse_constraints[j]] = 1;
+                     }
+                   });
   copy_input_bounds(pb);
   calculate_activity(pb);
 }
