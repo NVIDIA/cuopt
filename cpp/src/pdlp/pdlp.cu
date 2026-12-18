@@ -255,6 +255,7 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(mip::problem_t<i_t, f_t>& op_problem,
                       is_legacy_batch_mode,
                       climber_strategies_,
                       settings_.hyper_params},
+    has_restarted_(climber_strategies_.size(), 0),
     average_termination_strategy_{
       handle_ptr_,
       op_problem,
@@ -2253,7 +2254,7 @@ static void compute_primal_dual_deltas(pdhg_solver_t<i_t, f_t>& pdhg, cuda::stre
 }
 
 template <typename i_t, typename f_t>
-void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarted)
+void pdlp_solver_t<i_t, f_t>::compute_fixed_error()
 {
   raft::common::nvtx::range fun_scope("compute_fixed_error");
 
@@ -2408,11 +2409,11 @@ void pdlp_solver_t<i_t, f_t>::compute_fixed_error(std::vector<int>& has_restarte
                  "fixed_point_error_ must not be NaN after compute_fixed_error");
     cuopt_assert(restart_strategy_.fixed_point_error_[i] >= f_t(0.0),
                  "fixed_point_error_ must be >= 0 after compute_fixed_error");
-    if (has_restarted[i]) {
+    if (has_restarted_[i]) {
       restart_strategy_.initial_fixed_point_error_[i] = restart_strategy_.fixed_point_error_[i];
       cuopt_assert(!std::isnan(restart_strategy_.initial_fixed_point_error_[i]),
                    "initial_fixed_point_error_ must not be NaN after assignment");
-      has_restarted[i] = false;
+      has_restarted_[i] = false;
     }
   }
 }
@@ -2761,9 +2762,7 @@ void pdlp_solver_t<i_t, f_t>::scale_iterates_for_solver(bool include_average)
 }
 
 template <typename i_t, typename f_t>
-void pdlp_solver_t<i_t, f_t>::pdlp_try_restart(bool is_major_iteration,
-                                               bool artificial_restart,
-                                               std::vector<int>& has_restarted)
+void pdlp_solver_t<i_t, f_t>::pdlp_try_restart(bool is_major_iteration, bool artificial_restart)
 {
   if (settings_.hyper_params.restart_strategy ==
         static_cast<int>(pdlp::pdlp_restart_strategy_t<i_t, f_t>::restart_strategy_t::NO_RESTART) ||
@@ -2782,7 +2781,7 @@ void pdlp_solver_t<i_t, f_t>::pdlp_try_restart(bool is_major_iteration,
                                     current_termination_strategy_.get_convergence_information(),
                                     average_termination_strategy_.get_convergence_information(),
                                     best_primal_weight_,
-                                    has_restarted);
+                                    has_restarted_);
 }
 
 template <typename f_t>
@@ -3161,24 +3160,62 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
   const int iterations_per_graph = iteration_graph_eligible ? requested_iterations_per_graph : 1;
   ordinary_iteration_graph_t<f_t> iteration_graph{stream_view_, iterations_per_graph};
 
+  const bool is_warm_start = settings_.get_pdlp_warm_start_data().is_populated();
+
+  // Evaluate the initial iterate once before the main loop.
+  const bool initial_solution_supplied =
+    !is_warm_start && (initial_primal_.size() != 0 || initial_dual_.size() != 0);
+  if (initial_solution_supplied) {
+    const bool should_rescale_average = prepare_average_solution();
+    if (batch_mode_) { prepare_batch_layout_for_evaluation(); }
+    unscale_iterates_for_evaluation(should_rescale_average);
+    if (auto termination_solution = check_termination(timer)) {
+      return std::move(*termination_solution);
+    }
+    // Undo the evaluation-side state so the loop body starts in PDHG-ready layout.
+    scale_iterates_for_solver(should_rescale_average);
+    if (batch_mode_) { restore_batch_layout_for_pdhg(); }
+  }
+
+  // To maintain continuity in pdlp warm start we need to skip the first step
+  // in the major branch when a warm start was given.
+  bool skip_first_step = is_warm_start;
   while (true) {
     PDLP_DEBUG_LOG("Step", total_pdlp_iterations_);
+    if (auto limit_solution = check_limits(timer)) { return std::move(*limit_solution); }
+    // next_step is current_iteration + 1 except when we are on the first step of a warm start
+    // in that case next step is current_iteration as the first step gets skipped.
+    int next_step = skip_first_step ? total_pdlp_iterations_ : total_pdlp_iterations_ + 1;
     bool is_major_iteration =
-      (((total_pdlp_iterations_) % settings_.hyper_params.major_iteration == 0) &&
-       (total_pdlp_iterations_ > 0)) ||
-      (total_pdlp_iterations_ <= settings_.hyper_params.min_iteration_restart);
+      (((next_step) % settings_.hyper_params.major_iteration == 0) && (next_step > 0)) ||
+      (next_step <= settings_.hyper_params.min_iteration_restart);
     bool error_occured                      = (step_size_strategy_.get_valid_step_size() == -1);
     bool artificial_restart_check_main_loop = false;
-    std::vector<int> has_restarted(climber_strategies_.size(), 0);
-    bool is_conditional_major =
-      (settings_.hyper_params.use_conditional_major)
-        ? (total_pdlp_iterations_ % conditional_major<i_t>(total_pdlp_iterations_)) == 0
-        : false;
+    // Reset per-iteration restart flags; climber count can shrink during solving, so re-size too.
+    has_restarted_.assign(climber_strategies_.size(), 0);
+    bool is_conditional_major = (settings_.hyper_params.use_conditional_major)
+                                  ? (next_step % conditional_major<i_t>(next_step)) == 0
+                                  : false;
     if (settings_.hyper_params.artificial_restart_in_main_loop)
       artificial_restart_check_main_loop =
         restart_strategy_.should_do_artificial_restart(total_pdlp_iterations_);
+
+    // Major iteration :
+    // - Perform a major step : compute normal step and additionaly return
+    // - - dual_slack
+    // - - pre-reflection iterate
+    // - - pre-Halpern iterate
+    // - Check for termination
+    // - Check for restart (and perform a major step if we restarted)
     if (is_major_iteration || artificial_restart_check_main_loop || error_occured ||
-        is_conditional_major) {
+        is_conditional_major || skip_first_step) {
+      if (skip_first_step) {
+        skip_first_step = false;
+      } else {
+        take_step(total_pdlp_iterations_, /*major*/ true);
+        increment_pdhg_iteration_counters();
+      }
+
       if (verbose) {
         std::cout << "-------------------------------" << std::endl;
         std::cout << internal_solver_iterations_ << std::endl;
@@ -3243,16 +3280,16 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
         scale_iterates_for_solver(!settings_.hyper_params.never_restart_to_average);
       }
 
-      pdlp_try_restart(is_major_iteration, artificial_restart_check_main_loop, has_restarted);
+      pdlp_try_restart(is_major_iteration, artificial_restart_check_main_loop);
 
       if (!settings_.hyper_params.rescale_for_restart) {
         scale_iterates_for_solver(
           /*include_average=*/false);  // No need to scale the average solution here
       }
 
+      const bool checkpoint_restarted = std::any_of(
+        has_restarted_.begin(), has_restarted_.end(), [](int restarted) { return restarted == 1; });
       if (use_reduced_matrix) {
-        const bool checkpoint_restarted = std::any_of(
-          has_restarted.begin(), has_restarted.end(), [](int restarted) { return restarted == 1; });
         pdhg_solver_.update_reduced_matrix(
           reduced_matrix_kkt,
           checkpoint_restarted,
@@ -3262,88 +3299,41 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       // In batch mode, after having checked for termination and restart
       // We transpose back to row for the PDHG iterations
       if (batch_mode_) { restore_batch_layout_for_pdhg(); }
-    }
 
-    const bool takes_major_step =
-      (total_pdlp_iterations_ + 1) % settings_.hyper_params.major_iteration == 0;
-    const bool restarted_this_iteration = std::any_of(
-      has_restarted.begin(), has_restarted.end(), [](int restarted) { return restarted == 1; });
-    PDLP_DEBUG_LOG("Is Major", takes_major_step);
-    if (!is_major_iteration && !is_conditional_major && !error_occured &&
-        !artificial_restart_check_main_loop && !restarted_this_iteration &&
-        ordinary_iteration_graph_fits(total_pdlp_iterations_,
-                                      internal_solver_iterations_,
-                                      settings_.iteration_limit,
-                                      iteration_graph.iterations_per_graph,
-                                      settings_.hyper_params)) {
-      cuopt_assert(total_pdlp_iterations_ == pdhg_solver_.get_total_pdhg_iterations(),
-                   "PDLP and PDHG iteration counters must agree before graph execution");
-      auto& average = restart_strategy_.weighted_average_solution_;
-      pdhg_solver_.run_iteration_graph(iteration_graph.graph,
-                                       static_cast<i_t>(iteration_graph.iterations_per_graph),
-                                       primal_step_size_,
-                                       dual_step_size_,
-                                       restart_strategy_.last_restart_duality_gap_.primal_solution_,
-                                       restart_strategy_.last_restart_duality_gap_.dual_solution_,
-                                       average.mutable_device_iterations_since_last_restart(),
-                                       iteration_graph.halpern_weights);
-      // The captured body already advanced the device age by the full graph iteration count.
-      // Keep all host effects outside capture, including eager-recovery paths.
-      average.advance_host_iterations_since_last_restart(iteration_graph.iterations_per_graph);
-      total_pdlp_iterations_ += iteration_graph.iterations_per_graph;
-      internal_solver_iterations_ += iteration_graph.iterations_per_graph;
-      continue;
-    }
-    take_step(total_pdlp_iterations_, takes_major_step || restarted_this_iteration);
-
-    if (settings_.hyper_params.use_reflected_primal_dual) {
-      if (settings_.hyper_params.use_fixed_point_error &&
-          (takes_major_step || restarted_this_iteration)) {
-        // TODO later batch mode: remove this once if you have per climber restart
-        if (restarted_this_iteration)
-          cuopt_assert(std::all_of(has_restarted.begin(),
-                                   has_restarted.end(),
-                                   [](int restarted) { return restarted == 1; }),
-                       "If any, all should be true");
-        if (batch_mode_) {
-          rmm::device_uvector<f_t> dummy(0, stream_view_);
-          transpose_primal_dual_back_to_col(
-            pdhg_solver_.get_reflected_primal(),
-            pdhg_solver_.get_reflected_dual(),
-            pdhg_solver_.get_saddle_point_state().get_current_AtY());
-          transpose_primal_dual_back_to_col(
-            pdhg_solver_.get_primal_solution(), pdhg_solver_.get_dual_solution(), dummy);
-          // compute_primal_dual_deltas subtracts potential_next_* from reflected_*, so it has to
-          // be in the same layout as the rest of the operands here.
-          transpose_primal_dual_back_to_col(pdhg_solver_.get_potential_next_primal_solution(),
-                                            pdhg_solver_.get_potential_next_dual_solution(),
-                                            dummy);
-          transpose_problem_fields(/*to_row=*/false);
-        }
-        compute_fixed_error(has_restarted);  // May set has_restarted to false
-        if (batch_mode_) {
-          rmm::device_uvector<f_t> dummy(0, stream_view_);
-          transpose_primal_dual_to_row(pdhg_solver_.get_reflected_primal(),
-                                       pdhg_solver_.get_reflected_dual(),
-                                       pdhg_solver_.get_saddle_point_state().get_current_AtY());
-          transpose_primal_dual_to_row(
-            pdhg_solver_.get_primal_solution(), pdhg_solver_.get_dual_solution(), dummy);
-          transpose_primal_dual_to_row(pdhg_solver_.get_potential_next_primal_solution(),
-                                       pdhg_solver_.get_potential_next_dual_solution(),
-                                       dummy);
-          transpose_problem_fields(/*to_row=*/true);
-        }
+      // perform a major step if we had a restart this iteration
+      if (checkpoint_restarted) {
+        take_step(total_pdlp_iterations_, /*major*/ true);
+        increment_pdhg_iteration_counters();
       }
-    }
+    } else {
+      // MINOR steps
 
-    ++total_pdlp_iterations_;
-    ++internal_solver_iterations_;
-    if (settings_.hyper_params.never_restart_to_average) {
-      restart_strategy_.increment_iteration_since_last_restart();
-      if (is_distributed_master()) {
-        multi_gpu_engine->for_each_shard([&](auto& shard) {
-          shard.sub_pdlp->restart_strategy_.increment_iteration_since_last_restart();
-        });
+      // Try to perform minor steps in a graph to improve performance
+      if (ordinary_iteration_graph_fits(total_pdlp_iterations_,
+                                        internal_solver_iterations_,
+                                        settings_.iteration_limit,
+                                        iteration_graph.iterations_per_graph,
+                                        settings_.hyper_params)) {
+        cuopt_assert(total_pdlp_iterations_ == pdhg_solver_.get_total_pdhg_iterations(),
+                     "PDLP and PDHG iteration counters must agree before graph execution");
+        auto& average = restart_strategy_.weighted_average_solution_;
+        pdhg_solver_.run_iteration_graph(
+          iteration_graph.graph,
+          static_cast<i_t>(iteration_graph.iterations_per_graph),
+          primal_step_size_,
+          dual_step_size_,
+          restart_strategy_.last_restart_duality_gap_.primal_solution_,
+          restart_strategy_.last_restart_duality_gap_.dual_solution_,
+          average.mutable_device_iterations_since_last_restart(),
+          iteration_graph.halpern_weights);
+        // The captured body already advanced the device age by the full graph iteration count.
+        // Keep all host effects outside capture, including eager-recovery paths.
+        average.advance_host_iterations_since_last_restart(iteration_graph.iterations_per_graph);
+        total_pdlp_iterations_ += iteration_graph.iterations_per_graph;
+        internal_solver_iterations_ += iteration_graph.iterations_per_graph;
+      } else {
+        take_step(total_pdlp_iterations_, /*major*/ false);
+        increment_pdhg_iteration_counters();
       }
     }
   }
@@ -3421,10 +3411,74 @@ void pdlp_solver_t<i_t, f_t>::take_step([[maybe_unused]] i_t total_pdlp_iteratio
     take_constant_step(is_major_iteration);
   }
 
-  // print("primal", pdhg_solver_.get_primal_solution());
-  // print("dual", pdhg_solver_.get_dual_solution());
-  // print("potential next primal", pdhg_solver_.get_potential_next_primal_solution());
-  // print("potential next dual", pdhg_solver_.get_potential_next_dual_solution());
+  // Major steps are the only ones that produce the artifacts (potential_next_*, reflected_*,
+  // current_AtY) consumed by compute_fixed_error. Non-major steps leave those stale.
+  if (is_major_iteration && settings_.hyper_params.use_reflected_primal_dual &&
+      settings_.hyper_params.use_fixed_point_error) {
+    finalize_fixed_point_error();
+  }
+}
+
+template <typename i_t, typename f_t>
+void pdlp_solver_t<i_t, f_t>::increment_pdhg_iteration_counters()
+{
+  ++total_pdlp_iterations_;
+  ++internal_solver_iterations_;
+  if (settings_.hyper_params.never_restart_to_average) {
+    restart_strategy_.increment_iteration_since_last_restart();
+    if (is_distributed_master()) {
+      multi_gpu_engine->for_each_shard([&](auto& shard) {
+        shard.sub_pdlp->restart_strategy_.increment_iteration_since_last_restart();
+      });
+    }
+  }
+}
+
+template <typename i_t, typename f_t>
+void pdlp_solver_t<i_t, f_t>::finalize_fixed_point_error()
+{
+  cuopt_assert(settings_.hyper_params.use_reflected_primal_dual,
+               "finalize_fixed_point_error requires use_reflected_primal_dual");
+  cuopt_assert(settings_.hyper_params.use_fixed_point_error,
+               "finalize_fixed_point_error requires use_fixed_point_error");
+
+  // TODO later batch mode: remove this once if you have per climber restart
+  const bool any_restarted = std::any_of(
+    has_restarted_.begin(), has_restarted_.end(), [](int restarted) { return restarted == 1; });
+  if (any_restarted) {
+    cuopt_assert(
+      std::all_of(
+        has_restarted_.begin(), has_restarted_.end(), [](int restarted) { return restarted == 1; }),
+      "If any, all should be true");
+  }
+
+  if (batch_mode_) {
+    rmm::device_uvector<f_t> dummy(0, stream_view_);
+    transpose_primal_dual_back_to_col(pdhg_solver_.get_reflected_primal(),
+                                      pdhg_solver_.get_reflected_dual(),
+                                      pdhg_solver_.get_saddle_point_state().get_current_AtY());
+    transpose_primal_dual_back_to_col(
+      pdhg_solver_.get_primal_solution(), pdhg_solver_.get_dual_solution(), dummy);
+    // compute_primal_dual_deltas subtracts potential_next_* from reflected_*, so it has to
+    // be in the same layout as the rest of the operands here.
+    transpose_primal_dual_back_to_col(pdhg_solver_.get_potential_next_primal_solution(),
+                                      pdhg_solver_.get_potential_next_dual_solution(),
+                                      dummy);
+    transpose_problem_fields(/*to_row=*/false);
+  }
+  compute_fixed_error();  // May clear entries of has_restarted_
+  if (batch_mode_) {
+    rmm::device_uvector<f_t> dummy(0, stream_view_);
+    transpose_primal_dual_to_row(pdhg_solver_.get_reflected_primal(),
+                                 pdhg_solver_.get_reflected_dual(),
+                                 pdhg_solver_.get_saddle_point_state().get_current_AtY());
+    transpose_primal_dual_to_row(
+      pdhg_solver_.get_primal_solution(), pdhg_solver_.get_dual_solution(), dummy);
+    transpose_primal_dual_to_row(pdhg_solver_.get_potential_next_primal_solution(),
+                                 pdhg_solver_.get_potential_next_dual_solution(),
+                                 dummy);
+    transpose_problem_fields(/*to_row=*/true);
+  }
 }
 
 template <typename i_t, typename f_t>
