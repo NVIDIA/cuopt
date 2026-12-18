@@ -471,23 +471,14 @@ io::mps_data_model_t<i_t, f_t> build_reduced_mps_from_pslp(Presolver* pslp_preso
       return mps;
     }
 
-    if constexpr (std::is_same_v<i_t, int64_t>) {
-      if (nnz != 0) {
-        mps.get_constraint_matrix_values().assign(reduced->Ax, reduced->Ax + nnz);
-        mps.get_constraint_matrix_indices().assign(reduced->Ai, reduced->Ai + nnz);
-      }
-      auto& offsets = mps.get_constraint_matrix_offsets();
-      if (reduced->Ap64 != nullptr) {
-        offsets.assign(reduced->Ap64, reduced->Ap64 + n_rows + 1);
-      } else {
-        offsets.assign(reduced->Ap, reduced->Ap + n_rows + 1);
-      }
-    } else {
-      mps.set_csr_constraint_matrix(
-        std::span<const f_t>(reduced->Ax, static_cast<size_t>(nnz)),
-        std::span<const i_t>(reduced->Ai, static_cast<size_t>(nnz)),
-        std::span<const i_t>(reduced->Ap, static_cast<size_t>(n_rows + 1)));
+    cuopt_expects(reduced->Ap64 != nullptr && reduced->Ap64[n_rows] == nnz,
+                  error_type_t::RuntimeError,
+                  "PSLP returned invalid 64-bit row offsets");
+    if (nnz != 0) {
+      mps.get_constraint_matrix_values().assign(reduced->Ax, reduced->Ax + nnz);
+      mps.get_constraint_matrix_indices().assign(reduced->Ai, reduced->Ai + nnz);
     }
+    mps.get_constraint_matrix_offsets().assign(reduced->Ap64, reduced->Ap64 + reduced->m + 1);
 
     if (maximize) {
       std::vector<f_t> h_obj_coeffs(reduced->c, reduced->c + n_cols);
@@ -874,14 +865,31 @@ third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::apply_pslp(
 
     auto start_time = std::chrono::high_resolution_clock::now();
     Presolver* presolver;
-    if constexpr (std::is_same_v<index_t, int64_t>) {
+    {
       cuopt_expects(
-        n_rows < std::numeric_limits<i_t>::max() && n_cols < std::numeric_limits<i_t>::max(),
+        n_rows >= 0 && std::in_range<int>(n_rows) && n_cols >= 0 && std::in_range<int>(n_cols),
         error_type_t::ValidationError,
         "PSLP requires 32-bit row and column IDs");
-      std::vector<i_t> columns(indices.begin(), indices.end());
+      std::vector<int> narrow_indices;
+      std::vector<int64_t> wide_offsets;
+      std::span<const int> pslp_indices;
+      std::span<const int64_t> pslp_offsets;
+      if constexpr (std::is_same_v<index_t, int64_t>) {
+        narrow_indices.assign(indices.begin(), indices.end());
+        pslp_indices = narrow_indices;
+        pslp_offsets = offsets;
+        CUOPT_LOG_INFO(
+          "PSLP input: %lld constraints, %lld variables, %lld nonzeros (64-bit offsets)",
+          static_cast<long long>(n_rows),
+          static_cast<long long>(n_cols),
+          static_cast<long long>(nnz));
+      } else {
+        wide_offsets.assign(offsets.begin(), offsets.end());
+        pslp_indices = indices;
+        pslp_offsets = wide_offsets;
+      }
       const ProblemData input{.Ax   = coefficients.data(),
-                              .Ai   = columns.data(),
+                              .Ai   = pslp_indices.data(),
                               .Ap   = nullptr,
                               .m    = static_cast<size_t>(n_rows),
                               .n    = static_cast<size_t>(n_cols),
@@ -891,25 +899,8 @@ third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::apply_pslp(
                               .c    = obj_coeffs.data(),
                               .lbs  = var_lb.data(),
                               .ubs  = var_ub.data(),
-                              .Ap64 = offsets.data()};
-      CUOPT_LOG_INFO("PSLP input: %lld constraints, %lld variables, %lld nonzeros (64-bit offsets)",
-                     static_cast<long long>(n_rows),
-                     static_cast<long long>(n_cols),
-                     static_cast<long long>(nnz));
+                              .Ap64 = pslp_offsets.data()};
       presolver = new_presolver_from_problem(&input, settings.get());
-    } else {
-      presolver = new_presolver(coefficients.data(),
-                                indices.data(),
-                                offsets.data(),
-                                n_rows,
-                                n_cols,
-                                nnz,
-                                constr_lb.data(),
-                                constr_ub.data(),
-                                var_lb.data(),
-                                var_ub.data(),
-                                obj_coeffs.data(),
-                                settings.get());
     }
     cuopt_expects(presolver != nullptr, error_type_t::RuntimeError, "PSLP initialization failed");
     const PresolveStatus pslp_status = run_presolver(presolver);
@@ -1014,17 +1005,11 @@ third_party_presolve_t<i_t, f_t>::apply_pslp_from_wide_mps(
     problem.set_objective_offset(mps.get_objective_offset() +
                                  (maximize_ ? -reduced.obj_offset : reduced.obj_offset));
     if (cols != 0) {
-      if (reduced.Ap64 != nullptr) {
-        problem.set_csr_constraint_matrix_64(
-          reduced.Ax, reduced.Ai, nnz, reduced.Ap64, static_cast<int64_t>(rows) + 1);
-      } else {
-        problem.set_csr_constraint_matrix(reduced.Ax,
-                                          static_cast<i_t>(nnz),
-                                          reduced.Ai,
-                                          static_cast<i_t>(nnz),
-                                          reduced.Ap,
-                                          rows + 1);
-      }
+      cuopt_expects(reduced.Ap64 != nullptr && reduced.Ap64[rows] == nnz,
+                    error_type_t::RuntimeError,
+                    "PSLP returned invalid 64-bit row offsets");
+      problem.set_csr_constraint_matrix_64(
+        reduced.Ax, reduced.Ai, nnz, reduced.Ap64, static_cast<int64_t>(rows) + 1);
       std::vector<f_t> objective(reduced.c, reduced.c + cols);
       if (maximize_) {
         for (auto& coefficient : objective) {
