@@ -40,8 +40,8 @@ std::vector<rank_data_t<i_t, f_t>> create_rank_data_from_parts(
 
   std::vector<i_t> owned_cstr_counts(nb_parts, 0);
   std::vector<i_t> owned_var_counts(nb_parts, 0);
-  std::vector<index_t> owned_A_nnz(nb_parts, 0);
-  std::vector<index_t> owned_A_t_nnz(nb_parts, 0);
+  std::vector<int64_t> owned_A_nnz(nb_parts, 0);
+  std::vector<int64_t> owned_A_t_nnz(nb_parts, 0);
 
   // Pre-count ownership and nnz to reserve exact capacities and avoid
   // repeated growth/reallocation across huge vectors.
@@ -56,8 +56,7 @@ std::vector<rank_data_t<i_t, f_t>> create_rank_data_from_parts(
     owned_A_t_nnz[owner] += (A_t_row_offsets[j + 1] - A_t_row_offsets[j]);
   }
 
-  constexpr index_t max_i_t = static_cast<index_t>(std::numeric_limits<i_t>::max());
-  const auto overflows      = [max_i_t](index_t nnz) { return nnz > max_i_t; };
+  const auto overflows = [](int64_t nnz) { return nnz > std::numeric_limits<i_t>::max(); };
   cuopt_expects(std::none_of(owned_A_nnz.begin(), owned_A_nnz.end(), overflows) &&
                   std::none_of(owned_A_t_nnz.begin(), owned_A_t_nnz.end(), overflows),
                 error_type_t::ValidationError,
@@ -83,21 +82,21 @@ std::vector<rank_data_t<i_t, f_t>> create_rank_data_from_parts(
     rd.owned_var_size  = rd.owned_var_indices.size();
     rd.owned_cstr_size = rd.owned_cstr_indices.size();
     // ---- A side ----
-    std::vector<i_t> local_A_row_offsets;
+    std::vector<int64_t> local_A_row_offsets;
     std::vector<i_t> local_A_col_indices;
     std::vector<f_t> local_A_values;
     local_A_row_offsets.reserve(rd.owned_cstr_size + 1);
     local_A_col_indices.reserve(owned_A_nnz[rank]);
     local_A_values.reserve(owned_A_nnz[rank]);
 
-    i_t local_A_nnz = 0;
+    int64_t local_A_nnz = 0;
     local_A_row_offsets.push_back(local_A_nnz);
 
     // For each owned constraint, add associated matrix row to local A
     // Keep the same indices here but re-order later
     for (auto owned_cstr : rd.owned_cstr_indices) {
-      i_t cstr_len      = A_row_offsets[owned_cstr + 1] - A_row_offsets[owned_cstr];
-      index_t row_start = A_row_offsets[owned_cstr];
+      const int64_t cstr_len = A_row_offsets[owned_cstr + 1] - A_row_offsets[owned_cstr];
+      index_t row_start      = A_row_offsets[owned_cstr];
       local_A_col_indices.insert(local_A_col_indices.end(),
                                  A_col_indices.begin() + row_start,
                                  A_col_indices.begin() + row_start + cstr_len);
@@ -136,18 +135,18 @@ std::vector<rank_data_t<i_t, f_t>> create_rank_data_from_parts(
 
     // ---- A_t side ----
     // conceptually same as A side
-    std::vector<i_t> local_A_t_row_offsets;
+    std::vector<int64_t> local_A_t_row_offsets;
     std::vector<i_t> local_A_t_col_indices;
     std::vector<f_t> local_A_t_values;
     local_A_t_row_offsets.reserve(rd.owned_var_size + 1);
     local_A_t_col_indices.reserve(owned_A_t_nnz[rank]);
     local_A_t_values.reserve(owned_A_t_nnz[rank]);
-    i_t local_A_t_nnz = 0;
+    int64_t local_A_t_nnz = 0;
     local_A_t_row_offsets.push_back(local_A_t_nnz);
 
     for (auto owned_var : rd.owned_var_indices) {
-      i_t var_len       = A_t_row_offsets[owned_var + 1] - A_t_row_offsets[owned_var];
-      index_t row_start = A_t_row_offsets[owned_var];
+      const int64_t var_len = A_t_row_offsets[owned_var + 1] - A_t_row_offsets[owned_var];
+      index_t row_start     = A_t_row_offsets[owned_var];
       local_A_t_col_indices.insert(local_A_t_col_indices.end(),
                                    A_t_col_indices.begin() + row_start,
                                    A_t_col_indices.begin() + row_start + var_len);
@@ -185,11 +184,8 @@ std::vector<rank_data_t<i_t, f_t>> create_rank_data_from_parts(
 
     // Pad row-offset arrays so cuSPARSE sees the local matrices as
     // (total_cstr x total_var) for A and (total_var x total_cstr) for A_T
-    const i_t a_last_nnz = rd.h_A_row_offsets.empty() ? i_t{0} : rd.h_A_row_offsets.back();
-    rd.h_A_row_offsets.resize(rd.total_cstr_size + 1, a_last_nnz);
-
-    const i_t at_last_nnz = rd.h_A_t_row_offsets.empty() ? i_t{0} : rd.h_A_t_row_offsets.back();
-    rd.h_A_t_row_offsets.resize(rd.total_var_size + 1, at_last_nnz);
+    rd.h_A_row_offsets.resize(static_cast<size_t>(rd.total_cstr_size) + 1, local_A_nnz);
+    rd.h_A_t_row_offsets.resize(static_cast<size_t>(rd.total_var_size) + 1, local_A_t_nnz);
   }
 
   // 3. Generate local indices for contiguous [[self], [peer1], ..., [peer_k]]

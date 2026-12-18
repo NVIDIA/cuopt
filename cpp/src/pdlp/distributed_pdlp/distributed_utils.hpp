@@ -12,8 +12,8 @@
 namespace cuopt::mathematical_optimization::pdlp {
 
 // Slices the data to prepare a split from graph partitioning with halo communication.
-// `index_t` walks the global CSR and may be wider than the solver index `i_t`. Each shard's
-// nonzero count is checked to fit in `i_t` before any local offset is stored.
+// `index_t` walks the global CSR and may be wider than the solver index `i_t`.
+// Shard CSR offsets are 64-bit. The distributed solve still limits each shard's nnz to `i_t`.
 template <typename i_t, typename index_t, typename f_t>
 std::vector<rank_data_t<i_t, f_t>> create_rank_data_from_parts(
   const std::vector<int>& parts,

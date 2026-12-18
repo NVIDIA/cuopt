@@ -17,6 +17,7 @@
 #include <cuopt/mathematical_optimization/pdlp/solver_solution.hpp>
 #include <cuopt/mathematical_optimization/solve.hpp>
 
+#include <pdlp/distributed_pdlp/distributed_utils.hpp>
 #include <utilities/copy_helpers.hpp>
 
 #include <raft/core/device_setter.hpp>
@@ -29,6 +30,23 @@
 #include <string>
 
 namespace cuopt::mathematical_optimization::test {
+
+TEST(DistributedPdlpPartitionTest, pads_csr_offsets_on_each_axis)
+{
+  const std::vector<int> parts{0, 1, 0, 1, 1};
+  const std::vector<int64_t> offsets{0, 3, 4};
+  const std::vector<int64_t> columns{0, 1, 2, 2};
+  const std::vector<int64_t> transpose_offsets{0, 1, 2, 4};
+  const std::vector<int64_t> transpose_columns{0, 0, 0, 1};
+  const std::vector<double> values(4, 1.0);
+  const auto shards = pdlp::create_rank_data_from_parts<int, int64_t, double>(
+    parts, offsets, columns, values, transpose_offsets, transpose_columns, values, 2, 2, 3, 4);
+
+  EXPECT_EQ(shards[0].h_A_row_offsets, (std::vector<int64_t>{0, 3}));
+  EXPECT_EQ(shards[0].h_A_t_row_offsets, (std::vector<int64_t>{0, 1, 1, 1}));
+  EXPECT_EQ(shards[1].h_A_row_offsets, (std::vector<int64_t>{0, 1, 1}));
+  EXPECT_EQ(shards[1].h_A_t_row_offsets, (std::vector<int64_t>{0, 1, 3}));
+}
 
 // Solve `mps_rel_path` with the single-GPU PDLP ("base") and with multi-GPU PDLP
 // (num_gpus = -1 selects all visible devices), then assert the multi-GPU run is:

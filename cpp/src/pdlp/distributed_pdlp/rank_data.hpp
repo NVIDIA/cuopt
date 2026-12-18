@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <unordered_map>
 #include <vector>
 
@@ -51,11 +52,11 @@ struct rank_data_t {
 
   // === Local host CSR matrices ===
   // A
-  std::vector<i_t> h_A_row_offsets;
+  std::vector<int64_t> h_A_row_offsets;
   std::vector<i_t> h_A_col_indices;
   std::vector<f_t> h_A_values;
   // A_t
-  std::vector<i_t> h_A_t_row_offsets;
+  std::vector<int64_t> h_A_t_row_offsets;
   std::vector<i_t> h_A_t_col_indices;
   std::vector<f_t> h_A_t_values;
 };

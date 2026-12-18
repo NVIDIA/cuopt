@@ -79,12 +79,11 @@ pdlp_shard_t<i_t, f_t>::pdlp_shard_t(int device_id,
   }
 
   // ---- 2. Populate opt_problem (constructed in init list) on this shard's device. ----
-  opt_problem.set_csr_constraint_matrix(rank_data.h_A_values.data(),
-                                        static_cast<i_t>(rank_data.h_A_values.size()),
-                                        rank_data.h_A_col_indices.data(),
-                                        static_cast<i_t>(rank_data.h_A_col_indices.size()),
-                                        rank_data.h_A_row_offsets.data(),
-                                        static_cast<i_t>(rank_data.h_A_row_offsets.size()));
+  opt_problem.set_csr_constraint_matrix_64(rank_data.h_A_values.data(),
+                                           rank_data.h_A_col_indices.data(),
+                                           static_cast<int64_t>(rank_data.h_A_values.size()),
+                                           rank_data.h_A_row_offsets.data(),
+                                           static_cast<int64_t>(rank_data.h_A_row_offsets.size()));
 
   // Primal axis: TOTAL (owned + halo)
   opt_problem.set_objective_coefficients(h_obj.data(), rank_data.total_var_size);
@@ -111,9 +110,10 @@ pdlp_shard_t<i_t, f_t>::pdlp_shard_t(int device_id,
   sub_problem->reverse_offsets.resize(rank_data.h_A_t_row_offsets.size(), stream_view);
   sub_problem->reverse_constraints.resize(rank_data.h_A_t_col_indices.size(), stream_view);
   sub_problem->reverse_coefficients.resize(rank_data.h_A_t_values.size(), stream_view);
-  const std::vector<int64_t> offsets(rank_data.h_A_t_row_offsets.begin(),
-                                     rank_data.h_A_t_row_offsets.end());
-  raft::copy(sub_problem->reverse_offsets.data(), offsets.data(), offsets.size(), stream_view);
+  raft::copy(sub_problem->reverse_offsets.data(),
+             rank_data.h_A_t_row_offsets.data(),
+             rank_data.h_A_t_row_offsets.size(),
+             stream_view);
   raft::copy(sub_problem->reverse_constraints.data(),
              rank_data.h_A_t_col_indices.data(),
              rank_data.h_A_t_col_indices.size(),
