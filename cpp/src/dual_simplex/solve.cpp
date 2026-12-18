@@ -603,6 +603,13 @@ lp_status_t solve_linear_program_with_barrier(
   if (!barrier::validate_barrier_cone_layout(original_lp, barrier_settings)) {
     return lp_status_t::NUMERICAL_ISSUES;
   }
+  if (cache != nullptr && dualize_info.solving_dual) {
+    // update_linear_objective and update_rhs map onto the primal LP; on the dual they would
+    // change the wrong vectors. Keep no cache, so later solves run in full.
+    settings.log.printf("Barrier: solving the dual, sequence solve will not reuse this solve\n");
+    cache->clear();
+    cache = nullptr;
+  }
 
   lp_solution_t<i_t, f_t> lp_solution(original_lp.num_rows, original_lp.num_cols);
 
