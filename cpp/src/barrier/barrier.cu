@@ -2333,6 +2333,7 @@ class iteration_data_t {
     return !dynamic_iterative_refinement() || dynamic_ir.is_on();
   }
 
+  f_t affine_ir_error_       = 0;
   bool use_high_accuracy_ir_ = false;
 
   // KKT iterative-refinement tolerance. By default LP/QP use 1e-8 throughout, dense-cone problems
@@ -3337,24 +3338,26 @@ i_t barrier_solver_t<i_t, f_t>::gpu_compute_search_direction(iteration_data_t<i_
         settings.log.printf("|| Aug (dx, dy) - aug_rhs || %e after IR\n", solve_err);
       }
 
-      // Adaptive regularization: increase/decrease based on IR quality.
-      // Only adapt on calls where we actually (re)factorized — the affine step.
-      if (did_factorize && should_use_adaptive_regularization(settings, data.has_cones())) {
-        constexpr f_t min_perturb = 1e-8;
-        constexpr f_t max_perturb = 1e-1;
-        if (solve_err > 1e-2) {
+      // Store the affine IR error, then adapt after corrector refinement.
+      // The larger error determines regularization for the next factorization.
+      if (did_factorize) { data.affine_ir_error_ = solve_err; }
+      if (!did_factorize && should_use_adaptive_regularization(settings, data.has_cones())) {
+        const f_t regularization_error = std::max(data.affine_ir_error_, solve_err);
+        constexpr f_t min_perturb      = 1e-8;
+        constexpr f_t max_perturb      = 1e-1;
+        if (regularization_error > 1e-2) {
           f_t old_dp     = dual_perturb;
           dual_perturb   = std::min(max_perturb, dual_perturb * 10.0);
           primal_perturb = std::min(max_perturb, primal_perturb * 10.0);
           settings.log.debug(
-            "  reg UP: %e -> %e (solve_err=%e)\n", old_dp, dual_perturb, solve_err);
-        } else if (solve_err < 1e-4) {
+            "  reg UP: %e -> %e (solve_err=%e)\n", old_dp, dual_perturb, regularization_error);
+        } else if (regularization_error < 1e-4) {
           f_t old_dp     = dual_perturb;
           dual_perturb   = std::max(min_perturb, dual_perturb / 10.0);
           primal_perturb = std::max(min_perturb, primal_perturb / 10.0);
           if (old_dp != dual_perturb) {
             settings.log.debug(
-              "  reg DOWN: %e -> %e (solve_err=%e)\n", old_dp, dual_perturb, solve_err);
+              "  reg DOWN: %e -> %e (solve_err=%e)\n", old_dp, dual_perturb, regularization_error);
           }
         }
       }
@@ -4694,9 +4697,9 @@ lp_status_t barrier_solver_t<i_t, f_t>::barrier_advanced_solve(f_t start_time,
         return lp_status_t::CONCURRENT_LIMIT;
       }
 
-      // Compute the affine step. This is the call that (re)factorizes the
-      // augmented system, so the IR residual here drives the adaptation of
-      // dual_perturb / primal_perturb for the next iteration's matrix.
+      // The affine step factorizes; the corrector reuses that factorization.
+      // Both IR errors determine regularization for the next iteration's
+      // augmented matrix after corrector refinement.
       compute_affine_rhs(data);
       f_t max_affine_residual = 0.0;
 
