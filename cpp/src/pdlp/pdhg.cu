@@ -11,6 +11,7 @@
 #include <pdlp/pdlp_climber_strategy.hpp>
 #include <pdlp/pdlp_constants.hpp>
 #include <pdlp/primal_projection.cuh>
+#include <pdlp/spmvop_epilogue.hpp>
 #include <pdlp/swap_and_resize_helper.cuh>
 #include <pdlp/utilities/pdlp_debug.hpp>
 #include <pdlp/utilities/ping_pong_graph.cuh>
@@ -1350,6 +1351,83 @@ void pdhg_solver_t<i_t, f_t>::save_new_bounds_primal()
 }
 
 template <typename i_t, typename f_t>
+bool pdhg_solver_t<i_t, f_t>::fused_epilogue_eligible() const
+{
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  if constexpr (std::is_same_v<f_t, double>) {
+    return fused_epilogue_ && fused_epilogue_->ready() && !is_distributed_master() &&
+           !batch_mode_ && !reduced_matrix_.active() && new_bounds_idx_.size() == 0;
+  }
+#endif
+  return false;
+}
+
+template <typename i_t, typename f_t>
+void pdhg_solver_t<i_t, f_t>::create_fused_epilogue()
+{
+  fused_epilogue_tried_ = true;
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  if constexpr (std::is_same_v<f_t, double>) {
+    if (!hyper_params_.spmvop_epilogue_fusion || batch_mode_ || is_distributed_master() ||
+        cusparse_view_.mixed_precision_enabled_ || !hyper_params_.use_reflected_primal_dual ||
+        !is_cusparse_runtime_spmvop_supported()) {
+      return;
+    }
+    const auto alg = hyper_params_.spmvop_epilogue_alg == 1   ? CUSPARSE_SPMVOP_ALG1
+                     : hyper_params_.spmvop_epilogue_alg == 2 ? CUSPARSE_SPMVOP_ALG2
+                                                              : CUSPARSE_SPMVOP_ALG_DEFAULT;
+    auto fused     = std::make_unique<fused_halpern_epilogue_t>(handle_ptr_->get_stream());
+    std::string why;
+    if (fused->create(handle_ptr_->get_cusparse_handle(),
+                      handle_ptr_->get_stream(),
+                      cusparse_view_.A_T.get(),
+                      cusparse_view_.A.get(),
+                      cusparse_view_.dual_solution.get(),
+                      cusparse_view_.reflected_primal_solution.get(),
+                      reflected_dual_.data(),
+                      dual_size_h_,
+                      alg,
+                      &why)) {
+      fused_epilogue_ = std::move(fused);
+      CUOPT_LOG_INFO("PDLP: SpMVOp epilogue fusion enabled for the non-major reflected steps");
+    } else {
+      CUOPT_LOG_INFO("PDLP: SpMVOp epilogue fusion unavailable: %s", why.c_str());
+    }
+  }
+#endif
+}
+
+template <typename i_t, typename f_t>
+void pdhg_solver_t<i_t, f_t>::refresh_fused_epilogue_data(
+  [[maybe_unused]] rmm::device_uvector<f_t>& primal_step_size,
+  [[maybe_unused]] rmm::device_uvector<f_t>& dual_step_size,
+  [[maybe_unused]] rmm::device_uvector<f_t>& initial_primal,
+  [[maybe_unused]] rmm::device_uvector<f_t>& initial_dual)
+{
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  if constexpr (std::is_same_v<f_t, double>) {
+    spmvop_epilogue::primal_data_t primal{current_saddle_point_state_.get_primal_solution().data(),
+                                          initial_primal.data(),
+                                          problem_ptr->objective_coefficients.data(),
+                                          problem_ptr->variable_bounds.data(),
+                                          current_saddle_point_state_.get_primal_solution().data(),
+                                          primal_step_size.data(),
+                                          d_halpern_weight_.data(),
+                                          hyper_params_.reflection_coefficient};
+    spmvop_epilogue::dual_data_t dual{current_saddle_point_state_.get_dual_solution().data(),
+                                      initial_dual.data(),
+                                      problem_ptr->constraint_lower_bounds.data(),
+                                      problem_ptr->constraint_upper_bounds.data(),
+                                      current_saddle_point_state_.get_dual_solution().data(),
+                                      dual_step_size.data(),
+                                      d_halpern_weight_.data(),
+                                      hyper_params_.reflection_coefficient};
+    fused_epilogue_->set_data(primal, dual, stream_view_.get());
+  }
+#endif
+}
+
+template <typename i_t, typename f_t>
 void pdhg_solver_t<i_t, f_t>::refresh_halpern_weight(const i_t* d_iterations_since_last_restart)
 {
   if (is_distributed_master()) {
@@ -1504,6 +1582,15 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
     });
 
   } else {
+    if (hyper_params_.spmvop_epilogue_fusion && !fused_epilogue_tried_) { create_fused_epilogue(); }
+    const bool fuse = fused_epilogue_eligible();
+    if (fuse != fused_epilogue_in_graph_) {
+      reset_iteration_graphs();
+      fused_epilogue_in_graph_ = fuse;
+    }
+    if (fuse) {
+      refresh_fused_epilogue_data(primal_step_size, dual_step_size, initial_primal, initial_dual);
+    }
     graph_all.run(should_major, [&]() {
       // Same reason as above, adds all the shards streams into the graph capture
       if (is_distributed_master()) { mgpu_engine_->graph_capture_fork_to_shards(stream_view_); }
@@ -1511,7 +1598,17 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
       refresh_halpern_weight(d_iterations_since_last_restart);
 
       // Compute next primal
-      compute_At_y();
+      if (fuse) {
+#if CUOPT_CUSPARSE_VER_12_8_UP
+        if constexpr (std::is_same_v<f_t, double>) {
+          fused_epilogue_->run_primal(reusable_device_scalar_value_1_.data(),
+                                      reusable_device_scalar_value_0_.data(),
+                                      stream_view_.get());
+        }
+#endif
+      } else {
+        compute_At_y();
+      }
 
       save_new_bounds_primal();
 
@@ -1521,7 +1618,9 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
       PDLP_DEBUG_LOG("current_saddle_point_state_.get_current_AtY()",
                      current_saddle_point_state_.get_current_AtY());
 
-      if (is_distributed_master()) {
+      if (fuse) {
+        // the primal update was done by the epilogue of the SpMVOp above
+      } else if (is_distributed_master()) {
         mgpu_engine_->for_each_shard([](auto& shard) {
           auto& sub_pdlp = *shard.sub_pdlp;
           sub_pdlp.pdhg_solver_.primal_reflected_projection_transform(
@@ -1592,9 +1691,21 @@ void pdhg_solver_t<i_t, f_t>::compute_next_primal_dual_solution_reflected(
       PDLP_DEBUG_LOG("dual_step_size", dual_step_size);
 
       // Compute next dual
-      compute_A_x();
+      if (fuse) {
+#if CUOPT_CUSPARSE_VER_12_8_UP
+        if constexpr (std::is_same_v<f_t, double>) {
+          fused_epilogue_->run_dual(reusable_device_scalar_value_1_.data(),
+                                    reusable_device_scalar_value_0_.data(),
+                                    stream_view_.get());
+        }
+#endif
+      } else {
+        compute_A_x();
+      }
 
-      if (is_distributed_master()) {
+      if (fuse) {
+        // the dual update was done by the epilogue of the SpMVOp above
+      } else if (is_distributed_master()) {
         mgpu_engine_->for_each_shard([](auto& shard) {
           auto& sub_pdlp = *shard.sub_pdlp;
           sub_pdlp.pdhg_solver_.dual_reflected_projection_transform(

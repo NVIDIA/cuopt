@@ -92,6 +92,7 @@ void fill_pdlp_hyper_params(const std::string& pdlp_hyper_params_path,
     {"major_iteration", &params.major_iteration},
     {"min_iteration_restart", &params.min_iteration_restart},
     {"restart_strategy", &params.restart_strategy},
+    {"spmvop_epilogue_alg", &params.spmvop_epilogue_alg},
   };
 
   std::map<std::string, bool*> bool_settings = {
@@ -116,7 +117,8 @@ void fill_pdlp_hyper_params(const std::string& pdlp_hyper_params_path,
     {"bound_objective_rescaling", &params.bound_objective_rescaling},
     {"use_reflected_primal_dual", &params.use_reflected_primal_dual},
     {"use_fixed_point_error", &params.use_fixed_point_error},
-    {"use_conditional_major", &params.use_conditional_major}};
+    {"use_conditional_major", &params.use_conditional_major},
+    {"spmvop_epilogue_fusion", &params.spmvop_epilogue_fusion}};
 
   while (std::getline(file, line)) {
     std::istringstream iss(line);
