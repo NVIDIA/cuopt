@@ -70,7 +70,7 @@ __device__ bool is_nth_bit_set(unsigned* bitmap, T index)
 // Vertices with degree 0 are counted in bin 0
 template <typename i_t>
 __global__ void count_bin_sizes(
-  i_t* bins, i_t const* offsets, i_t vertex_begin, i_t vertex_end, unsigned* active_bitmap)
+  i_t* bins, int64_t const* offsets, i_t vertex_begin, i_t vertex_end, unsigned* active_bitmap)
 {
   constexpr int BinCount = NumberBins<i_t>;
   __shared__ i_t lBin[BinCount];
@@ -82,13 +82,13 @@ __global__ void count_bin_sizes(
   if (active_bitmap == nullptr) {
     for (i_t i = threadIdx.x + (blockIdx.x * blockDim.x); i < (vertex_end - vertex_begin);
          i += gridDim.x * blockDim.x) {
-      atomicAdd(lBin + ceilLog2_p1(offsets[i + 1] - offsets[i]), i_t{1});
+      atomicAdd(lBin + ceilLog2_p1(static_cast<i_t>(offsets[i + 1] - offsets[i])), i_t{1});
     }
   } else {
     for (i_t i = threadIdx.x + (blockIdx.x * blockDim.x); i < (vertex_end - vertex_begin);
          i += gridDim.x * blockDim.x) {
       if (is_nth_bit_set(active_bitmap, vertex_begin + i)) {
-        atomicAdd(lBin + ceilLog2_p1(offsets[i + 1] - offsets[i]), i_t{1});
+        atomicAdd(lBin + ceilLog2_p1(static_cast<i_t>(offsets[i + 1] - offsets[i])), i_t{1});
       }
     }
   }
@@ -104,7 +104,7 @@ __global__ void count_bin_sizes(
 template <typename i_t>
 __global__ void create_vertex_bins(i_t* reorg_vertices,
                                    i_t* bin_offsets,
-                                   i_t const* offsets,
+                                   int64_t const* offsets,
                                    i_t vertex_begin,
                                    i_t vertex_end,
                                    unsigned* active_bitmap)
@@ -127,7 +127,7 @@ __global__ void create_vertex_bins(i_t* reorg_vertices,
   int threadBin;
   i_t threadPos;
   if (is_valid_vertex) {
-    threadBin = ceilLog2_p1(offsets[vertex_id + 1] - offsets[vertex_id]);
+    threadBin = ceilLog2_p1(static_cast<i_t>(offsets[vertex_id + 1] - offsets[vertex_id]));
     threadPos = atomicAdd(lBin + threadBin, i_t{1});
   }
   __syncthreads();
@@ -145,7 +145,7 @@ void bin_vertices(rmm::device_uvector<i_t>& reorg_vertices,
                   rmm::device_uvector<i_t>& bin_count_offsets,
                   rmm::device_uvector<i_t>& bin_count,
                   unsigned* active_bitmap,
-                  const i_t* offsets,
+                  const int64_t* offsets,
                   i_t vertex_begin,
                   i_t vertex_end,
                   cudaStream_t stream)
@@ -229,7 +229,7 @@ class log_dist_t {
 
 template <typename i_t>
 class vertex_bin_t {
-  const i_t* offsets_;
+  const int64_t* offsets_;
   unsigned* active_bitmap_;
   i_t vertex_begin_;
   i_t vertex_end_;
@@ -246,7 +246,7 @@ class vertex_bin_t {
     thrust::fill(handle_ptr->get_thrust_policy(), tempBins_.begin(), tempBins_.end(), 0);
   }
 
-  void setup(const i_t* offsets, unsigned* active_bitmap, i_t vertex_begin, i_t vertex_end)
+  void setup(const int64_t* offsets, unsigned* active_bitmap, i_t vertex_begin, i_t vertex_end)
   {
     offsets_       = offsets;
     active_bitmap_ = active_bitmap;

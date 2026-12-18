@@ -111,10 +111,9 @@ pdlp_shard_t<i_t, f_t>::pdlp_shard_t(int device_id,
   sub_problem->reverse_offsets.resize(rank_data.h_A_t_row_offsets.size(), stream_view);
   sub_problem->reverse_constraints.resize(rank_data.h_A_t_col_indices.size(), stream_view);
   sub_problem->reverse_coefficients.resize(rank_data.h_A_t_values.size(), stream_view);
-  raft::copy(sub_problem->reverse_offsets.data(),
-             rank_data.h_A_t_row_offsets.data(),
-             rank_data.h_A_t_row_offsets.size(),
-             stream_view);
+  const std::vector<int64_t> offsets(rank_data.h_A_t_row_offsets.begin(),
+                                     rank_data.h_A_t_row_offsets.end());
+  raft::copy(sub_problem->reverse_offsets.data(), offsets.data(), offsets.size(), stream_view);
   raft::copy(sub_problem->reverse_constraints.data(),
              rank_data.h_A_t_col_indices.data(),
              rank_data.h_A_t_col_indices.size(),

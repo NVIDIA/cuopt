@@ -780,11 +780,11 @@ mip_solution_t<i_t, f_t> solve_mip_helper(
       // What the round cap actually bought, logged here rather than inferred from the probing stage
       // so it is still recorded when the run never gets that far.
       CUOPT_LOG_DEBUG(
-        "PRESOLVE_PAPILO_REDUCED nvars=%d ncons=%d nnz=%d nint=%d nbin=%d from_nvars=%.0f "
+        "PRESOLVE_PAPILO_REDUCED nvars=%d ncons=%d nnz=%lld nint=%d nbin=%d from_nvars=%.0f "
         "from_ncons=%.0f from_nnz=%.0f",
         problem.n_variables,
         problem.n_constraints,
-        problem.nnz,
+        static_cast<long long>(problem.nnz),
         problem.n_integer_vars,
         problem.n_binary_vars,
         papilo_features.n_vars,

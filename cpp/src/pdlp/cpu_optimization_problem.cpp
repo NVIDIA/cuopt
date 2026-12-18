@@ -392,14 +392,14 @@ rmm::device_uvector<i_t>& cpu_optimization_problem_t<i_t, f_t>::get_constraint_m
 }
 
 template <typename i_t, typename f_t>
-const rmm::device_uvector<i_t>&
+const rmm::device_uvector<int64_t>&
 cpu_optimization_problem_t<i_t, f_t>::get_constraint_matrix_offsets() const
 {
   throw_gpu_not_supported("get_constraint_matrix_offsets");
 }
 
 template <typename i_t, typename f_t>
-rmm::device_uvector<i_t>& cpu_optimization_problem_t<i_t, f_t>::get_constraint_matrix_offsets()
+rmm::device_uvector<int64_t>& cpu_optimization_problem_t<i_t, f_t>::get_constraint_matrix_offsets()
 {
   throw_gpu_not_supported("get_constraint_matrix_offsets");
 }

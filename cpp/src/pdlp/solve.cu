@@ -1100,7 +1100,7 @@ static double batch_pdlp_memory_estimator(const optimization_problem_t<i_t, f_t>
   double total_memory = 0.0;
   // In PDLP we store the scaled version of the problem which contains all of those
   total_memory += problem.get_constraint_matrix_indices().size() * sizeof(i_t);
-  total_memory += problem.get_constraint_matrix_offsets().size() * sizeof(i_t);
+  total_memory += problem.get_constraint_matrix_offsets().size() * sizeof(int64_t);
   total_memory += problem.get_constraint_matrix_values().size() * sizeof(f_t);
   total_memory *= 2.0;  // To account for the A_t matrix
 
@@ -2667,7 +2667,6 @@ cuopt::mathematical_optimization::io::mps_data_model_t<i_t, f_t> op_problem_to_m
   if (!op_problem.get_row_names().empty()) { mps.set_row_names(op_problem.get_row_names()); }
 
   const auto& d_coefficients = op_problem.get_constraint_matrix_values();
-  const auto& d_offsets      = op_problem.get_constraint_matrix_offsets();
   const auto& d_indices      = op_problem.get_constraint_matrix_indices();
   const auto& d_obj_coeffs   = op_problem.get_objective_coefficients();
   const auto& d_var_lb       = op_problem.get_variable_lower_bounds();
@@ -2679,7 +2678,7 @@ cuopt::mathematical_optimization::io::mps_data_model_t<i_t, f_t> op_problem_to_m
   const auto& d_var_types    = op_problem.get_variable_types();
 
   std::vector<f_t> h_coefficients(d_coefficients.size());
-  std::vector<i_t> h_offsets(d_offsets.size());
+  auto h_offsets = op_problem.get_constraint_matrix_offsets_host();
   std::vector<i_t> h_indices(d_indices.size());
   std::vector<f_t> h_obj_coeffs(d_obj_coeffs.size());
   std::vector<f_t> h_var_lb(d_var_lb.size());
@@ -2692,7 +2691,6 @@ cuopt::mathematical_optimization::io::mps_data_model_t<i_t, f_t> op_problem_to_m
 
   auto stream = op_problem.get_handle_ptr()->get_stream();
   raft::copy(h_coefficients.data(), d_coefficients.data(), d_coefficients.size(), stream);
-  raft::copy(h_offsets.data(), d_offsets.data(), d_offsets.size(), stream);
   raft::copy(h_indices.data(), d_indices.data(), d_indices.size(), stream);
   raft::copy(h_obj_coeffs.data(), d_obj_coeffs.data(), d_obj_coeffs.size(), stream);
   raft::copy(h_var_lb.data(), d_var_lb.data(), d_var_lb.size(), stream);

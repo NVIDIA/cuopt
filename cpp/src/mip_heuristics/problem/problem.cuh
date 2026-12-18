@@ -239,15 +239,15 @@ class problem_t {
     i_t n_variables;
     i_t n_integer_vars;
     i_t n_constraints;
-    i_t nnz;
+    int64_t nnz;
 
     raft::device_span<f_t> reverse_coefficients;
     raft::device_span<i_t> reverse_constraints;
-    raft::device_span<i_t> reverse_offsets;
+    raft::device_span<int64_t> reverse_offsets;
 
     raft::device_span<f_t> coefficients;
     raft::device_span<i_t> variables;
-    raft::device_span<i_t> offsets;
+    raft::device_span<int64_t> offsets;
     raft::device_span<f_t> objective_coefficients;
     raft::device_span<f_t2> variable_bounds;
     raft::device_span<f_t> constraint_lower_bounds;
@@ -276,7 +276,7 @@ class problem_t {
   typename mip_solver_settings_t<i_t, f_t>::tolerances_t tolerances{};
   i_t n_variables{0};
   i_t n_constraints{0};
-  i_t nnz{0};
+  int64_t nnz{0};
   i_t n_binary_vars{0};
   i_t n_integer_vars{0};
   bool maximize{false};
@@ -301,12 +301,12 @@ class problem_t {
   // reverse CSR matrix
   rmm::device_uvector<f_t> reverse_coefficients;
   rmm::device_uvector<i_t> reverse_constraints;
-  rmm::device_uvector<i_t> reverse_offsets;
+  rmm::device_uvector<int64_t> reverse_offsets;  // CSC offsets into reverse_coefficients
 
   // original CSR matrix
   rmm::device_uvector<f_t> coefficients;
   rmm::device_uvector<i_t> variables;
-  rmm::device_uvector<i_t> offsets;
+  rmm::device_uvector<int64_t> offsets;  // CSR offsets into coefficients
 
   /** weights in the objective function */
   rmm::device_uvector<f_t> objective_coefficients;

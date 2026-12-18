@@ -110,8 +110,11 @@ pdlp_restart_strategy_t<i_t, f_t>::pdlp_restart_strategy_t(
     // If KKT restart, call the empty cusparse_view constructor
     avg_duality_gap_cusparse_view_{
       (!is_trust_region_restart<i_t, f_t>(hyper_params))
-        ? cusparse_view_t<i_t, f_t>(
-            handle_ptr_, cusparse_view.A_, cusparse_view.A_indices_, climber_strategies)
+        ? cusparse_view_t<i_t, f_t>(handle_ptr_,
+                                    cusparse_view.A_,
+                                    cusparse_view.A_indices_,
+                                    cusparse_view.A_offsets_,
+                                    climber_strategies)
         : cusparse_view_t<i_t, f_t>(handle_ptr_,
                                     op_problem,
                                     cusparse_view,
@@ -121,8 +124,11 @@ pdlp_restart_strategy_t<i_t, f_t>::pdlp_restart_strategy_t(
                                     avg_duality_gap_.dual_gradient_.data())},
     current_duality_gap_cusparse_view_{
       (!is_trust_region_restart<i_t, f_t>(hyper_params))
-        ? cusparse_view_t<i_t, f_t>(
-            handle_ptr_, cusparse_view.A_, cusparse_view.A_indices_, climber_strategies)
+        ? cusparse_view_t<i_t, f_t>(handle_ptr_,
+                                    cusparse_view.A_,
+                                    cusparse_view.A_indices_,
+                                    cusparse_view.A_offsets_,
+                                    climber_strategies)
         : cusparse_view_t<i_t, f_t>(handle_ptr_,
                                     op_problem,
                                     cusparse_view,
@@ -132,8 +138,11 @@ pdlp_restart_strategy_t<i_t, f_t>::pdlp_restart_strategy_t(
                                     current_duality_gap_.dual_gradient_.data())},
     last_restart_duality_gap_cusparse_view_{
       (!is_trust_region_restart<i_t, f_t>(hyper_params))
-        ? cusparse_view_t<i_t, f_t>(
-            handle_ptr_, cusparse_view.A_, cusparse_view.A_indices_, climber_strategies)
+        ? cusparse_view_t<i_t, f_t>(handle_ptr_,
+                                    cusparse_view.A_,
+                                    cusparse_view.A_indices_,
+                                    cusparse_view.A_offsets_,
+                                    climber_strategies)
         : cusparse_view_t<i_t, f_t>(handle_ptr_,
                                     op_problem,
                                     cusparse_view,

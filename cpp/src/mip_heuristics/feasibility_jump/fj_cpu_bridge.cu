@@ -80,9 +80,9 @@ void init_fj_cpu_from_problem(fj_cpu_climber_t<i_t, f_t>& fj_cpu,
   const double download_start        = tic();
   problem_data->reverse_coefficients = cuopt::host_copy_async(problem.reverse_coefficients, stream);
   problem_data->reverse_constraints  = cuopt::host_copy_async(problem.reverse_constraints, stream);
-  problem_data->reverse_offsets      = cuopt::host_copy_async(problem.reverse_offsets, stream);
+  auto reverse_offsets               = cuopt::host_copy_async(problem.reverse_offsets, stream);
   problem_data->coefficients         = cuopt::host_copy_async(problem.coefficients, stream);
-  problem_data->offsets              = cuopt::host_copy_async(problem.offsets, stream);
+  auto offsets                       = cuopt::host_copy_async(problem.offsets, stream);
   problem_data->variables            = cuopt::host_copy_async(problem.variables, stream);
   problem_data->h_obj_coeffs  = cuopt::host_copy_async(problem.objective_coefficients, stream);
   fj_cpu.h_var_bounds         = cuopt::host_copy_async(problem.variable_bounds, stream);
@@ -97,8 +97,11 @@ void init_fj_cpu_from_problem(fj_cpu_climber_t<i_t, f_t>& fj_cpu,
       cuopt::host_copy_async(problem.related_variables_offsets, stream);
   }
   handle_ptr->sync_stream();
-  CUOPT_LOG_DEBUG(
-    "CPUFJ model download from device: %.4fs for %d nnz", toc(download_start), problem.nnz);
+  problem_data->reverse_offsets.assign(reverse_offsets.begin(), reverse_offsets.end());
+  problem_data->offsets.assign(offsets.begin(), offsets.end());
+  CUOPT_LOG_DEBUG("CPUFJ model download from device: %.4fs for %lld nnz",
+                  toc(download_start),
+                  static_cast<long long>(problem.nnz));
 
   auto host_lp = std::make_shared<simplex::user_problem_t<i_t, f_t>>(handle_ptr);
   problem.get_host_user_problem(*host_lp);
@@ -161,7 +164,7 @@ std::unique_ptr<fj_cpu_climber_t<i_t, f_t>> init_fj_cpu_from_optimization_proble
   const auto& device_coefficients = problem.get_constraint_matrix_values();
   auto coefficients               = cuopt::host_copy_async(device_coefficients, stream);
   auto variables = cuopt::host_copy_async(problem.get_constraint_matrix_indices(), stream);
-  auto offsets   = cuopt::host_copy_async(problem.get_constraint_matrix_offsets(), stream);
+  auto offsets   = problem.get_constraint_matrix_offsets_host();
   auto objective_coefficients =
     cuopt::host_copy_async(problem.get_objective_coefficients(), stream);
   auto variable_lower_bounds = cuopt::host_copy_async(problem.get_variable_lower_bounds(), stream);

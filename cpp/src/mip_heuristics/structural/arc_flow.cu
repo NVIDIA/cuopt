@@ -865,7 +865,7 @@ bool arc_flow_t<i_t, f_t>::recognize(
 
   h.csr_values  = cuopt::host_copy(op_problem.get_constraint_matrix_values(), stream);
   h.csr_cols    = cuopt::host_copy(op_problem.get_constraint_matrix_indices(), stream);
-  h.csr_offsets = cuopt::host_copy(op_problem.get_constraint_matrix_offsets(), stream);
+  h.csr_offsets = op_problem.get_constraint_matrix_offsets_host();
   arcflow_profile_t<i_t, f_t> profile;
   if (!arcflow_accepts_profile(h, tolerances, profile)) { return false; }
 
@@ -898,13 +898,14 @@ bool arc_flow_t<i_t, f_t>::recognize(
   auto stream = problem.handle_ptr->get_stream();
 
   host_problem_t<i_t, f_t> h;
-  h.n_variables   = n_variables;
-  h.n_constraints = n_constraints;
-  h.csr_values    = cuopt::host_copy(problem.coefficients, stream);
-  h.csr_cols      = cuopt::host_copy(problem.variables, stream);
-  h.csr_offsets   = cuopt::host_copy(problem.offsets, stream);
-  h.row_lb        = cuopt::host_copy(problem.constraint_lower_bounds, stream);
-  h.row_ub        = cuopt::host_copy(problem.constraint_upper_bounds, stream);
+  h.n_variables      = n_variables;
+  h.n_constraints    = n_constraints;
+  h.csr_values       = cuopt::host_copy(problem.coefficients, stream);
+  h.csr_cols         = cuopt::host_copy(problem.variables, stream);
+  const auto offsets = cuopt::host_copy(problem.offsets, stream);
+  h.csr_offsets.assign(offsets.begin(), offsets.end());
+  h.row_lb = cuopt::host_copy(problem.constraint_lower_bounds, stream);
+  h.row_ub = cuopt::host_copy(problem.constraint_upper_bounds, stream);
   if (!arcflow_accepts_bounds(h.row_lb, h.row_ub)) { return false; }
 
   arcflow_profile_t<i_t, f_t> profile;

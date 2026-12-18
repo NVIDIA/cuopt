@@ -119,8 +119,8 @@ class cpu_optimization_problem_t : public optimization_problem_interface_t<i_t, 
   rmm::device_uvector<f_t>& get_constraint_matrix_values() override;
   const rmm::device_uvector<i_t>& get_constraint_matrix_indices() const override;
   rmm::device_uvector<i_t>& get_constraint_matrix_indices() override;
-  const rmm::device_uvector<i_t>& get_constraint_matrix_offsets() const override;
-  rmm::device_uvector<i_t>& get_constraint_matrix_offsets() override;
+  const rmm::device_uvector<int64_t>& get_constraint_matrix_offsets() const override;
+  rmm::device_uvector<int64_t>& get_constraint_matrix_offsets() override;
   const rmm::device_uvector<f_t>& get_constraint_bounds() const override;
   rmm::device_uvector<f_t>& get_constraint_bounds() override;
   const rmm::device_uvector<f_t>& get_objective_coefficients() const override;

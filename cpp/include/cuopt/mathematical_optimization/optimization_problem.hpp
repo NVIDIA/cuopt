@@ -100,7 +100,7 @@ class optimization_problem_t : public optimization_problem_interface_t<i_t, f_t>
      */
     raft::device_span<f_t> A;
     raft::device_span<const i_t> A_indices;
-    raft::device_span<const i_t> A_offsets;
+    raft::device_span<const int64_t> A_offsets;
     /** @} */
     /** RHS of the constraints */
     raft::device_span<const f_t> b;
@@ -163,6 +163,10 @@ class optimization_problem_t : public optimization_problem_interface_t<i_t, f_t>
                                  i_t size_indices,
                                  const i_t* A_offsets,
                                  i_t size_offsets) override;
+
+  // Linear CSR storage uses 64-bit offsets and nonzero counts.
+  void set_csr_constraint_matrix_64(
+    const f_t* values, const i_t* indices, size_t nnz, const int64_t* offsets, size_t num_offsets);
 
   /**
    * @brief Set the constraint bounds (b / right-hand side) array.
@@ -267,8 +271,8 @@ class optimization_problem_t : public optimization_problem_interface_t<i_t, f_t>
   rmm::device_uvector<f_t>& get_constraint_matrix_values() override;
   const rmm::device_uvector<i_t>& get_constraint_matrix_indices() const override;
   rmm::device_uvector<i_t>& get_constraint_matrix_indices() override;
-  const rmm::device_uvector<i_t>& get_constraint_matrix_offsets() const override;
-  rmm::device_uvector<i_t>& get_constraint_matrix_offsets() override;
+  const rmm::device_uvector<int64_t>& get_constraint_matrix_offsets() const override;
+  rmm::device_uvector<int64_t>& get_constraint_matrix_offsets() override;
   const rmm::device_uvector<f_t>& get_constraint_bounds() const override;
   rmm::device_uvector<f_t>& get_constraint_bounds() override;
   const rmm::device_uvector<f_t>& get_objective_coefficients() const override;
@@ -393,6 +397,11 @@ class optimization_problem_t : public optimization_problem_interface_t<i_t, f_t>
   view_t view() const;
 
  private:
+  void set_csr_entries(const f_t* values,
+                       size_t num_values,
+                       const i_t* indices,
+                       size_t num_indices);
+
   raft::handle_t const* handle_ptr_{nullptr};
   cuda::stream_ref stream_view_;
 
@@ -405,7 +414,7 @@ class optimization_problem_t : public optimization_problem_interface_t<i_t, f_t>
   // GPU memory storage
   rmm::device_uvector<f_t> A_;
   rmm::device_uvector<i_t> A_indices_;
-  rmm::device_uvector<i_t> A_offsets_;
+  rmm::device_uvector<int64_t> A_offsets_;
   rmm::device_uvector<f_t> b_;
   rmm::device_uvector<f_t> c_;
   f_t objective_scaling_factor_{1};

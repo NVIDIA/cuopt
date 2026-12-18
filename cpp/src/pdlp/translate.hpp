@@ -126,7 +126,8 @@ static simplex::user_problem_t<i_t, f_t> cuopt_problem_to_user_problem(
   csr_matrix_t<i_t, f_t> csr_A(m, n, nz);
   csr_A.x = std::vector<f_t>(cuopt::host_copy(model.coefficients, handle_ptr->get_stream()));
   csr_A.j = std::vector<i_t>(cuopt::host_copy(model.variables, handle_ptr->get_stream()));
-  csr_A.row_start = std::vector<i_t>(cuopt::host_copy(model.offsets, handle_ptr->get_stream()));
+  const auto host_offsets = cuopt::host_copy(model.offsets, handle_ptr->get_stream());
+  csr_A.row_start.assign(host_offsets.begin(), host_offsets.end());
 
   user_problem.rhs.resize(m);
   user_problem.row_sense.resize(m);
@@ -350,9 +351,10 @@ void translate_to_crossover_problem(const mip::problem_t<i_t, f_t>& problem,
   std::vector<f_t> pdlp_objective = cuopt::host_copy(problem.objective_coefficients, stream);
 
   csr_matrix_t<i_t, f_t> csr_A(problem.n_constraints, problem.n_variables, problem.nnz);
-  csr_A.x         = std::vector<f_t>(cuopt::host_copy(problem.coefficients, stream));
-  csr_A.j         = std::vector<i_t>(cuopt::host_copy(problem.variables, stream));
-  csr_A.row_start = std::vector<i_t>(cuopt::host_copy(problem.offsets, stream));
+  csr_A.x                 = std::vector<f_t>(cuopt::host_copy(problem.coefficients, stream));
+  csr_A.j                 = std::vector<i_t>(cuopt::host_copy(problem.variables, stream));
+  const auto host_offsets = cuopt::host_copy(problem.offsets, stream);
+  csr_A.row_start.assign(host_offsets.begin(), host_offsets.end());
 
   stream.sync();
   CUOPT_LOG_DEBUG("Converting to compressed column");

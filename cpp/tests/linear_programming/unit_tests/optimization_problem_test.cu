@@ -7,6 +7,8 @@
 
 #include <utilities/common_utils.hpp>
 
+#include <array>
+
 #include <cuopt/mathematical_optimization/io/parser.hpp>
 #include <cuopt/mathematical_optimization/optimization_problem_interface.hpp>
 #include <mip_heuristics/problem/problem.cuh>
@@ -168,14 +170,17 @@ TEST(optimization_problem_t, test_set_get_fields)
   EXPECT_EQ(1, result_int[1]);
   EXPECT_EQ(2, result_int[2]);
 
-  // Test A_offsets_
-  RAFT_CUDA_TRY(cudaMemcpy(result_int.data(),
+  std::array<int64_t, 3> offsets{};
+  RAFT_CUDA_TRY(cudaMemcpy(offsets.data(),
                            problem.get_constraint_matrix_offsets().data(),
-                           3 * sizeof(int),
+                           offsets.size() * sizeof(int64_t),
                            cudaMemcpyDeviceToHost));
-  EXPECT_EQ(0, result_int[0]);
-  EXPECT_EQ(1, result_int[1]);
-  EXPECT_EQ(2, result_int[2]);
+  EXPECT_EQ(offsets, (std::array<int64_t, 3>{0, 1, 2}));
+  EXPECT_EQ(problem.get_constraint_matrix_offsets_host(), (std::vector<int>{0, 1, 2}));
+
+  const int64_t wide_offsets[] = {0, 1, 3};
+  problem.set_csr_constraint_matrix_64(A_host, indices_host, 3, wide_offsets, 3);
+  EXPECT_EQ(problem.get_constraint_matrix_offsets_host(), (std::vector<int>{0, 1, 3}));
 
   // Test b_
   problem.set_constraint_bounds(b_host, 3);

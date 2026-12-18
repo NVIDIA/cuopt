@@ -297,10 +297,16 @@ void conditional_bound_strengthening_t<i_t, f_t>::select_constraint_pairs_device
   rmm::device_uvector<i_t> offsetsC(0, stream), colsC(0, stream);
   std::vector<i_t> offsets_h, cols_h;
 
-  spgemm_cusparse(problem.offsets,
+  rmm::device_uvector<i_t> row_offsets(problem.offsets.size(), stream);
+  rmm::device_uvector<i_t> column_offsets(problem.reverse_offsets.size(), stream);
+  const auto policy = problem.handle_ptr->get_thrust_policy();
+  thrust::copy(policy, problem.offsets.begin(), problem.offsets.end(), row_offsets.begin());
+  thrust::copy(
+    policy, problem.reverse_offsets.begin(), problem.reverse_offsets.end(), column_offsets.begin());
+  spgemm_cusparse(row_offsets,
                   problem.variables,
                   valsA,
-                  problem.reverse_offsets,
+                  column_offsets,
                   problem.reverse_constraints,
                   valsB,
                   offsetsC,

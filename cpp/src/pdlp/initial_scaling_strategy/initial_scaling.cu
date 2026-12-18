@@ -67,7 +67,7 @@ pdlp_initial_scaling_strategy_t<i_t, f_t>::pdlp_initial_scaling_strategy_t(
   i_t number_of_ruiz_iterations,
   f_t alpha,
   rmm::device_uvector<f_t>& A_T,
-  rmm::device_uvector<i_t>& A_T_offsets,
+  rmm::device_uvector<int64_t>& A_T_offsets,
   rmm::device_uvector<i_t>& A_T_indices,
   pdhg_solver_t<i_t, f_t>* pdhg_solver_ptr,
   const pdlp::pdlp_hyper_params_t& hyper_params,
@@ -236,7 +236,7 @@ __global__ void inf_norm_col_kernel(
   const typename mip::problem_t<i_t, f_t>::view_t op_problem,
   typename pdlp_initial_scaling_strategy_t<i_t, f_t>::view_t initial_scaling_view,
   const f_t* A_T,
-  const i_t* A_T_offsets,
+  const int64_t* A_T_offsets,
   const i_t* A_T_indices)
 {
   for (int col = blockIdx.x; col < op_problem.n_variables; col += gridDim.x) {
@@ -376,7 +376,7 @@ __global__ void pock_chambolle_scaling_kernel_col(
   f_t alpha,
   typename pdlp_initial_scaling_strategy_t<i_t, f_t>::view_t initial_scaling_view,
   const f_t* A_T,
-  const i_t* A_T_offsets,
+  const int64_t* A_T_offsets,
   const i_t* A_T_indices)
 {
   cuopt_assert(op_problem.n_variables == gridDim.x,
@@ -464,7 +464,7 @@ __global__ void curtis_reid_row_kernel(const typename mip::problem_t<i_t, f_t>::
 template <typename i_t, typename f_t, int BLOCK_SIZE>
 __global__ void curtis_reid_col_kernel(i_t n_variables,
                                        const f_t* A_T,
-                                       const i_t* A_T_offsets,
+                                       const int64_t* A_T_offsets,
                                        const i_t* A_T_indices,
                                        const f_t* cummulative_constraint_matrix_scaling,
                                        const f_t* cummulative_variable_scaling,
@@ -679,7 +679,7 @@ template <typename i_t, typename f_t>
 __global__ void scale_transposed_problem_kernel(
   const typename pdlp_initial_scaling_strategy_t<i_t, f_t>::view_t initial_scaling_view,
   f_t* A_T,
-  i_t* A_T_offsets,
+  int64_t* A_T_offsets,
   i_t* A_T_indices)
 {
   for (int row = blockIdx.x; row < initial_scaling_view.primal_size; row += gridDim.x) {
@@ -1270,7 +1270,7 @@ pdlp_initial_scaling_strategy_t<i_t, f_t>::view()
     const typename mip::problem_t<int, F_TYPE>::view_t op_problem,                            \
     typename pdlp_initial_scaling_strategy_t<int, F_TYPE>::view_t initial_scaling_view,       \
     const F_TYPE* A_T,                                                                        \
-    const int* A_T_offsets,                                                                   \
+    const int64_t* A_T_offsets,                                                               \
     const int* A_T_indices);                                                                  \
                                                                                               \
   template __global__ void pock_chambolle_scaling_kernel_col<int, F_TYPE, 128>(               \
@@ -1278,7 +1278,7 @@ pdlp_initial_scaling_strategy_t<i_t, f_t>::view()
     F_TYPE alpha,                                                                             \
     typename pdlp_initial_scaling_strategy_t<int, F_TYPE>::view_t initial_scaling_view,       \
     const F_TYPE* A_T,                                                                        \
-    const int* A_T_offsets,                                                                   \
+    const int64_t* A_T_offsets,                                                               \
     const int* A_T_indices);                                                                  \
                                                                                               \
   template __global__ void pock_chambolle_scaling_kernel_row<int, F_TYPE, 128>(               \
@@ -1293,7 +1293,7 @@ pdlp_initial_scaling_strategy_t<i_t, f_t>::view()
   template __global__ void scale_transposed_problem_kernel<int, F_TYPE>(                      \
     const typename pdlp_initial_scaling_strategy_t<int, F_TYPE>::view_t initial_scaling_view, \
     F_TYPE* A_T,                                                                              \
-    int* A_T_offsets,                                                                         \
+    int64_t* A_T_offsets,                                                                     \
     int* A_T_indices);                                                                        \
                                                                                               \
   template __global__ void curtis_reid_row_kernel<int, F_TYPE, 128>(                          \
@@ -1306,7 +1306,7 @@ pdlp_initial_scaling_strategy_t<i_t, f_t>::view()
   template __global__ void curtis_reid_col_kernel<int, F_TYPE, 128>(                          \
     int n_variables,                                                                          \
     const F_TYPE* A_T,                                                                        \
-    const int* A_T_offsets,                                                                   \
+    const int64_t* A_T_offsets,                                                               \
     const int* A_T_indices,                                                                   \
     const F_TYPE* cummulative_constraint_matrix_scaling,                                      \
     const F_TYPE* cummulative_variable_scaling,                                               \

@@ -69,7 +69,7 @@ struct is_free_column {
 };
 
 template <typename i_t>
-__global__ void selected_row_lengths_kernel(const i_t* source_offsets,
+__global__ void selected_row_lengths_kernel(const int64_t* source_offsets,
                                             const i_t* selected_to_original,
                                             i_t* selected_offsets,
                                             i_t selected_count)
@@ -82,7 +82,7 @@ __global__ void selected_row_lengths_kernel(const i_t* source_offsets,
 }
 
 template <typename i_t, typename f_t>
-__global__ void copy_selected_rows_kernel(const i_t* source_offsets,
+__global__ void copy_selected_rows_kernel(const int64_t* source_offsets,
                                           const i_t* source_indices,
                                           const f_t* source_values,
                                           const i_t* selected_to_original,
@@ -105,7 +105,7 @@ __global__ void copy_selected_rows_kernel(const i_t* source_offsets,
 }
 
 template <typename i_t, typename f_t>
-__global__ void fixed_activities_kernel(const i_t* offsets,
+__global__ void fixed_activities_kernel(const int64_t* offsets,
                                         const i_t* columns,
                                         const f_t* values,
                                         const uint8_t* mask,

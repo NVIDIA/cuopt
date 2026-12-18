@@ -45,7 +45,7 @@ std::tuple<i_t, i_t, i_t, i_t> v_bin_meta(std::vector<i_t>& bins, i_t deg_beg, i
 
 template <typename i_t, typename f_t, typename f_t2>
 __global__ void constraint_data_copy(raft::device_span<i_t> reorg_ids,
-                                     raft::device_span<i_t> offsets,
+                                     raft::device_span<int64_t> offsets,
                                      raft::device_span<f_t> coeff,
                                      raft::device_span<i_t> edge,
                                      raft::device_span<f_t2> bounds,
@@ -71,7 +71,7 @@ __global__ void constraint_data_copy(raft::device_span<i_t> reorg_ids,
 
 template <typename i_t, typename f_t, typename f_t2>
 __global__ void variable_data_copy(raft::device_span<i_t> reorg_ids,
-                                   raft::device_span<i_t> offsets,
+                                   raft::device_span<int64_t> offsets,
                                    raft::device_span<f_t> coeff,
                                    raft::device_span<i_t> edge,
                                    raft::device_span<f_t2> bounds,
@@ -100,7 +100,7 @@ __global__ void variable_data_copy(raft::device_span<i_t> reorg_ids,
 
 template <typename i_t, typename f_t, typename f_t2>
 __global__ void check_constraint_data(raft::device_span<i_t> reorg_ids,
-                                      raft::device_span<i_t> offsets,
+                                      raft::device_span<int64_t> offsets,
                                       raft::device_span<f_t> coeff,
                                       raft::device_span<i_t> edge,
                                       raft::device_span<f_t2> bounds,
@@ -139,7 +139,7 @@ __global__ void check_constraint_data(raft::device_span<i_t> reorg_ids,
 
 template <typename i_t, typename f_t, typename f_t2>
 __global__ void check_variable_data(raft::device_span<i_t> reorg_ids,
-                                    raft::device_span<i_t> offsets,
+                                    raft::device_span<int64_t> offsets,
                                     raft::device_span<f_t> coeff,
                                     raft::device_span<i_t> edge,
                                     raft::device_span<f_t2> bounds,
@@ -184,7 +184,7 @@ __global__ void check_variable_data(raft::device_span<i_t> reorg_ids,
 template <typename i_t, typename f_t, typename f_t2>
 void create_constraint_graph(const raft::handle_t* handle_ptr,
                              rmm::device_uvector<i_t>& reorg_ids,
-                             rmm::device_uvector<i_t>& offsets,
+                             rmm::device_uvector<int64_t>& offsets,
                              rmm::device_uvector<f_t>& coeff,
                              rmm::device_uvector<i_t>& edge,
                              raft::device_span<f_t2> bounds,
@@ -224,7 +224,7 @@ void create_constraint_graph(const raft::handle_t* handle_ptr,
 template <typename i_t, typename f_t, typename f_t2>
 void create_variable_graph(const raft::handle_t* handle_ptr,
                            rmm::device_uvector<i_t>& reorg_ids,
-                           rmm::device_uvector<i_t>& offsets,
+                           rmm::device_uvector<int64_t>& offsets,
                            rmm::device_uvector<f_t>& coeff,
                            rmm::device_uvector<i_t>& edge,
                            raft::device_span<f_t2> bounds,
