@@ -169,11 +169,12 @@ class optimization_problem_t : public optimization_problem_interface_t<i_t, f_t>
    * @note This setter is a stopgap until the C and Python APIs fully migrate to 64-bit CSR row
    * offsets and nonzero counts.
    */
-  void set_csr_constraint_matrix_64(const f_t* values,
-                                    const i_t* indices,
-                                    int64_t nnz,
-                                    const int64_t* offsets,
-                                    int64_t num_offsets);
+  void set_csr_constraint_matrix_64(const f_t* A_values,
+                                    int64_t size_values,
+                                    const i_t* A_indices,
+                                    int64_t size_indices,
+                                    const int64_t* A_offsets,
+                                    int64_t size_offsets);
 
   /**
    * @brief Set the constraint bounds (b / right-hand side) array.

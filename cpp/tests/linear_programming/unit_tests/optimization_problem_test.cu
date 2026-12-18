@@ -179,11 +179,13 @@ TEST(optimization_problem_t, test_set_get_fields)
   EXPECT_EQ(problem.get_constraint_matrix_offsets_host(), (std::vector<int>{0, 1, 2}));
 
   const int64_t wide_offsets[] = {0, 1, 3};
-  EXPECT_THROW(problem.set_csr_constraint_matrix_64(A_host, indices_host, -1, wide_offsets, 3),
+  EXPECT_THROW(problem.set_csr_constraint_matrix_64(A_host, -1, indices_host, 3, wide_offsets, 3),
                cuopt::logic_error);
-  EXPECT_THROW(problem.set_csr_constraint_matrix_64(A_host, indices_host, 3, wide_offsets, -1),
+  EXPECT_THROW(problem.set_csr_constraint_matrix_64(A_host, 3, indices_host, 3, wide_offsets, -1),
                cuopt::logic_error);
-  problem.set_csr_constraint_matrix_64(A_host, indices_host, 3, wide_offsets, 3);
+  EXPECT_THROW(problem.set_csr_constraint_matrix_64(A_host, 3, indices_host, 2, wide_offsets, 3),
+               cuopt::logic_error);
+  problem.set_csr_constraint_matrix_64(A_host, 3, indices_host, 3, wide_offsets, 3);
   EXPECT_EQ(problem.get_constraint_matrix_offsets_host(), (std::vector<int>{0, 1, 3}));
 
   // Test b_

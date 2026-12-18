@@ -2575,8 +2575,9 @@ static optimization_problem_t<i_t, f_t> upload_mps_data_model(
   } else {
     narrowed_indices.assign(indices.begin(), indices.end());
     op_problem.set_csr_constraint_matrix_64(values.data(),
-                                            narrowed_indices.data(),
                                             data_model.get_nnz(),
+                                            narrowed_indices.data(),
+                                            static_cast<int64_t>(narrowed_indices.size()),
                                             offsets.data(),
                                             static_cast<int64_t>(offsets.size()));
   }

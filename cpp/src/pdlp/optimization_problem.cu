@@ -183,24 +183,31 @@ void optimization_problem_t<i_t, f_t>::set_csr_entries(const f_t* values,
 }
 
 template <typename i_t, typename f_t>
-void optimization_problem_t<i_t, f_t>::set_csr_constraint_matrix_64(
-  const f_t* values, const i_t* indices, int64_t nnz, const int64_t* offsets, int64_t num_offsets)
+void optimization_problem_t<i_t, f_t>::set_csr_constraint_matrix_64(const f_t* A_values,
+                                                                    int64_t size_values,
+                                                                    const i_t* A_indices,
+                                                                    int64_t size_indices,
+                                                                    const int64_t* A_offsets,
+                                                                    int64_t size_offsets)
 {
   constexpr auto max_entries =
     std::numeric_limits<size_t>::max() / std::max(sizeof(f_t), sizeof(i_t));
-  cuopt_expects(nnz >= 0 && std::cmp_less_equal(nnz, max_entries),
+  cuopt_expects(size_values >= 0 && std::cmp_less_equal(size_values, max_entries),
                 error_type_t::ValidationError,
                 "Invalid CSR nonzero count");
-  cuopt_expects(num_offsets >= 0 && num_offsets <= std::numeric_limits<i_t>::max() &&
-                  (num_offsets == 0 || offsets != nullptr),
+  cuopt_expects(size_indices == size_values,
+                error_type_t::ValidationError,
+                "CSR values and indices must have the same count");
+  cuopt_expects(size_offsets >= 0 && size_offsets <= std::numeric_limits<i_t>::max() &&
+                  (size_offsets == 0 || A_offsets != nullptr),
                 error_type_t::ValidationError,
                 "Invalid CSR row offsets");
-  const auto entry_count  = static_cast<size_t>(nnz);
-  const auto offset_count = static_cast<size_t>(num_offsets);
-  set_csr_entries(values, entry_count, indices, entry_count);
+  const auto entry_count  = static_cast<size_t>(size_values);
+  const auto offset_count = static_cast<size_t>(size_offsets);
+  set_csr_entries(A_values, entry_count, A_indices, entry_count);
   A_offsets_.resize(offset_count, stream_view_);
-  if (offset_count != 0) { raft::copy(A_offsets_.data(), offsets, offset_count, stream_view_); }
-  n_constraints_ = num_offsets == 0 ? 0 : static_cast<i_t>(num_offsets - 1);
+  if (offset_count != 0) { raft::copy(A_offsets_.data(), A_offsets, offset_count, stream_view_); }
+  n_constraints_ = size_offsets == 0 ? 0 : static_cast<i_t>(size_offsets - 1);
 }
 
 template <typename i_t, typename f_t>
@@ -1677,8 +1684,9 @@ optimization_problem_t<i_t, other_f_t> optimization_problem_t<i_t, f_t>::convert
   if (A_.size() > 0) {
     auto other_A = gpu_cast<f_t, other_f_t>(A_, stream);
     other.set_csr_constraint_matrix_64(other_A.data(),
-                                       A_indices_.data(),
                                        static_cast<int64_t>(other_A.size()),
+                                       A_indices_.data(),
+                                       static_cast<int64_t>(A_indices_.size()),
                                        A_offsets_.data(),
                                        static_cast<int64_t>(A_offsets_.size()));
     stream_view_.sync();
