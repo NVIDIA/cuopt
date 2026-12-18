@@ -1018,7 +1018,10 @@ static void write_sol_file(mip_solution_t<i_t, f_t> const& sol,
                            std::string const& sol_file,
                            cuda::stream_ref stream)
 {
-  if (sol_file.empty() || sol.get_error_status().get_error_type() != error_type_t::Success) {
+  if (sol_file.empty()) { return; }
+  if (sol.get_error_status().get_error_type() != error_type_t::Success) {
+    CUOPT_LOG_INFO("Solve returned an error (%s); solution file not written",
+                   sol.get_error_status().what());
     return;
   }
   sol.write_to_sol_file(sol_file, stream);
