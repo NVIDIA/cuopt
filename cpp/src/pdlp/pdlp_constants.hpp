@@ -10,6 +10,7 @@
 #include <cuda/cmath>
 
 #include <cstddef>
+#include <cstdint>
 
 namespace cuopt::mathematical_optimization::pdlp {
 inline constexpr int block_size = 128;
@@ -40,12 +41,12 @@ inline constexpr bool enable_batch_resizing = true;
 
 inline constexpr int concurrent_barrier_required_thread_count = 3;
 
-inline constexpr bool should_skip_concurrent_cpu_solvers(std::size_t num_nonzeros, int nnz_cutoff)
+inline constexpr bool should_skip_concurrent_cpu_solvers(int64_t num_nonzeros, int nnz_cutoff)
 {
-  return nnz_cutoff >= 0 && num_nonzeros >= static_cast<std::size_t>(nnz_cutoff);
+  return nnz_cutoff >= 0 && num_nonzeros >= nnz_cutoff;
 }
 
-inline constexpr bool should_enable_concurrent_barrier(std::size_t num_nonzeros,
+inline constexpr bool should_enable_concurrent_barrier(int64_t num_nonzeros,
                                                        int nnz_cutoff,
                                                        bool inside_mip,
                                                        int available_threads)
@@ -54,7 +55,7 @@ inline constexpr bool should_enable_concurrent_barrier(std::size_t num_nonzeros,
          (!inside_mip || available_threads >= concurrent_barrier_required_thread_count);
 }
 
-inline constexpr bool should_enable_concurrent_dual_simplex(std::size_t num_nonzeros,
+inline constexpr bool should_enable_concurrent_dual_simplex(int64_t num_nonzeros,
                                                             int nnz_cutoff,
                                                             bool inside_mip)
 {

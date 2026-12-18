@@ -279,8 +279,7 @@ bool reduced_matrix_enabled(const pdlp_hyper_params_t& hyper_params,
     return false;
   }
   if (mode == reduced_matrix_mode_t::DEFAULT) {
-    if (!should_skip_concurrent_cpu_solvers(static_cast<std::size_t>(nnz),
-                                            reduced_matrix_nnz_cutoff)) {
+    if (!should_skip_concurrent_cpu_solvers(nnz, reduced_matrix_nnz_cutoff)) {
       if (reduced_matrix_nnz_cutoff < 0) {
         CUOPT_LOG_DEBUG("Column reduction disabled: LARGE_NNZ_THRESHOLD=-1");
       } else {

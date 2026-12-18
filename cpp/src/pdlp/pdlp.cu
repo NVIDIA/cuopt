@@ -3136,8 +3136,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
   const bool graph_reduction_disabled =
     graph_hyper.reduced_matrix == reduced_matrix_mode_t::OFF ||
     (graph_hyper.reduced_matrix == reduced_matrix_mode_t::DEFAULT &&
-     !should_skip_concurrent_cpu_solvers(static_cast<std::size_t>(op_problem_scaled_.nnz),
-                                         settings_.large_nnz_threshold));
+     !should_skip_concurrent_cpu_solvers(op_problem_scaled_.nnz, settings_.large_nnz_threshold));
   bool iteration_graph_eligible =
     std::is_same_v<i_t, int> && std::is_same_v<f_t, double> && !inside_mip_ &&
     !is_distributed_master() && !batch_mode_ && climber_strategies_.size() == 1 &&

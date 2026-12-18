@@ -165,8 +165,11 @@ class optimization_problem_t : public optimization_problem_interface_t<i_t, f_t>
                                  i_t size_offsets) override;
 
   // Linear CSR storage uses 64-bit offsets and nonzero counts.
-  void set_csr_constraint_matrix_64(
-    const f_t* values, const i_t* indices, size_t nnz, const int64_t* offsets, size_t num_offsets);
+  void set_csr_constraint_matrix_64(const f_t* values,
+                                    const i_t* indices,
+                                    int64_t nnz,
+                                    const int64_t* offsets,
+                                    int64_t num_offsets);
 
   /**
    * @brief Set the constraint bounds (b / right-hand side) array.

@@ -52,6 +52,7 @@
 #include <span>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace cuopt::mathematical_optimization::mip {
 
@@ -944,11 +945,15 @@ third_party_presolve_t<i_t, f_t>::apply_pslp_from_wide_mps(
     const auto& reduced = *pslp_presolver_->reduced_prob;
     const auto rows     = static_cast<i_t>(reduced.m);
     const auto cols     = static_cast<i_t>(reduced.n);
-    if (reduced.nnz > static_cast<size_t>(std::numeric_limits<i_t>::max())) {
+    cuopt_expects(std::in_range<int64_t>(reduced.nnz),
+                  error_type_t::ValidationError,
+                  "The PSLP-reduced nonzero count exceeds INT64_MAX");
+    const auto nnz = static_cast<int64_t>(reduced.nnz);
+    if (nnz > std::numeric_limits<i_t>::max()) {
       cuopt_expects(method == method_t::Concurrent || method == method_t::PDLP,
                     error_type_t::ValidationError,
-                    "The PSLP-reduced matrix has %zu nonzeros. %s requires 32-bit row offsets.",
-                    reduced.nnz,
+                    "The PSLP-reduced matrix has %lld nonzeros. %s requires 32-bit row offsets.",
+                    static_cast<long long>(nnz),
                     method_to_string(method).c_str());
       if (method == method_t::Concurrent) {
         CUOPT_LOG_INFO("Reduced matrix exceeds INT_MAX nonzeros; using PDLP");
@@ -963,12 +968,12 @@ third_party_presolve_t<i_t, f_t>::apply_pslp_from_wide_mps(
     if (cols != 0) {
       if (reduced.Ap64 != nullptr) {
         problem.set_csr_constraint_matrix_64(
-          reduced.Ax, reduced.Ai, reduced.nnz, reduced.Ap64, static_cast<size_t>(rows) + 1);
+          reduced.Ax, reduced.Ai, nnz, reduced.Ap64, static_cast<int64_t>(rows) + 1);
       } else {
         problem.set_csr_constraint_matrix(reduced.Ax,
-                                          static_cast<i_t>(reduced.nnz),
+                                          static_cast<i_t>(nnz),
                                           reduced.Ai,
-                                          static_cast<i_t>(reduced.nnz),
+                                          static_cast<i_t>(nnz),
                                           reduced.Ap,
                                           rows + 1);
       }

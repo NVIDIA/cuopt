@@ -1708,7 +1708,7 @@ optimization_problem_solution_t<i_t, f_t> run_concurrent(
   problem.handle_ptr->sync_stream();
 
   // Keep the concurrent solver thread count correct when CPU solvers are skipped.
-  const auto num_nonzeros     = problem.coefficients.size();
+  const auto num_nonzeros     = problem.nnz;
   const int available_threads = omp_in_parallel() ? omp_get_num_threads() : omp_get_max_threads();
   const bool skip_cpu_solvers =
     pdlp::should_skip_concurrent_cpu_solvers(num_nonzeros, settings.large_nnz_threshold);
@@ -2847,8 +2847,8 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
     auto& problem = result.reduced_problem;
     const bool solved_by_presolve =
       problem.get_n_variables() == 0 && problem.get_n_constraints() == 0;
-    if (problem.get_constraint_matrix_values().size() >
-        static_cast<size_t>(std::numeric_limits<i_t>::max())) {
+    const auto reduced_nnz = static_cast<int64_t>(problem.get_constraint_matrix_values().size());
+    if (reduced_nnz > std::numeric_limits<i_t>::max()) {
       reduced_settings.crossover = false;
       reduced_settings.num_gpus  = 1;
     }
