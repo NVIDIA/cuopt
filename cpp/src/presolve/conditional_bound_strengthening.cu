@@ -478,15 +478,15 @@ DI thrust::tuple<raft::device_span<outT>, inT*> create_shared_span(inT* shmem, s
 }
 
 template <typename i_t>
-DI i_t binary_lookup(raft::device_span<i_t> arr, i_t begin, i_t end, i_t val)
+DI int64_t binary_lookup(raft::device_span<i_t> arr, int64_t begin, int64_t end, i_t val)
 {
-  i_t low  = begin;
-  i_t high = end - 1;
+  int64_t low  = begin;
+  int64_t high = end - 1;
 
-  if (arr[low] > val || arr[high] < val) { return -1; }
+  if (begin == end || arr[low] > val || arr[high] < val) { return -1; }
 
   while (low <= high) {
-    i_t mid = (low + high) >> 1;
+    const int64_t mid = low + (high - low) / 2;
     if (arr[mid] == val) {
       return mid;
     } else if (arr[mid] < val) {
@@ -565,7 +565,7 @@ __global__ void update_constraint_bounds_kernel(typename problem_t<i_t, f_t>::vi
 
     c[tid] = 0.;
 
-    i_t ii =
+    const int64_t ii =
       binary_lookup(pb.variables, pb.offsets[constr_i], pb.offsets[constr_i + 1], variable_j);
     if (ii >= 0) {
       c[tid] = pb.coefficients[ii];
@@ -578,7 +578,7 @@ __global__ void update_constraint_bounds_kernel(typename problem_t<i_t, f_t>::vi
 
   for (i_t index = tid; index < n_variables_in_cost; index += blockDim.x) {
     i_t variable_i = pb.variables[offset_i + index];
-    i_t jj =
+    const int64_t jj =
       binary_lookup(pb.variables, pb.offsets[constr_j], pb.offsets[constr_j + 1], variable_i);
 
     if (jj < 0) {
