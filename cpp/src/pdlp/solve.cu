@@ -2752,53 +2752,6 @@ bool is_multigpu_pdlp_requested(pdlp_solver_settings_t<i_t, f_t> const& settings
   return settings.method == method_t::PDLP && (settings.num_gpus == -1 || settings.num_gpus > 1);
 }
 
-template <typename f_t>
-static void log_wide_mps_primal_residuals(const io::mps_data_model_t<int64_t, f_t>& model,
-                                          const std::vector<f_t>& primal)
-{
-  const auto& offsets = model.get_constraint_matrix_offsets();
-  const auto& columns = model.get_constraint_matrix_indices();
-  const auto& values  = model.get_constraint_matrix_values();
-  const auto& costs   = model.get_objective_coefficients();
-  const auto& lower   = model.get_variable_lower_bounds();
-  const auto& upper   = model.get_variable_upper_bounds();
-  std::vector<f_t> expanded_lower, expanded_upper;
-  expand_rhs(model, expanded_lower, expanded_upper);
-  const auto& row_lower =
-    expanded_lower.empty() ? model.get_constraint_lower_bounds() : expanded_lower;
-  const auto& row_upper =
-    expanded_upper.empty() ? model.get_constraint_upper_bounds() : expanded_upper;
-  const auto inf          = std::numeric_limits<f_t>::infinity();
-  f_t objective           = 0;
-  f_t max_bound_violation = 0;
-  f_t max_row_violation   = 0;
-#pragma omp parallel for reduction(+ : objective) reduction(max : max_bound_violation)
-  for (int64_t j = 0; j < model.get_n_variables(); ++j) {
-    const f_t x = primal[j];
-    objective += costs[j] * x;
-    const f_t lb = lower.empty() ? -inf : lower[j];
-    const f_t ub = upper.empty() ? inf : upper[j];
-    max_bound_violation =
-      std::max(max_bound_violation, std::isfinite(x) ? std::max(lb - x, x - ub) : inf);
-  }
-#pragma omp parallel for reduction(max : max_row_violation)
-  for (int64_t row = 0; row < model.get_n_constraints(); ++row) {
-    f_t activity = 0;
-    for (int64_t k = offsets[row]; k < offsets[row + 1]; ++k) {
-      activity += values[k] * primal[columns[k]];
-    }
-    max_row_violation = std::max(max_row_violation,
-                                 std::isfinite(activity)
-                                   ? std::max(row_lower[row] - activity, activity - row_upper[row])
-                                   : inf);
-  }
-  CUOPT_LOG_INFO(
-    "Original MPS solution: objective %.16g, max row violation %.6g, max bound violation %.6g",
-    model.get_objective_scaling_factor() * (objective + model.get_objective_offset()),
-    max_row_violation,
-    max_bound_violation);
-}
-
 template <typename i_t, typename index_t, typename f_t>
 optimization_problem_solution_t<i_t, f_t> solve_lp(
   raft::handle_t const* handle_ptr,
@@ -2916,7 +2869,6 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
     solution.set_solve_time(timer.elapsed_time());
     CUOPT_LOG_INFO(
       "PSLP postsolve recovered %zu primal values and %zu row duals", primal.size(), dual.size());
-    log_wide_mps_primal_residuals(mps_data_model, primal);
     if (!settings.sol_file.empty()) { solution.write_to_sol_file(settings.sol_file, stream); }
     return solution;
   }
