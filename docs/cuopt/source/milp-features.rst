@@ -88,6 +88,15 @@ The user may specify a time limit to the solver. By default the solver runs unti
 
   Note that ``time_limit`` applies only to solve time inside the LP solver. This does not include time for network transfer, validation of input, and other operations that occur outside the solver. The overhead associated with these operations are usually small compared to the solve time.
 
+Solution Availability
+---------------------
+
+A solution is returned only when the termination status is ``Optimal`` or ``FeasibleFound``. When a limit is hit, the best feasible solution found so far is returned with status ``FeasibleFound``. For any other status, such as ``Infeasible``, or a limit hit before any feasible solution was found:
+
+- In the Python API, the solution and objective value are NaN. The ``Value`` and ``Slack`` attributes of :class:`~cuopt.linear_programming.problem.Problem` variables and constraints are NaN, while ``getValue()`` and ``Problem.ObjValue`` raise ``RuntimeError``.
+- The cuOpt service returns ``null`` for these values.
+- No solution file is written.
+
 Node Limit
 --------------
 

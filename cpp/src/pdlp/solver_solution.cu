@@ -437,11 +437,14 @@ void optimization_problem_solution_t<i_t, f_t>::write_to_sol_file(
                 error_type_t::ValidationError,
                 "Write to file only supported in non batch mode");
 
-  auto status = get_termination_status_string();
-  if (termination_status_[0] != pdlp_termination_status_t::Optimal &&
-      termination_status_[0] != pdlp_termination_status_t::PrimalFeasible) {
-    status = "Infeasible";
+  const auto status = termination_status_[0];
+  if (status != pdlp_termination_status_t::Optimal &&
+      status != pdlp_termination_status_t::PrimalFeasible) {
+    CUOPT_LOG_INFO("No solution available (status: %s); solution file not written",
+                   get_termination_status_string(status).c_str());
+    return;
   }
+  CUOPT_LOG_INFO("Writing solution to file %s", std::string(filename).c_str());
 
   auto objective_value = get_objective_value(0);
   std::vector<f_t> solution;
@@ -449,7 +452,12 @@ void optimization_problem_solution_t<i_t, f_t>::write_to_sol_file(
   raft::copy(solution.data(), primal_solution_.data(), primal_solution_.size(), stream_view.get());
   stream_view.sync();
   solution_writer_t::write_solution_to_sol_file(
-    std::string(filename), status, objective_value, var_names_, solution);
+    std::string(filename),
+    // Python LPTerminationStatus names, not get_termination_status_string()'s
+    status == pdlp_termination_status_t::Optimal ? "Optimal" : "PrimalFeasible",
+    objective_value,
+    var_names_,
+    solution);
 }
 
 #if MIP_INSTANTIATE_FLOAT || PDLP_INSTANTIATE_FLOAT

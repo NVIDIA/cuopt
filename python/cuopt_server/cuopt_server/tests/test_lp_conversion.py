@@ -144,6 +144,46 @@ def test_pdlp_http_warmstart_roundtrip():
     assert restored.initial_primal_weight == 1.0
 
 
+def test_solution_to_http_sends_nan_as_null():
+    import json
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    nan = float("nan")
+    sol = SimpleNamespace(
+        get_termination_status=lambda: conversion.LPTerminationStatus.IterationLimit,
+        get_primal_solution=lambda: np.array([nan, nan]),
+        get_dual_solution=lambda: np.array([nan]),
+        get_reduced_cost=lambda: np.array([nan, nan]),
+        get_lp_stats=lambda: {"primal_residual": nan, "nb_iterations": 1},
+        get_milp_stats=lambda: None,
+        get_pdlp_warm_start_data=lambda: None,
+        get_problem_category=lambda: SimpleNamespace(name="LP"),
+        get_primal_objective=lambda: nan,
+        get_dual_objective=lambda: nan,
+        get_solve_time=lambda: 0.1,
+        get_solved_by=lambda: SimpleNamespace(name="PDLP"),
+        get_vars=lambda: {"x": nan, "y": nan},
+    )
+
+    solution = conversion.solution_to_http(sol, include_warmstart=False)[
+        "solution"
+    ]
+
+    assert solution["primal_solution"] == [None, None]
+    assert solution["dual_solution"] == [None]
+    assert solution["reduced_cost"] == [None, None]
+    assert solution["primal_objective"] is None
+    assert solution["dual_objective"] is None
+    assert solution["vars"] == {"x": None, "y": None}
+    assert solution["lp_statistics"] == {
+        "primal_residual": None,
+        "nb_iterations": 1,
+    }
+    json.dumps(solution, allow_nan=False)
+
+
 def test_create_solver_applies_http_warmstart():
     _, solver_settings = conversion.create_solver(
         get_lp_data(), _http_warmstart()

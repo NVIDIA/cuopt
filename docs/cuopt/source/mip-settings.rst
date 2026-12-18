@@ -43,6 +43,7 @@ Log File
 Solution File
 ^^^^^^^^^^^^^
 ``CUOPT_SOLUTION_FILE`` controls the name of a file where cuOpt should write the solution.
+The file is written only when the termination status is Optimal or FeasibleFound; otherwise no file is written.
 
 .. note:: The default value is ``""`` and no solution file is written. This setting is ignored by the cuOpt service.
 
