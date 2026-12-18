@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace cuopt::mathematical_optimization::mip {
 
@@ -65,12 +66,15 @@ void init_fj_cpu_from_problem(fj_cpu_climber_t<i_t, f_t>& fj_cpu,
                               const probing_cache_t<i_t, f_t>* probing_cache,
                               bool copy_related_variables = true)
 {
+  cuopt_expects(problem.nnz >= 0 && problem.nnz <= std::numeric_limits<i_t>::max(),
+                "CPU feasibility jump requires a nonzero count that fits its index type");
+  const auto nnz                         = static_cast<i_t>(problem.nnz);
   auto problem_data                      = std::make_shared<fj_cpu_problem_t<i_t, f_t>>();
   fj_cpu.problem                         = problem_data;
   problem_data->tolerances               = problem.tolerances;
   problem_data->n_variables              = problem.n_variables;
   problem_data->n_constraints            = problem.n_constraints;
-  problem_data->nnz                      = problem.nnz;
+  problem_data->nnz                      = nnz;
   const auto problem_view                = problem.view();
   problem_data->objective_scaling_factor = problem_view.objective_scaling_factor;
   problem_data->objective_offset         = problem_view.objective_offset;
@@ -146,7 +150,7 @@ void init_fj_cpu_from_problem(fj_cpu_climber_t<i_t, f_t>& fj_cpu,
                                       problem.n_variables,
                                       problem.n_constraints,
                                       problem.n_integer_vars,
-                                      problem.nnz,
+                                      nnz,
                                       problem.tolerances);
 }
 
