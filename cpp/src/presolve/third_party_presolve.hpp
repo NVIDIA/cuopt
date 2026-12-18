@@ -114,7 +114,7 @@ class third_party_presolve_t {
     const io::mps_data_model_t<int64_t, f_t>& mps,
     const raft::handle_t* handle,
     double time_limit,
-    method_t& method);
+    method_t& method) requires std::is_same_v<f_t, double>;
 
   // If set, only Papilo methods whose getName() is listed are registered
   void set_reduction_allowlist(std::optional<std::unordered_set<std::string>> allowlist)

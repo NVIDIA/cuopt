@@ -906,7 +906,7 @@ void problem_t<i_t, f_t>::compute_auxiliary_data()
                       offsets.begin() + n_constraints + 1,
                       offsets.begin(),
                       d_nnz_per_row.begin(),
-                      thrust::minus<i_t>());
+                      thrust::minus<int64_t>());
 
     // Compute mean
     double sum  = thrust::reduce(handle_ptr->get_thrust_policy(),

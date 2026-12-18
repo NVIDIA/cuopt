@@ -925,7 +925,7 @@ third_party_presolve_t<i_t, f_t>::apply_pslp_from_wide_mps(
   const io::mps_data_model_t<int64_t, f_t>& mps,
   const raft::handle_t* handle,
   double time_limit,
-  method_t& method)
+  method_t& method) requires std::is_same_v<f_t, double>
 {
   presolver_           = presolver_t::PSLP;
   maximize_            = mps.get_sense();
