@@ -19,7 +19,6 @@
 #include <pdlp/utilities/pdlp_debug.hpp>
 #include <pdlp/utils.cuh>
 
-#include <linear_algebra/sparse_matrix.hpp>
 #include <mip_heuristics/mip_constants.hpp>
 #include "cuopt/mathematical_optimization/pdlp/solver_solution.hpp"
 #include "distributed_pdlp/multi_gpu_engine.hpp"
@@ -45,6 +44,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <numeric>
 
 #include <thrust/count.h>
 #include <thrust/extrema.h>
@@ -442,20 +442,20 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(
     return;
   }
   // ----- 1. Read problem shape and bulk data directly from mps (host) -----
-  const i_t n_vars  = static_cast<i_t>(mps.get_objective_coefficients().size());
-  const i_t n_cstr  = static_cast<i_t>(mps.get_constraint_lower_bounds().size());
-  const index_t nnz = static_cast<index_t>(mps.get_constraint_matrix_values().size());
+  const i_t n_vars = static_cast<i_t>(mps.get_objective_coefficients().size());
+  const i_t n_cstr = static_cast<i_t>(mps.get_constraint_lower_bounds().size());
+  const auto nnz   = mps.get_nnz();
   cuopt_expects(n_vars > 0,
                 error_type_t::ValidationError,
                 "Multi-GPU PDLP from mps requires a non-empty objective");
   cuopt_expects(n_cstr > 0,
                 error_type_t::ValidationError,
                 "Multi-GPU PDLP from mps requires at least one constraint");
-  cuopt_expects(static_cast<i_t>(mps.get_constraint_matrix_offsets().size()) == n_cstr + 1,
+  cuopt_expects(mps.get_constraint_matrix_offsets().size() == static_cast<size_t>(n_cstr) + 1,
                 error_type_t::ValidationError,
                 "mps constraint_matrix_offsets size must equal n_constraints + 1");
   cuopt_expects(
-    static_cast<index_t>(mps.get_constraint_matrix_indices().size()) == nnz,
+    mps.get_constraint_matrix_indices().size() == static_cast<size_t>(nnz),
     error_type_t::ValidationError,
     "mps constraint_matrix_indices size must equal nnz (constraint_matrix_values size)");
   cuopt_expects(static_cast<i_t>(mps.get_constraint_upper_bounds().size()) == n_cstr,
@@ -468,25 +468,26 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(
                 error_type_t::ValidationError,
                 "mps variable_upper_bounds size must equal n_variables");
 
-  // A (CSR) — mutable copies for the engine + partitioner consumers below.
-  std::vector<index_t> h_A_row_offsets = mps.get_constraint_matrix_offsets();
-  std::vector<index_t> h_A_col_indices = mps.get_constraint_matrix_indices();
-  std::vector<f_t> h_A_values          = mps.get_constraint_matrix_values();
+  const auto& h_A_row_offsets = mps.get_constraint_matrix_offsets();
+  const auto& h_A_col_indices = mps.get_constraint_matrix_indices();
+  const auto& h_A_values      = mps.get_constraint_matrix_values();
 
-  // ----- 2. Transpose A -> A^T on the host (one-shot CSR transpose) -----
-  // CSC(A) and CSR(A^T) share the same memory layout, so the CSC produced
-  // by csr_matrix_t::to_compressed_col IS the CSR of A^T.
-  // O(nnz + n_vars) counting sort, same as problem_t::compute_transpose.
-  namespace ds = cuopt::mathematical_optimization;
-  ds::csr_matrix_t<index_t, f_t> A_csr(n_cstr, n_vars, nnz);
-  A_csr.row_start = h_A_row_offsets;
-  A_csr.j         = h_A_col_indices;
-  A_csr.x         = h_A_values;
-  ds::csc_matrix_t<index_t, f_t> AT_as_csc(n_vars, n_cstr, nnz);
-  A_csr.to_compressed_col(AT_as_csc);
-  std::vector<index_t> h_A_t_row_offsets = std::move(AT_as_csc.col_start);
-  std::vector<index_t> h_A_t_col_indices = std::move(AT_as_csc.i);
-  std::vector<f_t> h_A_t_values          = std::move(AT_as_csc.x);
+  // ----- 2. Transpose A -> A^T on the host, using 64-bit positions -----
+  std::vector<int64_t> h_A_t_row_offsets(static_cast<size_t>(n_vars) + 1, 0);
+  for (const auto column : h_A_col_indices) {
+    ++h_A_t_row_offsets[static_cast<size_t>(column) + 1];
+  }
+  std::partial_sum(h_A_t_row_offsets.begin(), h_A_t_row_offsets.end(), h_A_t_row_offsets.begin());
+  std::vector<int64_t> write_positions(h_A_t_row_offsets.begin(), h_A_t_row_offsets.end() - 1);
+  std::vector<index_t> h_A_t_col_indices(nnz);
+  std::vector<f_t> h_A_t_values(nnz);
+  for (i_t row = 0; row < n_cstr; ++row) {
+    for (int64_t pos = h_A_row_offsets[row]; pos < h_A_row_offsets[row + 1]; ++pos) {
+      const auto dest         = write_positions[h_A_col_indices[pos]]++;
+      h_A_t_col_indices[dest] = row;
+      h_A_t_values[dest]      = h_A_values[pos];
+    }
+  }
 
   // ----- 3. Partition -----
   std::vector<int> parts;
@@ -513,8 +514,6 @@ pdlp_solver_t<i_t, f_t>::pdlp_solver_t(
                     static_cast<int>(settings.multigpu_pdlp_partitioner));
       kind = partitioner_kind_t::RoundRobin;  // unreachable; silences -Wmaybe-uninitialized
   }
-  // csr_host_view_t members are std::span<const i_t>, an owning
-  // std::vector<i_t> converts implicitly.
   partition_input.A.row_offsets   = h_A_row_offsets;
   partition_input.A.col_indices   = h_A_col_indices;
   partition_input.A.num_rows      = n_cstr;

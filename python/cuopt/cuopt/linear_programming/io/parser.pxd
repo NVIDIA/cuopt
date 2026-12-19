@@ -7,6 +7,7 @@
 # cython: language_level = 3
 
 from libcpp cimport bool
+from libc.stdint cimport int64_t
 from libcpp.memory cimport unique_ptr
 from libcpp.string cimport string
 from libcpp.vector cimport vector
@@ -29,7 +30,7 @@ cdef extern from "cuopt/mathematical_optimization/io/mps_data_model.hpp" namespa
         bool maximize_
         vector[f_t] A_
         vector[i_t] A_indices_
-        vector[i_t] A_offsets_
+        vector[int64_t] A_offsets_
         vector[f_t] b_
         vector[f_t] c_
         f_t objective_scaling_factor_

@@ -1092,6 +1092,8 @@ template <typename i_t, typename f_t>
 void cpu_optimization_problem_t<i_t, f_t>::adopt_from_mps_data_model(
   io::mps_data_model_t<i_t, f_t>&& model)
 {
+  auto offsets = model.get_narrow_constraint_matrix_offsets();
+
   maximize_                 = model.maximize_;
   n_vars_                   = model.n_vars_;
   n_constraints_            = model.n_constraints_;
@@ -1100,7 +1102,7 @@ void cpu_optimization_problem_t<i_t, f_t>::adopt_from_mps_data_model(
 
   A_                       = std::move(model.A_);
   A_indices_               = std::move(model.A_indices_);
-  A_offsets_               = std::move(model.A_offsets_);
+  A_offsets_               = std::move(offsets);
   b_                       = std::move(model.b_);
   c_                       = std::move(model.c_);
   constraint_lower_bounds_ = std::move(model.constraint_lower_bounds_);

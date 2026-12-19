@@ -19,6 +19,7 @@
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <thread>
 #include <vector>
@@ -100,8 +101,13 @@ std::vector<int> kaminpar_partitioner_t<i_t, f_t>::partition(
 
   const i_t nb_cstr = input.nb_cstr;
   const i_t nb_vars = input.nb_vars;
-  const i_t nnz     = static_cast<i_t>(A_cols.size());
-  const i_t nvtx    = nb_cstr + nb_vars;
+  const auto nnz    = A_cols.size();
+  cuopt_expects(
+    nb_cstr <= std::numeric_limits<i_t>::max() - nb_vars &&
+      static_cast<uint64_t>(nb_cstr) + nb_vars <= std::numeric_limits<kaminpar::shm::NodeID>::max(),
+    error_type_t::ValidationError,
+    "KaMinPar cannot represent the number of rows and columns combined");
+  const i_t nvtx = nb_cstr + nb_vars;
 
   // > 0: use the specified number of threads,
   // <= 0: use all hardware threads (1 as a last resort).
@@ -131,12 +137,12 @@ std::vector<int> kaminpar_partitioner_t<i_t, f_t>::partition(
       static_cast<kaminpar::shm::EdgeID>(A_t_offsets[i]) + static_cast<kaminpar::shm::EdgeID>(nnz);
   }
   // cstr node/row has value in index J <=> link current cstr node with var node J
-  for (i_t k = 0; k < nnz; ++k) {
+  for (size_t k = 0; k < nnz; ++k) {
     adjncy[k] =
       static_cast<kaminpar::shm::NodeID>(A_cols[k]) + static_cast<kaminpar::shm::NodeID>(nb_cstr);
   }
   // same as right above but reversed
-  for (i_t k = 0; k < nnz; ++k) {
+  for (size_t k = 0; k < nnz; ++k) {
     adjncy[nnz + k] = static_cast<kaminpar::shm::NodeID>(A_t_cols[k]);
   }
 

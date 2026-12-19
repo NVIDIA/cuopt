@@ -18,16 +18,16 @@ namespace cuopt::mathematical_optimization::pdlp {
 template <typename i_t, typename index_t, typename f_t>
 std::vector<rank_data_t<i_t, f_t>> create_rank_data_from_parts(
   const std::vector<int>& parts,
-  const std::vector<index_t>& A_row_offsets,
+  const std::vector<int64_t>& A_row_offsets,
   const std::vector<index_t>& A_col_indices,
   const std::vector<f_t>& A_values,
-  const std::vector<index_t>& A_t_row_offsets,
+  const std::vector<int64_t>& A_t_row_offsets,
   const std::vector<index_t>& A_t_col_indices,
   const std::vector<f_t>& A_t_values,
   int nb_parts,
   i_t nb_cstr,
   i_t nb_vars,
-  index_t nnz)
+  int64_t nnz)
 {
   std::vector<rank_data_t<i_t, f_t>> rank_data(nb_parts, rank_data_t<i_t, f_t>(nb_parts));
   cuopt_expects(static_cast<i_t>(parts.size()) == nb_cstr + nb_vars,
@@ -95,8 +95,8 @@ std::vector<rank_data_t<i_t, f_t>> create_rank_data_from_parts(
     // For each owned constraint, add associated matrix row to local A
     // Keep the same indices here but re-order later
     for (auto owned_cstr : rd.owned_cstr_indices) {
-      const int64_t cstr_len = A_row_offsets[owned_cstr + 1] - A_row_offsets[owned_cstr];
-      index_t row_start      = A_row_offsets[owned_cstr];
+      const int64_t cstr_len  = A_row_offsets[owned_cstr + 1] - A_row_offsets[owned_cstr];
+      const int64_t row_start = A_row_offsets[owned_cstr];
       local_A_col_indices.insert(local_A_col_indices.end(),
                                  A_col_indices.begin() + row_start,
                                  A_col_indices.begin() + row_start + cstr_len);
@@ -145,8 +145,8 @@ std::vector<rank_data_t<i_t, f_t>> create_rank_data_from_parts(
     local_A_t_row_offsets.push_back(local_A_t_nnz);
 
     for (auto owned_var : rd.owned_var_indices) {
-      const int64_t var_len = A_t_row_offsets[owned_var + 1] - A_t_row_offsets[owned_var];
-      index_t row_start     = A_t_row_offsets[owned_var];
+      const int64_t var_len   = A_t_row_offsets[owned_var + 1] - A_t_row_offsets[owned_var];
+      const int64_t row_start = A_t_row_offsets[owned_var];
       local_A_t_col_indices.insert(local_A_t_col_indices.end(),
                                    A_t_col_indices.begin() + row_start,
                                    A_t_col_indices.begin() + row_start + var_len);
@@ -255,16 +255,16 @@ std::vector<rank_data_t<i_t, f_t>> create_rank_data_from_parts(
 
 template std::vector<rank_data_t<int, double>> create_rank_data_from_parts<int, int, double>(
   const std::vector<int>& parts,
-  const std::vector<int>& A_row_offsets,
+  const std::vector<int64_t>& A_row_offsets,
   const std::vector<int>& A_col_indices,
   const std::vector<double>& A_values,
-  const std::vector<int>& A_t_row_offsets,
+  const std::vector<int64_t>& A_t_row_offsets,
   const std::vector<int>& A_t_col_indices,
   const std::vector<double>& A_t_values,
   int nb_parts,
   int nb_cstr,
   int nb_vars,
-  int nnz);
+  int64_t nnz);
 
 template std::vector<rank_data_t<int, double>> create_rank_data_from_parts<int, int64_t, double>(
   const std::vector<int>& parts,

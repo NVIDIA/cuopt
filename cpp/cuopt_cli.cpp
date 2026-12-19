@@ -27,9 +27,9 @@
 #include <argparse/argparse.hpp>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
-#include <variant>
 #include <vector>
 
 #include <math_optimization/solution_reader.hpp>
@@ -89,32 +89,6 @@ inline cuopt::init_logger_t dummy_logger(
 }
 
 /**
- * @brief A parsed problem held with either 32-bit or 64-bit matrix indices.
- *
- * The 64-bit alternative exists for problems whose nonzero count exceeds INT_MAX.
- * The LP solver accepts this model directly, using host PSLP presolve on the
- * single-GPU path or partitioning it across GPUs on the distributed PDLP path.
- */
-using problem_variant_t =
-  std::variant<cuopt::mathematical_optimization::io::mps_data_model_t<int, double>,
-               cuopt::mathematical_optimization::io::mps_data_model_t<int64_t, double>>;
-
-/**
- * @brief Parse the input file into the requested index width.
- * @param file_path Path to the input file; the format is dispatched by extension.
- * @param mps_reader MPS reader implementation selected by the CLI
- * @param index_64bit If true, parse into a 64-bit index model
- */
-problem_variant_t read_problem(const std::string& file_path,
-                               cuopt::mathematical_optimization::io::mps_reader_type_t mps_reader,
-                               bool index_64bit)
-{
-  namespace io = cuopt::mathematical_optimization::io;
-  if (index_64bit) { return io::read<int64_t, double>(file_path, mps_reader); }
-  return io::read<int, double>(file_path, mps_reader);
-}
-
-/**
  * @brief Run a single file
  * @param file_path Path to the input file. Dispatched by extension:
  *                  .lp/.lp.gz/.lp.bz2 → LP parser;
@@ -128,8 +102,7 @@ int run_single_file(const std::string& file_path,
                     const std::string& initial_solution_file,
                     bool solve_relaxation,
                     cuopt::mathematical_optimization::io::mps_reader_type_t mps_reader,
-                    cuopt::mathematical_optimization::solver_settings_t<int, double>& settings,
-                    bool index_64bit = false)
+                    cuopt::mathematical_optimization::solver_settings_t<int, double>& settings)
 {
   // The CLI and the solver library have separate loggers that both write this file.
   // Configure the solver's first so its own initializer reuses that configuration rather
@@ -143,13 +116,14 @@ int run_single_file(const std::string& file_path,
 
   std::string base_filename = file_path.substr(file_path.find_last_of("/\\") + 1);
 
-  problem_variant_t problem;
+  cuopt::mathematical_optimization::io::mps_data_model_t<int, double> mps_data_model;
   bool parsing_failed = false;
   auto timer          = cuopt::timer_t(settings.get_parameter<double>(CUOPT_TIME_LIMIT));
   {
     CUOPT_LOG_INFO("Reading file %s", base_filename.c_str());
     try {
-      problem = read_problem(file_path, mps_reader, index_64bit);
+      mps_data_model =
+        cuopt::mathematical_optimization::io::read<int, double>(file_path, mps_reader);
     } catch (const std::logic_error& e) {
       CUOPT_LOG_ERROR("Parser exception: %s", e.what());
       parsing_failed = true;
@@ -195,25 +169,20 @@ int run_single_file(const std::string& file_path,
       CUOPT_LOG_ERROR("Initial solution file is not supported for multi-GPU PDLP.");
       return -1;
     }
-    auto sol = std::visit(
-      [&](auto const& mps) {
-        return cuopt::mathematical_optimization::solve_lp(
-          handle_ptr.get(), mps, settings.get_pdlp_settings());
-      },
-      problem);
+    auto sol = cuopt::mathematical_optimization::solve_lp(
+      handle_ptr.get(), mps_data_model, pdlp_settings_ref);
     if (sol.get_error_status().get_error_type() != cuopt::error_type_t::Success) {
       CUOPT_LOG_ERROR("Multi-GPU PDLP failed: %s", sol.get_error_status().what());
       return -1;
     }
     return 0;
   }
-  using wide_model_t = cuopt::mathematical_optimization::io::mps_data_model_t<int64_t, double>;
-  if (const auto* mps = std::get_if<wide_model_t>(&problem)) {
+  if (mps_data_model.get_nnz() > std::numeric_limits<int>::max()) {
     if (handle_ptr == nullptr || !initial_solution_file.empty()) {
       CUOPT_LOG_ERROR("64-bit MPS solves require the GPU backend and no initial solution.");
       return -1;
     }
-    const auto& types = mps->get_variable_types();
+    const auto& types = mps_data_model.get_variable_types();
     if (!solve_relaxation &&
         std::any_of(types.begin(), types.end(), [](char type) { return type != 'C'; })) {
       CUOPT_LOG_ERROR(
@@ -221,8 +190,8 @@ int run_single_file(const std::string& file_path,
       return -1;
     }
     try {
-      const auto solution =
-        cuopt::mathematical_optimization::solve_lp(handle_ptr.get(), *mps, pdlp_settings_ref);
+      const auto solution = cuopt::mathematical_optimization::solve_lp(
+        handle_ptr.get(), mps_data_model, pdlp_settings_ref);
       if (solution.get_error_status().get_error_type() != cuopt::error_type_t::Success) {
         CUOPT_LOG_ERROR("64-bit MPS solve failed: %s", solution.get_error_status().what());
         return -1;
@@ -236,8 +205,6 @@ int run_single_file(const std::string& file_path,
       return -1;
     }
   }
-  auto& mps_data_model =
-    std::get<cuopt::mathematical_optimization::io::mps_data_model_t<int, double>>(problem);
   cuopt::mathematical_optimization::adopt_from_mps_data_model(problem_interface.get(),
                                                               std::move(mps_data_model));
 
@@ -437,9 +404,7 @@ int main(int argc, char* argv[])
     .choices("serial", "parallel");
 
   program.add_argument("--mps-index-64bit")
-    .help(
-      "parse MPS/LP input with 64-bit indices (required above INT_MAX nonzeros). "
-      "PSLP supports presolve of 64-bit LP models for single-GPU and multi-GPU solves.")
+    .help("Deprecated. MPS and LP readers now use 64-bit CSR offsets by default.")
     .default_value(false)
     .implicit_value(true);
 
@@ -544,7 +509,6 @@ int main(int argc, char* argv[])
   const auto solve_relaxation      = program.get<bool>("--relaxation");
   const auto params_file           = program.get<std::string>("--params-file");
   const auto mps_reader_arg        = program.get<std::string>("--mps-reader");
-  const auto index_64bit           = program.get<bool>("--mps-index-64bit");
 
   auto mps_reader = cuopt::mathematical_optimization::io::mps_reader_type_t::parallel_reader;
   if (mps_reader_arg == "serial") {
@@ -608,6 +572,5 @@ int main(int argc, char* argv[])
     }
   }
 
-  return run_single_file(
-    file_name, initial_solution_file, solve_relaxation, mps_reader, settings, index_64bit);
+  return run_single_file(file_name, initial_solution_file, solve_relaxation, mps_reader, settings);
 }

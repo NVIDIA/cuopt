@@ -516,6 +516,10 @@ TEST(FastMpsParserEdgeTest, IntegerMarkersAssignTypesAndDefaultBounds)
 
   auto model = parse_mps_fast_file<int, double>(file.path, FileReadMethod::Read);
   check_models_match_reference_bitwise(model, parse_reference_model(file.path), "integer markers");
+  static_assert(
+    std::is_same_v<decltype(model.get_constraint_matrix_offsets()), std::vector<int64_t>&>);
+  static_assert(std::is_same_v<decltype(model.get_constraint_matrix_indices()), std::vector<int>&>);
+  static_assert(std::is_same_v<decltype(model.get_nnz()), int64_t>);
   check_model_shapes(model, 1, 3, 3, "integer markers");
   const int xint  = find_var_index(model, "XINT");
   const int xcont = find_var_index(model, "XCONT");

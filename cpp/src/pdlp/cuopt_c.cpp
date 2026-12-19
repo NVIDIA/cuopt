@@ -297,6 +297,9 @@ cuopt_int_t cuOptReadProblem(const char* filename, cuOptOptimizationProblem* pro
     // Dispatches on file extension; see read for the enumerated rules.
     mps_data_model_ptr = std::make_unique<mps_data_model_t<cuopt_int_t, cuopt_float_t>>(
       cuopt::mathematical_optimization::io::read<cuopt_int_t, cuopt_float_t>(filename_str));
+    if (mps_data_model_ptr->get_nnz() > std::numeric_limits<cuopt_int_t>::max()) {
+      throw std::logic_error("The C API requires a 32-bit nonzero count");
+    }
   } catch (const std::exception& e) {
     CUOPT_LOG_INFO("Error parsing input file: %s", e.what());
     delete problem_and_stream;

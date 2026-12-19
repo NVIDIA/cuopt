@@ -45,7 +45,7 @@ mps_writer_t<i_t, f_t>::mps_writer_t(const data_model_view_t<i_t, f_t>& problem)
 
 template <typename i_t, typename f_t>
 data_model_view_t<i_t, f_t> mps_writer_t<i_t, f_t>::create_view(
-  const mps_data_model_t<i_t, f_t>& model)
+  const mps_data_model_t<i_t, f_t>& model, const std::vector<i_t>& A_offsets)
 {
   data_model_view_t<i_t, f_t> view;
 
@@ -55,7 +55,6 @@ data_model_view_t<i_t, f_t> mps_writer_t<i_t, f_t>::create_view(
   // Constraint matrix
   const auto& A_values  = model.get_constraint_matrix_values();
   const auto& A_indices = model.get_constraint_matrix_indices();
-  const auto& A_offsets = model.get_constraint_matrix_offsets();
   if (!A_offsets.empty()) {
     view.set_csr_constraint_matrix(A_values.data(),
                                    static_cast<i_t>(A_values.size()),
@@ -130,7 +129,9 @@ data_model_view_t<i_t, f_t> mps_writer_t<i_t, f_t>::create_view(
 
 template <typename i_t, typename f_t>
 mps_writer_t<i_t, f_t>::mps_writer_t(const mps_data_model_t<i_t, f_t>& problem)
-  : owned_view_(std::make_unique<data_model_view_t<i_t, f_t>>(create_view(problem))),
+  : owned_offsets_(problem.get_narrow_constraint_matrix_offsets()),
+    owned_view_(
+      std::make_unique<data_model_view_t<i_t, f_t>>(create_view(problem, owned_offsets_))),
     problem_(*owned_view_)
 {
 }

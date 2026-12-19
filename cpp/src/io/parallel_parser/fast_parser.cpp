@@ -1633,12 +1633,6 @@ static column_merge_shape_t<i_t> compute_column_merge_shape(
   shape.total_cols = shape.global_col_offset[(size_t)shape.num_chunks];
   if constexpr (std::numeric_limits<i_t>::max() < std::numeric_limits<int64_t>::max()) {
     const size_t index_max = (size_t)std::numeric_limits<i_t>::max();
-    if (shape.total_nnz > index_max) {
-      mps_parser_fail(error_type_t::RuntimeError,
-                      "fast MPS parser requires 64-bit indices: nnz=%zu exceeds index max=%zu",
-                      shape.total_nnz,
-                      index_max);
-    }
     if (shape.total_cols > index_max || (size_t)n_rows > index_max) {
       mps_parser_fail(error_type_t::RuntimeError,
                       "fast MPS parser requires 64-bit indices: rows=%zu cols=%zu exceed index "
@@ -1647,6 +1641,9 @@ static column_merge_shape_t<i_t> compute_column_merge_shape(
                       shape.total_cols,
                       index_max);
     }
+  }
+  if (!std::in_range<int64_t>(shape.total_nnz)) {
+    mps_parser_fail(error_type_t::RuntimeError, "MPS nonzero count exceeds INT64_MAX");
   }
   return shape;
 }
@@ -1712,11 +1709,11 @@ static void detect_dense_column_metadata(parse_state_t<i_t, f_t>& state,
 }
 
 template <typename i_t, typename f_t>
-static std::vector<i_t> build_csr_row_offsets(parse_state_t<i_t, f_t>& state,
-                                              const std::vector<chunk_result_t>& chunks,
-                                              const column_merge_shape_t<i_t>& shape)
+static std::vector<int64_t> build_csr_row_offsets(parse_state_t<i_t, f_t>& state,
+                                                  const std::vector<chunk_result_t>& chunks,
+                                                  const column_merge_shape_t<i_t>& shape)
 {
-  std::vector<i_t> global_row_counts((size_t)shape.n_rows, 0);
+  std::vector<int64_t> global_row_counts((size_t)shape.n_rows, 0);
   {
     scoped_timer_t timer("columns_sum_row_counts");
     for (int t = 0; t < shape.num_chunks; t++) {
@@ -1726,7 +1723,7 @@ static std::vector<i_t> build_csr_row_offsets(parse_state_t<i_t, f_t>& state,
         size_t row_base    = block.block_id * COLUMN_ROW_COUNT_BLOCK_ROWS;
         size_t block_limit = std::min(COLUMN_ROW_COUNT_BLOCK_ROWS, (size_t)shape.n_rows - row_base);
         for (size_t local = 0; local < block_limit; ++local) {
-          global_row_counts[row_base + local] += (i_t)block_counts[local];
+          global_row_counts[row_base + local] += block_counts[local];
         }
       }
     }
@@ -1746,11 +1743,11 @@ static std::vector<i_t> build_csr_row_offsets(parse_state_t<i_t, f_t>& state,
 template <typename i_t>
 static void convert_counts_to_write_positions(std::vector<chunk_result_t>& chunks,
                                               const column_merge_shape_t<i_t>& shape,
-                                              const std::vector<i_t>& row_offsets,
-                                              std::vector<i_t>& global_row_counts)
+                                              const std::vector<int64_t>& row_offsets,
+                                              std::vector<int64_t>& global_row_counts)
 {
   scoped_timer_t timer("columns_counts_to_write_positions");
-  std::fill(global_row_counts.begin(), global_row_counts.end(), i_t{0});
+  std::fill(global_row_counts.begin(), global_row_counts.end(), int64_t{0});
   for (int t = 0; t < shape.num_chunks; t++) {
     for (auto& block : chunks[(size_t)t].row_count_blocks) {
       int64_t* block_counts = chunks[(size_t)t].row_count_storage.data() + block.storage_offset;
@@ -1760,9 +1757,8 @@ static void convert_counts_to_write_positions(std::vector<chunk_result_t>& chunk
         int64_t count = block_counts[local];
         if (count == 0) continue;
         size_t row          = row_base + local;
-        i_t pos             = row_offsets[row] + global_row_counts[row];
-        block_counts[local] = (int64_t)pos;
-        global_row_counts[row] += (i_t)count;
+        block_counts[local] = row_offsets[row] + global_row_counts[row];
+        global_row_counts[row] += count;
       }
     }
   }
@@ -1852,7 +1848,7 @@ static void scatter_column_chunks_to_csr(parse_state_t<i_t, f_t>& state,
           int32_t block_pos          = chunk.row_count_block_dir[block_id];
           row_count_block_t& block   = chunk.row_count_blocks[(size_t)block_pos];
           int64_t& write_pos         = chunk.row_count_storage[block.storage_offset + local];
-          i_t dest                   = (i_t)write_pos++;
+          int64_t dest               = write_pos++;
           state.temp_A[dest]         = (f_t)chunk.values[idx];
           state.temp_A_indices[dest] = global_col;
         }
@@ -1983,7 +1979,7 @@ static void merge_chunk_results_to_csr(parse_state_t<i_t, f_t>& state,
   assign_column_objective_entries(state, chunks, shape);
 
   state.problem.n_vars_ = (i_t)shape.total_cols;
-  state.problem.nnz_    = (i_t)shape.total_nnz;
+  state.problem.nnz_    = static_cast<int64_t>(shape.total_nnz);
 }
 
 template <typename i_t, typename f_t>
@@ -3220,7 +3216,7 @@ static void finalize_qcmatrix_constraints(parse_state_t<i_t, f_t>& state)
 
   std::vector<f_t> new_A;
   std::vector<i_t> new_A_indices;
-  std::vector<i_t> new_A_offsets;
+  std::vector<int64_t> new_A_offsets;
   std::vector<f_t> new_b;
   std::vector<f_t> new_clb;
   std::vector<f_t> new_cub;
@@ -3245,7 +3241,7 @@ static void finalize_qcmatrix_constraints(parse_state_t<i_t, f_t>& state)
     new_A_indices.insert(new_A_indices.end(),
                          state.problem.A_indices_.begin() + begin,
                          state.problem.A_indices_.begin() + end);
-    new_A_offsets.push_back((i_t)new_A.size());
+    new_A_offsets.push_back(static_cast<int64_t>(new_A.size()));
     new_b.push_back(state.problem.b_[row]);
     new_clb.push_back(state.problem.constraint_lower_bounds_[row]);
     new_cub.push_back(state.problem.constraint_upper_bounds_[row]);
@@ -3262,7 +3258,7 @@ static void finalize_qcmatrix_constraints(parse_state_t<i_t, f_t>& state)
   state.problem.row_names_               = std::move(new_row_names);
   state.problem.row_types_               = std::move(new_row_types);
   state.problem.n_constraints_           = (i_t)state.problem.b_.size();
-  state.problem.nnz_                     = (i_t)state.problem.A_.size();
+  state.problem.nnz_                     = static_cast<int64_t>(state.problem.A_.size());
 }
 
 template <typename i_t, typename f_t>

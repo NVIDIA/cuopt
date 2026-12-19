@@ -14,7 +14,7 @@ namespace cuopt::mathematical_optimization::pdlp {
 // Non-owning view of a host CSR matrix (A or A_t).
 template <typename i_t, typename f_t>
 struct csr_host_view_t {
-  std::span<const i_t> row_offsets{};
+  std::span<const int64_t> row_offsets{};
   std::span<const i_t> col_indices{};
   std::span<const f_t> values{};  // optional; unused by topology-only partitioners
   i_t num_rows{0};
