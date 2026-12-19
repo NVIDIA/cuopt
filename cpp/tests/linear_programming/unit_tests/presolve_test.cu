@@ -35,9 +35,10 @@
 namespace cuopt::mathematical_optimization::test {
 
 // Helper function to compute constraint residuals for the original problem
+template <typename offset_t>
 static void compute_constraint_residuals(const std::vector<double>& coefficients,
                                          const std::vector<int>& indices,
-                                         const std::vector<int>& offsets,
+                                         const std::vector<offset_t>& offsets,
                                          const std::vector<double>& solution,
                                          std::vector<double>& residuals)
 {
@@ -46,7 +47,7 @@ static void compute_constraint_residuals(const std::vector<double>& coefficients
   // CSR SpMV: A * x
   for (size_t i = 0; i < n_constraints; ++i) {
     residuals[i] = 0.0;
-    for (int j = offsets[i]; j < offsets[i + 1]; ++j) {
+    for (auto j = offsets[i]; j < offsets[i + 1]; ++j) {
       residuals[i] += coefficients[j] * solution[indices[j]];
     }
   }

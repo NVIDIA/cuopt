@@ -58,8 +58,8 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
  * op_problem.initial_primal/dual_solution
  *
  * @tparam i_t Data type of the solver's indexes
- * @tparam index_t Data type of the model's indexes; may be wider than i_t, in which case only
- * multi-GPU PDLP is supported
+ * @tparam index_t Data type of the model's indexes. A 64-bit MPS model supports PSLP presolve
+ * and can be solved on one GPU or with multi-GPU PDLP.
  * @tparam f_t Data type of the variables and their weights in the equations
  *
  * @param[in] handle_ptr  A raft::handle_t object with its corresponding CUDA stream.

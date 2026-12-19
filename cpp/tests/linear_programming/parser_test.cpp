@@ -110,7 +110,7 @@ double a_entry(const mps_data_model_t<int, double>& m, int row, int col)
   const auto& offsets = m.get_constraint_matrix_offsets();
   const auto& indices = m.get_constraint_matrix_indices();
   const auto& values  = m.get_constraint_matrix_values();
-  for (int k = offsets[row]; k < offsets[row + 1]; ++k) {
+  for (auto k = offsets[row]; k < offsets[row + 1]; ++k) {
     if (indices[k] == col) return values[k];
   }
   return 0.0;

@@ -126,7 +126,8 @@ static simplex::user_problem_t<i_t, f_t> cuopt_problem_to_user_problem(
   csr_matrix_t<i_t, f_t> csr_A(m, n, nz);
   csr_A.x = std::vector<f_t>(cuopt::host_copy(model.coefficients, handle_ptr->get_stream()));
   csr_A.j = std::vector<i_t>(cuopt::host_copy(model.variables, handle_ptr->get_stream()));
-  csr_A.row_start = std::vector<i_t>(cuopt::host_copy(model.offsets, handle_ptr->get_stream()));
+  const auto host_offsets = cuopt::host_copy(model.offsets, handle_ptr->get_stream());
+  csr_A.row_start.assign(host_offsets.begin(), host_offsets.end());
 
   user_problem.rhs.resize(m);
   user_problem.row_sense.resize(m);
@@ -218,9 +219,12 @@ static simplex::user_problem_t<i_t, f_t> cuopt_optimization_problem_to_user_prob
   raft::common::nvtx::range fun_scope("QCQP: cuopt_optimization_problem_to_user_problem");
   simplex::user_problem_t<i_t, f_t> user_problem(handle_ptr);
 
-  i_t const m  = model.get_n_constraints();
-  i_t const n  = model.get_n_variables();
-  i_t const nz = model.get_nnz();
+  i_t const m = model.get_n_constraints();
+  i_t const n = model.get_n_variables();
+  cuopt_expects(model.get_nnz() <= std::numeric_limits<i_t>::max(),
+                error_type_t::ValidationError,
+                "The QCQP solver requires a 32-bit nonzero count");
+  const auto nz = static_cast<i_t>(model.get_nnz());
 
   user_problem.num_rows  = m;
   user_problem.num_cols  = n;
@@ -350,9 +354,10 @@ void translate_to_crossover_problem(const mip::problem_t<i_t, f_t>& problem,
   std::vector<f_t> pdlp_objective = cuopt::host_copy(problem.objective_coefficients, stream);
 
   csr_matrix_t<i_t, f_t> csr_A(problem.n_constraints, problem.n_variables, problem.nnz);
-  csr_A.x         = std::vector<f_t>(cuopt::host_copy(problem.coefficients, stream));
-  csr_A.j         = std::vector<i_t>(cuopt::host_copy(problem.variables, stream));
-  csr_A.row_start = std::vector<i_t>(cuopt::host_copy(problem.offsets, stream));
+  csr_A.x                 = std::vector<f_t>(cuopt::host_copy(problem.coefficients, stream));
+  csr_A.j                 = std::vector<i_t>(cuopt::host_copy(problem.variables, stream));
+  const auto host_offsets = cuopt::host_copy(problem.offsets, stream);
+  csr_A.row_start.assign(host_offsets.begin(), host_offsets.end());
 
   stream.sync();
   CUOPT_LOG_DEBUG("Converting to compressed column");

@@ -20,6 +20,10 @@ template <typename i_t, typename f_t>
 class problem_t;
 }  // namespace mip
 
+template <typename i_t, typename index_t, typename f_t>
+optimization_problem_t<i_t, f_t> upload_mps_data_model(
+  raft::handle_t const* handle_ptr, const io::mps_data_model_t<index_t, f_t>& data_model);
+
 template <typename i_t, typename f_t>
 cuopt::mathematical_optimization::optimization_problem_t<i_t, f_t>
 mps_data_model_to_optimization_problem(

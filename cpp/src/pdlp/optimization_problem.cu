@@ -49,8 +49,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 
 namespace cuopt::mathematical_optimization {
 
@@ -149,22 +151,63 @@ void optimization_problem_t<i_t, f_t>::set_csr_constraint_matrix(const f_t* A_va
                                                                  const i_t* A_offsets,
                                                                  i_t size_offsets)
 {
-  if (size_values != 0) {
-    cuopt_expects(A_values != nullptr, error_type_t::ValidationError, "A_values cannot be null");
-  }
-  A_.resize(size_values, stream_view_);
-  raft::copy(A_.data(), A_values, size_values, stream_view_);
-
-  if (size_indices != 0) {
-    cuopt_expects(A_indices != nullptr, error_type_t::ValidationError, "A_indices cannot be null");
-  }
-  A_indices_.resize(size_indices, stream_view_);
-  raft::copy(A_indices_.data(), A_indices, size_indices, stream_view_);
-
-  cuopt_expects(A_offsets != nullptr, error_type_t::ValidationError, "A_offsets cannot be null");
+  cuopt_expects(size_values >= 0 && size_indices >= 0 && size_offsets >= 0 && A_offsets != nullptr,
+                error_type_t::ValidationError,
+                "Invalid CSR sizes or offsets");
+  set_csr_entries(A_values, size_values, A_indices, size_indices);
   A_offsets_.resize(size_offsets, stream_view_);
-  raft::copy(A_offsets_.data(), A_offsets, size_offsets, stream_view_);
+  if (size_offsets != 0) {
+    rmm::device_uvector<i_t> offsets(size_offsets, stream_view_);
+    raft::copy(offsets.data(), A_offsets, size_offsets, stream_view_);
+    thrust::copy(
+      rmm::exec_policy(stream_view_), offsets.begin(), offsets.end(), A_offsets_.begin());
+  }
   n_constraints_ = size_offsets == 0 ? 0 : size_offsets - 1;
+}
+
+template <typename i_t, typename f_t>
+void optimization_problem_t<i_t, f_t>::set_csr_entries(const f_t* values,
+                                                       size_t num_values,
+                                                       const i_t* indices,
+                                                       size_t num_indices)
+{
+  cuopt_expects(
+    num_values == 0 || values != nullptr, error_type_t::ValidationError, "A_values cannot be null");
+  cuopt_expects(num_indices == 0 || indices != nullptr,
+                error_type_t::ValidationError,
+                "A_indices cannot be null");
+  A_.resize(num_values, stream_view_);
+  A_indices_.resize(num_indices, stream_view_);
+  if (num_values != 0) { raft::copy(A_.data(), values, num_values, stream_view_); }
+  if (num_indices != 0) { raft::copy(A_indices_.data(), indices, num_indices, stream_view_); }
+}
+
+template <typename i_t, typename f_t>
+void optimization_problem_t<i_t, f_t>::set_csr_constraint_matrix_64(const f_t* A_values,
+                                                                    int64_t size_values,
+                                                                    const i_t* A_indices,
+                                                                    int64_t size_indices,
+                                                                    const int64_t* A_offsets,
+                                                                    int64_t size_offsets)
+{
+  constexpr auto max_entries =
+    std::numeric_limits<size_t>::max() / std::max(sizeof(f_t), sizeof(i_t));
+  cuopt_expects(size_values >= 0 && std::cmp_less_equal(size_values, max_entries),
+                error_type_t::ValidationError,
+                "Invalid CSR nonzero count");
+  cuopt_expects(size_indices == size_values,
+                error_type_t::ValidationError,
+                "CSR values and indices must have the same count");
+  cuopt_expects(size_offsets >= 0 && size_offsets <= std::numeric_limits<i_t>::max() &&
+                  (size_offsets == 0 || A_offsets != nullptr),
+                error_type_t::ValidationError,
+                "Invalid CSR row offsets");
+  const auto entry_count  = static_cast<size_t>(size_values);
+  const auto offset_count = static_cast<size_t>(size_offsets);
+  set_csr_entries(A_values, entry_count, A_indices, entry_count);
+  A_offsets_.resize(offset_count, stream_view_);
+  if (offset_count != 0) { raft::copy(A_offsets_.data(), A_offsets, offset_count, stream_view_); }
+  n_constraints_ = size_offsets == 0 ? 0 : static_cast<i_t>(size_offsets - 1);
 }
 
 template <typename i_t, typename f_t>
@@ -437,9 +480,9 @@ i_t optimization_problem_t<i_t, f_t>::get_n_constraints() const
 }
 
 template <typename i_t, typename f_t>
-i_t optimization_problem_t<i_t, f_t>::get_nnz() const
+int64_t optimization_problem_t<i_t, f_t>::get_nnz() const
 {
-  return A_.size();
+  return static_cast<int64_t>(A_.size());
 }
 
 template <typename i_t, typename f_t>
@@ -477,14 +520,14 @@ rmm::device_uvector<i_t>& optimization_problem_t<i_t, f_t>::get_constraint_matri
 }
 
 template <typename i_t, typename f_t>
-const rmm::device_uvector<i_t>& optimization_problem_t<i_t, f_t>::get_constraint_matrix_offsets()
-  const
+const rmm::device_uvector<int64_t>&
+optimization_problem_t<i_t, f_t>::get_constraint_matrix_offsets() const
 {
   return A_offsets_;
 }
 
 template <typename i_t, typename f_t>
-rmm::device_uvector<i_t>& optimization_problem_t<i_t, f_t>::get_constraint_matrix_offsets()
+rmm::device_uvector<int64_t>& optimization_problem_t<i_t, f_t>::get_constraint_matrix_offsets()
 {
   return A_offsets_;
 }
@@ -720,10 +763,16 @@ std::vector<i_t> optimization_problem_t<i_t, f_t>::get_constraint_matrix_indices
 template <typename i_t, typename f_t>
 std::vector<i_t> optimization_problem_t<i_t, f_t>::get_constraint_matrix_offsets_host() const
 {
-  std::vector<i_t> host_data(A_offsets_.size());
-  raft::copy(host_data.data(), A_offsets_.data(), A_offsets_.size(), stream_view_);
-  handle_ptr_->sync_stream();
-  return host_data;
+  const auto offsets = cuopt::host_copy(A_offsets_, stream_view_);
+  std::vector<i_t> result;
+  result.reserve(offsets.size());
+  for (const auto offset : offsets) {
+    cuopt_expects(offset >= 0 && offset <= std::numeric_limits<i_t>::max(),
+                  error_type_t::ValidationError,
+                  "This operation requires 32-bit CSR row offsets");
+    result.push_back(static_cast<i_t>(offset));
+  }
+  return result;
 }
 
 template <typename i_t, typename f_t>
@@ -821,8 +870,8 @@ typename optimization_problem_t<i_t, f_t>::view_t optimization_problem_t<i_t, f_
                                            get_constraint_matrix_values().size()};
   v.A_indices     = raft::device_span<const i_t>{get_constraint_matrix_indices().data(),
                                                  get_constraint_matrix_indices().size()};
-  v.A_offsets     = raft::device_span<const i_t>{get_constraint_matrix_offsets().data(),
-                                                 get_constraint_matrix_offsets().size()};
+  v.A_offsets     = raft::device_span<const int64_t>{get_constraint_matrix_offsets().data(),
+                                                     get_constraint_matrix_offsets().size()};
   v.b =
     raft::device_span<const f_t>{get_constraint_bounds().data(), get_constraint_bounds().size()};
   v.c                     = raft::device_span<const f_t>{get_objective_coefficients().data(),
@@ -857,7 +906,7 @@ void optimization_problem_t<i_t, f_t>::write_to_file(const std::string& file_pat
   auto stream                    = handle_ptr_->get_stream();
   auto constraint_matrix_values  = cuopt::host_copy(get_constraint_matrix_values(), stream);
   auto constraint_matrix_indices = cuopt::host_copy(get_constraint_matrix_indices(), stream);
-  auto constraint_matrix_offsets = cuopt::host_copy(get_constraint_matrix_offsets(), stream);
+  auto constraint_matrix_offsets = get_constraint_matrix_offsets_host();
   auto constraint_bounds         = cuopt::host_copy(get_constraint_bounds(), stream);
   auto objective_coefficients    = cuopt::host_copy(get_objective_coefficients(), stream);
   auto variable_lower_bounds     = cuopt::host_copy(get_variable_lower_bounds(), stream);
@@ -1067,16 +1116,17 @@ void optimization_problem_t<i_t, f_t>::print_scaling_information() const
  * @return true if matrices are equivalent under the given permutations
  */
 template <typename i_t, typename f_t>
-static bool csr_matrices_equivalent_with_permutation(const rmm::device_uvector<i_t>& this_offsets,
-                                                     const rmm::device_uvector<i_t>& this_indices,
-                                                     const rmm::device_uvector<f_t>& this_values,
-                                                     const rmm::device_uvector<i_t>& other_offsets,
-                                                     const rmm::device_uvector<i_t>& other_indices,
-                                                     const rmm::device_uvector<f_t>& other_values,
-                                                     const rmm::device_uvector<i_t>& d_row_perm_inv,
-                                                     const rmm::device_uvector<i_t>& d_col_perm_inv,
-                                                     i_t n_cols,
-                                                     cuda::stream_ref stream)
+static bool csr_matrices_equivalent_with_permutation(
+  const rmm::device_uvector<int64_t>& this_offsets,
+  const rmm::device_uvector<i_t>& this_indices,
+  const rmm::device_uvector<f_t>& this_values,
+  const rmm::device_uvector<int64_t>& other_offsets,
+  const rmm::device_uvector<i_t>& other_indices,
+  const rmm::device_uvector<f_t>& other_values,
+  const rmm::device_uvector<i_t>& d_row_perm_inv,
+  const rmm::device_uvector<i_t>& d_col_perm_inv,
+  i_t n_cols,
+  cuda::stream_ref stream)
 {
   const i_t nnz = static_cast<i_t>(this_values.size());
   if (nnz != static_cast<i_t>(other_values.size())) { return false; }
@@ -1496,22 +1546,23 @@ template <typename i_t, typename f_t>
 void optimization_problem_t<i_t, f_t>::copy_constraint_matrix_to_host(
   f_t* values, i_t* indices, i_t* offsets, i_t num_values, i_t num_indices, i_t num_offsets) const
 {
-  cuopt_expects(values != nullptr && num_values >= 0 && num_values <= static_cast<i_t>(A_.size()),
-                error_type_t::ValidationError,
-                "copy_constraint_matrix_to_host: null values or invalid size");
   cuopt_expects(
-    indices != nullptr && num_indices >= 0 && num_indices <= static_cast<i_t>(A_indices_.size()),
+    values != nullptr && num_values >= 0 && static_cast<size_t>(num_values) <= A_.size(),
+    error_type_t::ValidationError,
+    "copy_constraint_matrix_to_host: null values or invalid size");
+  cuopt_expects(
+    indices != nullptr && num_indices >= 0 && static_cast<size_t>(num_indices) <= A_indices_.size(),
     error_type_t::ValidationError,
     "copy_constraint_matrix_to_host: null indices or invalid size");
   cuopt_expects(
-    offsets != nullptr && num_offsets >= 0 && num_offsets <= static_cast<i_t>(A_offsets_.size()),
+    offsets != nullptr && num_offsets >= 0 && static_cast<size_t>(num_offsets) <= A_offsets_.size(),
     error_type_t::ValidationError,
     "copy_constraint_matrix_to_host: null offsets or invalid size");
   RAFT_CUDA_TRY(cudaMemcpy(values, A_.data(), num_values * sizeof(f_t), cudaMemcpyDeviceToHost));
   RAFT_CUDA_TRY(
     cudaMemcpy(indices, A_indices_.data(), num_indices * sizeof(i_t), cudaMemcpyDeviceToHost));
-  RAFT_CUDA_TRY(
-    cudaMemcpy(offsets, A_offsets_.data(), num_offsets * sizeof(i_t), cudaMemcpyDeviceToHost));
+  const auto host_offsets = get_constraint_matrix_offsets_host();
+  std::copy_n(host_offsets.begin(), num_offsets, offsets);
 }
 
 template <typename i_t, typename f_t>
@@ -1629,12 +1680,12 @@ optimization_problem_t<i_t, other_f_t> optimization_problem_t<i_t, f_t>::convert
 
   if (A_.size() > 0) {
     auto other_A = gpu_cast<f_t, other_f_t>(A_, stream);
-    other.set_csr_constraint_matrix(other_A.data(),
-                                    static_cast<i_t>(other_A.size()),
-                                    A_indices_.data(),
-                                    static_cast<i_t>(A_indices_.size()),
-                                    A_offsets_.data(),
-                                    static_cast<i_t>(A_offsets_.size()));
+    other.set_csr_constraint_matrix_64(other_A.data(),
+                                       static_cast<int64_t>(other_A.size()),
+                                       A_indices_.data(),
+                                       static_cast<int64_t>(A_indices_.size()),
+                                       A_offsets_.data(),
+                                       static_cast<int64_t>(A_offsets_.size()));
     stream_view_.sync();
   }
 

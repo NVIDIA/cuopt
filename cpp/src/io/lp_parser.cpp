@@ -1323,7 +1323,7 @@ void finalize_problem(mps_data_model_t<i_t, f_t>& problem, lp_parser_t<i_t, f_t>
   if (static_cast<i_t>(parser.var_types.size()) < n_vars) parser.var_types.resize(n_vars, 'C');
 
   // Flatten the ragged A_indices / A_values into a single CSR.
-  std::vector<i_t> offsets;
+  std::vector<int64_t> offsets;
   std::vector<i_t> indices;
   std::vector<f_t> values;
   offsets.reserve(n_rows + 1);
@@ -1333,7 +1333,7 @@ void finalize_problem(mps_data_model_t<i_t, f_t>& problem, lp_parser_t<i_t, f_t>
       indices.push_back(idx);
     for (f_t v : parser.A_values[i])
       values.push_back(v);
-    offsets.push_back(static_cast<i_t>(values.size()));
+    offsets.push_back(static_cast<int64_t>(values.size()));
   }
   problem.set_csr_constraint_matrix(values, indices, offsets);
 

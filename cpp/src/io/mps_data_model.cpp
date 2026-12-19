@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <utility>
 
@@ -21,13 +22,23 @@ namespace cuopt::mathematical_optimization::io {
 template <typename i_t, typename f_t>
 void mps_data_model_t<i_t, f_t>::set_csr_constraint_matrix(std::span<const f_t> A_values,
                                                            std::span<const i_t> A_indices,
-                                                           std::span<const i_t> A_offsets)
+                                                           std::span<const int64_t> A_offsets)
 {
   mps_parser_expects(
     !A_offsets.empty(), error_type_t::ValidationError, "A_offsets cannot be empty");
   A_.assign(A_values.begin(), A_values.end());
   A_indices_.assign(A_indices.begin(), A_indices.end());
   A_offsets_.assign(A_offsets.begin(), A_offsets.end());
+}
+
+template <typename i_t, typename f_t>
+void mps_data_model_t<i_t, f_t>::set_csr_constraint_matrix(std::span<const f_t> A_values,
+                                                           std::span<const i_t> A_indices,
+                                                           std::span<const i_t> A_offsets)
+  requires(!std::is_same_v<i_t, int64_t>)
+{
+  const std::vector<int64_t> offsets(A_offsets.begin(), A_offsets.end());
+  set_csr_constraint_matrix(A_values, A_indices, offsets);
 }
 
 template <typename i_t, typename f_t>
@@ -233,13 +244,13 @@ std::vector<i_t>& mps_data_model_t<i_t, f_t>::get_constraint_matrix_indices()
 }
 
 template <typename i_t, typename f_t>
-const std::vector<i_t>& mps_data_model_t<i_t, f_t>::get_constraint_matrix_offsets() const
+const std::vector<int64_t>& mps_data_model_t<i_t, f_t>::get_constraint_matrix_offsets() const
 {
   return A_offsets_;
 }
 
 template <typename i_t, typename f_t>
-std::vector<i_t>& mps_data_model_t<i_t, f_t>::get_constraint_matrix_offsets()
+std::vector<int64_t>& mps_data_model_t<i_t, f_t>::get_constraint_matrix_offsets()
 {
   return A_offsets_;
 }
@@ -401,9 +412,20 @@ i_t mps_data_model_t<i_t, f_t>::get_n_constraints() const
 }
 
 template <typename i_t, typename f_t>
-i_t mps_data_model_t<i_t, f_t>::get_nnz() const
+int64_t mps_data_model_t<i_t, f_t>::get_nnz() const
 {
   return A_.size();
+}
+
+template <typename i_t, typename f_t>
+std::vector<i_t> mps_data_model_t<i_t, f_t>::get_narrow_constraint_matrix_offsets() const
+{
+  mps_parser_expects(get_nnz() <= std::numeric_limits<i_t>::max() &&
+                       A_offsets_.size() <= static_cast<size_t>(std::numeric_limits<i_t>::max()) &&
+                       (A_offsets_.empty() || std::in_range<i_t>(A_offsets_.back())),
+                     error_type_t::ValidationError,
+                     "This interface requires CSR offsets and counts that fit the index type");
+  return {A_offsets_.begin(), A_offsets_.end()};
 }
 
 // QPS-specific getter implementations

@@ -158,18 +158,20 @@ void populate_from_mps_data_model(optimization_problem_interface_t<i_t, f_t>* pr
 
   const auto& A_offsets = data_model.get_constraint_matrix_offsets();
   if (!A_offsets.empty() && A_offsets.size() > static_cast<size_t>(n_constraints)) {
-    i_t n_nonzeros = A_offsets[n_constraints];
-    if (n_nonzeros > 0) {
-      problem->set_csr_constraint_matrix(data_model.get_constraint_matrix_values().data(),
-                                         n_nonzeros,
-                                         data_model.get_constraint_matrix_indices().data(),
-                                         n_nonzeros,
-                                         A_offsets.data(),
-                                         n_constraints + 1);
+    const int64_t n_nonzeros = data_model.get_nnz();
+    const auto* values       = data_model.get_constraint_matrix_values().data();
+    const auto* indices      = data_model.get_constraint_matrix_indices().data();
+    if (auto* gpu_problem = dynamic_cast<optimization_problem_t<i_t, f_t>*>(problem)) {
+      gpu_problem->set_csr_constraint_matrix_64(
+        values, n_nonzeros, indices, n_nonzeros, A_offsets.data(), A_offsets.size());
     } else {
-      // Set empty constraint matrix
-      std::vector<i_t> offsets(1, 0);
-      problem->set_csr_constraint_matrix(nullptr, 0, nullptr, 0, offsets.data(), 1);
+      const auto offsets = data_model.get_narrow_constraint_matrix_offsets();
+      problem->set_csr_constraint_matrix(values,
+                                         static_cast<i_t>(n_nonzeros),
+                                         indices,
+                                         static_cast<i_t>(n_nonzeros),
+                                         offsets.data(),
+                                         static_cast<i_t>(offsets.size()));
     }
   }
 

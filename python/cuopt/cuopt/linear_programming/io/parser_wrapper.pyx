@@ -11,7 +11,7 @@ from cuopt.linear_programming.io.utilities import (
     catch_io_exception,
 )
 
-from libc.stdint cimport uintptr_t
+from libc.stdint cimport int64_t, uintptr_t
 from libcpp.memory cimport unique_ptr
 from libcpp.string cimport string
 from libcpp.utility cimport move
@@ -33,6 +33,9 @@ def type_cast(np_obj, np_type, name):
 # Copies the C++ data model behind `dm` into the Python-side `data_model`.
 # Copies every field on mps_data_model_t into the Python DataModel.
 cdef _marshal_data_model(mps_data_model_t[int, double]* dm, data_model):
+    if dm.A_.size() > np.iinfo(np.int32).max:
+        raise ValueError("The Python DataModel requires a 32-bit nonzero count")
+
     A_values_data = dm.A_.data()
     A_values_size = dm.A_.size()
     cdef double[:] A_values_ = <double[:A_values_size]>A_values_data
@@ -45,8 +48,8 @@ cdef _marshal_data_model(mps_data_model_t[int, double]* dm, data_model):
 
     A_offsets_data = dm.A_offsets_.data()
     A_offsets_size = dm.A_offsets_.size()
-    cdef int[:] A_offsets_ = <int[:A_offsets_size]>A_offsets_data
-    A_offsets = np.asarray(A_offsets_).copy()
+    cdef int64_t[:] A_offsets_ = <int64_t[:A_offsets_size]>A_offsets_data
+    A_offsets = np.asarray(A_offsets_, dtype=np.int32)
 
     b_data = dm.b_.data()
     b_size = dm.b_.size()

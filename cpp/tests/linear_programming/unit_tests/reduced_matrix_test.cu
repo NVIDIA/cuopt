@@ -128,7 +128,7 @@ void expect_optimal_solution(const io::mps_data_model_t<int, double>& model,
   for (size_t row = 0; row + 1 < offsets.size(); ++row) {
     SCOPED_TRACE(row);
     double activity = 0.0;
-    for (int k = offsets[row]; k < offsets[row + 1]; ++k) {
+    for (auto k = offsets[row]; k < offsets[row + 1]; ++k) {
       activity += values[k] * primal[columns[k]];
     }
     EXPECT_GE(activity, model.get_constraint_lower_bounds()[row] - tolerance);

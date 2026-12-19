@@ -30,7 +30,7 @@ void problem_checking_t<i_t, f_t>::check_csr_representation(
                 "A_index and A_values must have same sizes.");
 
   // Check offset values
-  const i_t first_value = op_problem.get_constraint_matrix_offsets().front_element(
+  const auto first_value = op_problem.get_constraint_matrix_offsets().front_element(
     op_problem.get_handle_ptr()->get_stream());
   cuopt_expects(
     first_value == 0, error_type_t::ValidationError, "A_offsets first value should be 0.");

@@ -42,11 +42,11 @@ std::pair<i_t, i_t> get_id_range(const std::vector<i_t>& bin_offsets,
 
 template <typename i_t>
 struct calc_blocks_per_item_t {
-  calc_blocks_per_item_t(raft::device_span<const i_t> offsets_, i_t work_per_block_)
+  calc_blocks_per_item_t(raft::device_span<const int64_t> offsets_, i_t work_per_block_)
     : offsets(offsets_), work_per_block(work_per_block_)
   {
   }
-  raft::device_span<const i_t> offsets;
+  raft::device_span<const int64_t> offsets;
   i_t work_per_block;
   __device__ __forceinline__ i_t operator()(i_t item_id) const
   {
@@ -57,14 +57,14 @@ struct calc_blocks_per_item_t {
 
 template <typename i_t>
 struct heavy_vertex_meta_t {
-  heavy_vertex_meta_t(raft::device_span<const i_t> offsets_,
+  heavy_vertex_meta_t(raft::device_span<const int64_t> offsets_,
                       raft::device_span<i_t> vertex_id_,
                       raft::device_span<i_t> pseudo_block_id_)
     : offsets(offsets_), vertex_id(vertex_id_), pseudo_block_id(pseudo_block_id_)
   {
   }
 
-  raft::device_span<const i_t> offsets;
+  raft::device_span<const int64_t> offsets;
   raft::device_span<i_t> vertex_id;
   raft::device_span<i_t> pseudo_block_id;
 
@@ -86,7 +86,7 @@ i_t create_heavy_item_block_segments(cuda::stream_ref stream,
                                      rmm::device_uvector<i_t>& item_block_segments,
                                      const i_t heavy_degree_cutoff,
                                      const std::vector<i_t>& bin_offsets,
-                                     rmm::device_uvector<i_t> const& offsets)
+                                     rmm::device_uvector<int64_t> const& offsets)
 {
   // TODO : assert that bin_offsets.back() == offsets.size() - 1
   auto heavy_id_beg   = bin_offsets[ceil_log_2(heavy_degree_cutoff)];

@@ -113,7 +113,7 @@ struct host_problem_t {
   i_t n_constraints{0};
   std::vector<f_t> csr_values;
   std::vector<i_t> csr_cols;
-  std::vector<i_t> csr_offsets;
+  std::vector<int64_t> csr_offsets;
   std::vector<f_t> row_lb;
   std::vector<f_t> row_ub;
   std::vector<f_t> obj;
@@ -159,7 +159,7 @@ bool arcflow_accepts_profile(
 {
   p = arcflow_profile_t<i_t, f_t>(h.n_variables, h.n_constraints);
   for (i_t r = 0; r < h.n_constraints; ++r) {
-    for (i_t k = h.csr_offsets[r]; k < h.csr_offsets[r + 1]; ++k) {
+    for (int64_t k = h.csr_offsets[r]; k < h.csr_offsets[r + 1]; ++k) {
       const i_t col = h.csr_cols[k];
       cuopt_assert(col >= 0 && col < h.n_variables, "Column index out of range");
       if (++p.col_entries[col] > arcflow_max_col_entries) { return false; }
@@ -344,7 +344,7 @@ bool build_structure(const host_problem_t<i_t, f_t>& h,
 
   std::vector<column_incidence_t<i_t>> columns(h.n_variables);
   for (i_t r = 0; r < h.n_constraints; ++r) {
-    for (i_t k = h.csr_offsets[r]; k < h.csr_offsets[r + 1]; ++k) {
+    for (int64_t k = h.csr_offsets[r]; k < h.csr_offsets[r + 1]; ++k) {
       const i_t j = h.csr_cols[k];
       cuopt_assert(j >= 0 && j < h.n_variables, "Column index out of range");
       auto& column   = columns[j];

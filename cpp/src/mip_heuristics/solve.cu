@@ -70,6 +70,7 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <sstream>
 
@@ -672,11 +673,11 @@ mip_solution_t<i_t, f_t> solve_mip_helper(
     }
 
     CUOPT_LOG_INFO(
-      "Solving a problem with %d constraints, %d variables (%d integers), and %d nonzeros",
+      "Solving a problem with %d constraints, %d variables (%d integers), and %lld nonzeros",
       op_problem.get_n_constraints(),
       op_problem.get_n_variables(),
       op_problem.get_n_integers(),
-      op_problem.get_nnz());
+      static_cast<long long>(op_problem.get_nnz()));
 
     op_problem.print_scaling_information();
 
@@ -780,11 +781,11 @@ mip_solution_t<i_t, f_t> solve_mip_helper(
       // What the round cap actually bought, logged here rather than inferred from the probing stage
       // so it is still recorded when the run never gets that far.
       CUOPT_LOG_DEBUG(
-        "PRESOLVE_PAPILO_REDUCED nvars=%d ncons=%d nnz=%d nint=%d nbin=%d from_nvars=%.0f "
+        "PRESOLVE_PAPILO_REDUCED nvars=%d ncons=%d nnz=%lld nint=%d nbin=%d from_nvars=%.0f "
         "from_ncons=%.0f from_nnz=%.0f",
         problem.n_variables,
         problem.n_constraints,
-        problem.nnz,
+        static_cast<long long>(problem.nnz),
         problem.n_integer_vars,
         problem.n_binary_vars,
         papilo_features.n_vars,
@@ -1044,6 +1045,9 @@ mip_solution_t<i_t, f_t> solve_mip(optimization_problem_t<i_t, f_t>& op_problem,
 
   // catch problem representation troubles early
   try {
+    cuopt_expects(op_problem.get_nnz() <= std::numeric_limits<i_t>::max(),
+                  error_type_t::ValidationError,
+                  "The MIP solver requires a 32-bit nonzero count");
     problem_checking_t<i_t, f_t>::check_problem_representation(op_problem);
   } catch (const cuopt::logic_error& e) {
     CUOPT_LOG_ERROR("Error in solve_mip: %s", e.what());

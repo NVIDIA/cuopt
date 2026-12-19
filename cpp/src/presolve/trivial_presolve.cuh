@@ -120,7 +120,7 @@ void update_from_csr(problem_t<i_t, f_t>& pb, bool remap_cache_ids)
                      pb.offsets.begin(),
                      thrust::counting_iterator<i_t>(0),
                      cnst.begin(),
-                     non_zero_degree_t{make_span(pb.offsets)});
+                     non_zero_degree_t<i_t>{make_span(pb.offsets)});
   thrust::inclusive_scan(handle_ptr->get_thrust_policy(),
                          cnst.begin(),
                          cnst.end(),

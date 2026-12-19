@@ -77,7 +77,11 @@ class mps_data_model_t {
    */
   void set_csr_constraint_matrix(std::span<const f_t> A_values,
                                  std::span<const i_t> A_indices,
-                                 std::span<const i_t> A_offsets);
+                                 std::span<const int64_t> A_offsets);
+  void set_csr_constraint_matrix(std::span<const f_t> A_values,
+                                 std::span<const i_t> A_indices,
+                                 std::span<const i_t> A_offsets)
+    requires(!std::is_same_v<i_t, int64_t>);
 
   /**
    * @brief Set the constraint bounds (b / right-hand side) array.
@@ -287,13 +291,15 @@ class mps_data_model_t {
 
   i_t get_n_variables() const;
   i_t get_n_constraints() const;
-  i_t get_nnz() const;
+  int64_t get_nnz() const;
   const std::vector<f_t>& get_constraint_matrix_values() const;
   std::vector<f_t>& get_constraint_matrix_values();
   const std::vector<i_t>& get_constraint_matrix_indices() const;
   std::vector<i_t>& get_constraint_matrix_indices();
-  const std::vector<i_t>& get_constraint_matrix_offsets() const;
-  std::vector<i_t>& get_constraint_matrix_offsets();
+  const std::vector<int64_t>& get_constraint_matrix_offsets() const;
+  std::vector<int64_t>& get_constraint_matrix_offsets();
+  // Convert for interfaces that still take CSR offsets in the index type.
+  std::vector<i_t> get_narrow_constraint_matrix_offsets() const;
   const std::vector<f_t>& get_constraint_bounds() const;
   std::vector<f_t>& get_constraint_bounds();
   const std::vector<f_t>& get_objective_coefficients() const;
@@ -339,7 +345,7 @@ class mps_data_model_t {
    */
   std::vector<f_t> A_;
   std::vector<i_t> A_indices_;
-  std::vector<i_t> A_offsets_;
+  std::vector<int64_t> A_offsets_;
   /** @} */
   /** RHS of the constraints */
   std::vector<f_t> b_;
@@ -374,7 +380,7 @@ class mps_data_model_t {
   /** number of constraints in the LP representation */
   i_t n_constraints_{0};
   /** number of non-zero elements in the constraint matrix */
-  i_t nnz_{0};
+  int64_t nnz_{0};
   /** Initial primal solution */
   std::vector<f_t> initial_primal_solution_;
   /** Initial dual solution */
