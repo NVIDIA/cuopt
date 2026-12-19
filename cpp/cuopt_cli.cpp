@@ -403,11 +403,6 @@ int main(int argc, char* argv[])
     .default_value(std::string("parallel"))
     .choices("serial", "parallel");
 
-  program.add_argument("--mps-index-64bit")
-    .help("Deprecated. MPS and LP readers now use 64-bit CSR offsets by default.")
-    .default_value(false)
-    .implicit_value(true);
-
   program.add_argument("--dump-hyper-params")
     .help("print hyper-parameters only in config file format and exit")
     .default_value(false)
