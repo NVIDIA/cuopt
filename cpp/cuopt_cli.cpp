@@ -136,90 +136,65 @@ int run_single_file(const std::string& file_path,
   }
   CUOPT_LOG_INFO("Read file %s in %.2f seconds", base_filename.c_str(), timer.elapsed_time());
 
-  // Determine memory backend and create problem using interface
-  // Create handle only for GPU memory backend (avoid CUDA init on CPU-only hosts)
-  auto memory_backend = cuopt::mathematical_optimization::get_memory_backend_type();
-  std::unique_ptr<raft::handle_t> handle_ptr;
-  std::unique_ptr<cuopt::mathematical_optimization::optimization_problem_interface_t<int, double>>
-    problem_interface;
+  namespace mo = cuopt::mathematical_optimization;
+  try {
+    const auto memory_backend = mo::get_memory_backend_type();
+    std::unique_ptr<raft::handle_t> handle_ptr;
+    if (memory_backend == mo::memory_backend_t::GPU) {
+      handle_ptr = std::make_unique<raft::handle_t>();
+    }
 
-  if (memory_backend == cuopt::mathematical_optimization::memory_backend_t::GPU) {
-    handle_ptr = std::make_unique<raft::handle_t>();
-    problem_interface =
-      std::make_unique<cuopt::mathematical_optimization::optimization_problem_t<int, double>>(
-        handle_ptr.get());
-  } else {
-    problem_interface =
-      std::make_unique<cuopt::mathematical_optimization::cpu_optimization_problem_t<int, double>>();
-  }
-
-  // Multi-GPU PDLP is used for large problems that don't fit on a single GPU.
-  // We need to debranch before the problem_interface is created and tries to materialize the
-  // problem in device memory.
-  const auto& pdlp_settings_ref = settings.get_pdlp_settings();
-  if (pdlp_settings_ref.method == cuopt::mathematical_optimization::method_t::PDLP &&
-      (pdlp_settings_ref.num_gpus == -1 || pdlp_settings_ref.num_gpus > 1)) {
-    if (handle_ptr == nullptr) {
-      CUOPT_LOG_ERROR(
-        "Multi-GPU PDLP requires the GPU memory backend; no GPU handle is available for the "
-        "selected memory backend.");
-      return -1;
-    }
-    if (!initial_solution_file.empty()) {
-      CUOPT_LOG_ERROR("Initial solution file is not supported for multi-GPU PDLP.");
-      return -1;
-    }
-    auto sol = cuopt::mathematical_optimization::solve_lp(
-      handle_ptr.get(), mps_data_model, pdlp_settings_ref);
-    if (sol.get_error_status().get_error_type() != cuopt::error_type_t::Success) {
-      CUOPT_LOG_ERROR("Multi-GPU PDLP failed: %s", sol.get_error_status().what());
-      return -1;
-    }
-    return 0;
-  }
-  if (mps_data_model.get_nnz() > std::numeric_limits<int>::max()) {
-    if (handle_ptr == nullptr || !initial_solution_file.empty()) {
-      CUOPT_LOG_ERROR("64-bit MPS solves require the GPU backend and no initial solution.");
-      return -1;
-    }
-    const auto& types = mps_data_model.get_variable_types();
-    if (!solve_relaxation &&
-        std::any_of(types.begin(), types.end(), [](char type) { return type != 'C'; })) {
-      CUOPT_LOG_ERROR(
-        "64-bit MPS solves support LPs and MIP relaxations. Use --relaxation for MIPs.");
-      return -1;
-    }
-    try {
-      const auto solution = cuopt::mathematical_optimization::solve_lp(
-        handle_ptr.get(), mps_data_model, pdlp_settings_ref);
-      if (solution.get_error_status().get_error_type() != cuopt::error_type_t::Success) {
-        CUOPT_LOG_ERROR("64-bit MPS solve failed: %s", solution.get_error_status().what());
+    const auto& pdlp_settings = settings.get_pdlp_settings();
+    const bool multi_gpu      = mo::is_multigpu_pdlp_requested(pdlp_settings);
+    const bool large_matrix   = mps_data_model.get_nnz() > std::numeric_limits<int>::max();
+    // Let host presolve or partitioning run before uploading the matrix.
+    if (multi_gpu || large_matrix) {
+      if (!handle_ptr) {
+        CUOPT_LOG_ERROR("Multi-GPU PDLP and LPs above INT_MAX nonzeros require the GPU backend.");
         return -1;
       }
-      CUOPT_LOG_INFO("Status: %s   Objective: %.8e",
-                     solution.get_termination_status_string().c_str(),
-                     solution.get_objective_value());
+      if (!initial_solution_file.empty()) {
+        CUOPT_LOG_ERROR(
+          "Initial solution files are unsupported for multi-GPU PDLP and LPs above INT_MAX "
+          "nonzeros.");
+        return -1;
+      }
+      const auto& types = mps_data_model.get_variable_types();
+      if (!multi_gpu && !solve_relaxation &&
+          std::any_of(types.begin(), types.end(), [](char type) { return type != 'C'; })) {
+        CUOPT_LOG_ERROR("Use --relaxation to solve MIP inputs above INT_MAX nonzeros.");
+        return -1;
+      }
+
+      const auto solution = mo::solve_lp(handle_ptr.get(), mps_data_model, pdlp_settings);
+      if (solution.get_error_status().get_error_type() != cuopt::error_type_t::Success) {
+        CUOPT_LOG_ERROR("LP solve failed: %s", solution.get_error_status().what());
+        return -1;
+      }
+      if (!multi_gpu) {
+        CUOPT_LOG_INFO("Status: %s   Objective: %.8e",
+                       solution.get_termination_status_string().c_str(),
+                       solution.get_objective_value());
+      }
       return 0;
-    } catch (const std::exception& e) {
-      CUOPT_LOG_ERROR("64-bit MPS solve failed: %s", e.what());
-      return -1;
     }
-  }
-  cuopt::mathematical_optimization::adopt_from_mps_data_model(problem_interface.get(),
-                                                              std::move(mps_data_model));
 
-  const bool is_mip = (problem_interface->get_problem_category() ==
-                         cuopt::mathematical_optimization::problem_category_t::MIP ||
-                       problem_interface->get_problem_category() ==
-                         cuopt::mathematical_optimization::problem_category_t::IP) &&
-                      !solve_relaxation;
+    std::unique_ptr<mo::optimization_problem_interface_t<int, double>> problem_interface;
+    if (handle_ptr) {
+      problem_interface =
+        std::make_unique<mo::optimization_problem_t<int, double>>(handle_ptr.get());
+    } else {
+      problem_interface = std::make_unique<mo::cpu_optimization_problem_t<int, double>>();
+    }
+    mo::adopt_from_mps_data_model(problem_interface.get(), std::move(mps_data_model));
 
-  try {
-    auto initial_solution =
-      initial_solution_file.empty()
-        ? std::vector<double>()
-        : cuopt::mathematical_optimization::solution_reader_t::get_variable_values_from_sol_file(
-            initial_solution_file, problem_interface->get_variable_names());
+    const auto category   = problem_interface->get_problem_category();
+    const bool is_mip     = !solve_relaxation && (category == mo::problem_category_t::MIP ||
+                                              category == mo::problem_category_t::IP);
+    auto initial_solution = initial_solution_file.empty()
+                              ? std::vector<double>()
+                              : mo::solution_reader_t::get_variable_values_from_sol_file(
+                                  initial_solution_file, problem_interface->get_variable_names());
 
     if (is_mip) {
       auto& mip_settings = settings.get_mip_settings();
@@ -232,28 +207,21 @@ int run_single_file(const std::string& file_path,
         lp_settings.set_initial_primal_solution(initial_solution.data(), initial_solution.size());
       }
     }
-  } catch (const std::exception& e) {
-    auto log = dummy_logger(settings);
-    CUOPT_LOG_ERROR("Error: %s", e.what());
-    return -1;
-  }
 
-  try {
-    if (cuopt::mathematical_optimization::is_remote_execution_enabled()) {
+    if (mo::is_remote_execution_enabled()) {
       // Remote execution: problem_interface holds a cpu_optimization_problem_t.
       // solve_lp/mip_remote live in cuopt_client, which this binary already links.
       auto* cpu_prob =
-        dynamic_cast<cuopt::mathematical_optimization::cpu_optimization_problem_t<int, double>*>(
-          problem_interface.get());
+        dynamic_cast<mo::cpu_optimization_problem_t<int, double>*>(problem_interface.get());
       if (cpu_prob == nullptr) {
         CUOPT_LOG_ERROR("Remote execution requires the CPU memory backend.");
         return -1;
       }
 #ifdef CUOPT_ENABLE_GRPC
       if (is_mip) {
-        auto solution = cuopt::mathematical_optimization::solve_mip_remote(*cpu_prob, settings);
+        auto solution = mo::solve_mip_remote(*cpu_prob, settings);
       } else {
-        auto solution = cuopt::mathematical_optimization::solve_lp_remote(*cpu_prob, settings);
+        auto solution = mo::solve_lp_remote(*cpu_prob, settings);
       }
 #else
       // solve_remote.cpp only builds when gRPC is enabled, so these entry points do not
@@ -263,12 +231,9 @@ int run_single_file(const std::string& file_path,
       return -1;
 #endif
     } else if (is_mip) {
-      auto solution =
-        cuopt::mathematical_optimization::solve_mip(problem_interface.get(), settings);
+      auto solution = mo::solve_mip(problem_interface.get(), settings);
     } else {
-      // Multi-GPU PDLP was handled by the early-exit branch above; this
-      // path is always single-GPU LP going through problem_interface.
-      auto solution = cuopt::mathematical_optimization::solve_lp(problem_interface.get(), settings);
+      auto solution = mo::solve_lp(problem_interface.get(), settings);
     }
   } catch (const std::exception& e) {
     fprintf(stderr, "cuopt_cli error: %s\n", e.what());
