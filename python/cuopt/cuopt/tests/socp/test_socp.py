@@ -216,6 +216,50 @@ def test_maximize_with_quadratic_constraint():
     assert y.Value == pytest.approx(1.0, abs=PRIMAL_TOL)
 
 
+def _cone_coupled_to_shifted_variable(bound_as_row: bool) -> Problem:
+    """Linear x0 >= 1.5 coupled in the objective to cone head x1.
+
+    Presolve shifts a variable lower bound (x0 = x0' + 1.5), which moves Q l
+    into the cone variable's linear cost. A constraint row is not shifted, so
+    the two forms reach the same optimum only if that cost moves correctly.
+    """
+    problem = Problem("cone_coupled_to_shifted")
+    x0 = problem.addVariable(
+        lb=0.0 if bound_as_row else 1.5, ub=10.0, name="x0"
+    )
+    x1 = problem.addVariable(lb=0.0, name="x1")
+    x2 = problem.addVariable(lb=-np.inf, name="x2")
+    x3 = problem.addVariable(lb=-np.inf, name="x3")
+    if bound_as_row:
+        problem.addConstraint(x0 >= 1.5)
+    problem.addConstraint(x0 + x1 >= 2)
+    problem.addConstraint(x2 - x3 <= 1)
+    problem.addConstraint(x2 * x2 + x3 * x3 - x1 * x1 <= 0)
+    problem.setObjective(
+        -x0
+        + 0.5 * x1
+        - 4 * x2
+        - 3 * x3
+        + 100 * x0 * x0
+        + x0 * x1
+        + 1.5 * x1 * x1
+        + x2 * x2
+        + 0.5 * x3 * x3
+    )
+    return problem
+
+
+def test_lower_bound_shift_with_cone_coupled_objective():
+    shifted = _cone_coupled_to_shifted_variable(bound_as_row=False)
+    _solve(shifted)
+    as_row = _cone_coupled_to_shifted_variable(bound_as_row=True)
+    _solve(as_row)
+
+    assert shifted.ObjValue == pytest.approx(as_row.ObjValue, abs=OBJ_TOL)
+    for v_shifted, v_row in zip(shifted.getVariables(), as_row.getVariables()):
+        assert v_shifted.Value == pytest.approx(v_row.Value, abs=1e-5)
+
+
 # Same model as test_maximize_with_quadratic_constraint written as MPS (as a
 # minimization). QC0 is the binding row: without it the optimum is -10.
 QC_MPS = """NAME          QCREAD
