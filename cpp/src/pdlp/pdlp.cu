@@ -3311,8 +3311,10 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       // We transpose back to row for the PDHG iterations
       if (batch_mode_) { restore_batch_layout_for_pdhg(); }
 
-      // perform a major step if we had a restart this iteration
-      if (checkpoint_restarted) {
+      // Perform a major step if we had a restart this iteration to populate
+      // initial_fixed_point_error_.
+      if (checkpoint_restarted && settings_.hyper_params.use_reflected_primal_dual &&
+          settings_.hyper_params.use_fixed_point_error) {
         take_step(total_pdlp_iterations_, /*major*/ true);
         increment_pdhg_iteration_counters();
       }
