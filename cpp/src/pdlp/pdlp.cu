@@ -3162,32 +3162,15 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
 
   const bool is_warm_start = settings_.get_pdlp_warm_start_data().is_populated();
 
-  // Evaluate the initial iterate once before the main loop.
-  const bool initial_solution_supplied =
-    !is_warm_start && (initial_primal_.size() != 0 || initial_dual_.size() != 0);
-  if (initial_solution_supplied) {
-    const bool should_rescale_average = prepare_average_solution();
-    if (batch_mode_) { prepare_batch_layout_for_evaluation(); }
-    unscale_iterates_for_evaluation(should_rescale_average);
-    if (auto termination_solution = check_termination(timer)) {
-      return std::move(*termination_solution);
-    }
-    // Undo the evaluation-side state so the loop body starts in PDHG-ready layout.
-    scale_iterates_for_solver(should_rescale_average);
-    if (batch_mode_) { restore_batch_layout_for_pdhg(); }
-  }
+  // perform a termination check before starting the loop
+  const bool should_rescale_average = prepare_average_solution();
+  if (batch_mode_) { prepare_batch_layout_for_evaluation(); }
+  unscale_iterates_for_evaluation(should_rescale_average);
+  if (auto solution = check_termination(timer)) { return std::move(*solution); }
+  // Undo the evaluation-side state so the loop body starts in PDHG-ready layout.
+  scale_iterates_for_solver(should_rescale_average);
+  if (batch_mode_) { restore_batch_layout_for_pdhg(); }
 
-  // Check before the loop that we are still within limits
-  const bool limit_reached =
-    time_limit_reached(timer) || internal_solver_iterations_ >= settings_.iteration_limit ||
-    (settings_.concurrent_halt != nullptr && settings_.concurrent_halt->load() == 1);
-  if (limit_reached) {
-    if (batch_mode_) { prepare_batch_layout_for_evaluation(); }
-    unscale_iterates_for_evaluation(/*include_average=*/false);
-    if (auto limit_solution = check_limits(timer)) { return std::move(*limit_solution); }
-    scale_iterates_for_solver(/*include_average=*/false);
-    if (batch_mode_) { restore_batch_layout_for_pdhg(); }
-  }
 
   // To maintain continuity in pdlp warm start we need to skip the first step
   // in the major branch when a warm start was given.
