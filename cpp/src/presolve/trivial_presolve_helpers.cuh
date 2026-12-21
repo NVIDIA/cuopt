@@ -17,6 +17,19 @@
 
 namespace cuopt::mathematical_optimization::mip {
 
+// Value for a variable that appears in no constraint: the bound its cost pushes it to. A
+// zero-cost variable may take any value, so it gets a finite bound (or 0 when it is free); an
+// infinite value would make the objective 0 * inf = NaN.
+template <typename f_t, typename f_t2>
+__device__ inline f_t unused_variable_value(f_t cost, f_t2 bounds)
+{
+  const f_t lower = get_lower(bounds);
+  const f_t upper = get_upper(bounds);
+  if (cost > 0) { return lower; }
+  if (cost < 0 || isfinite(upper)) { return upper; }
+  return isfinite(lower) ? lower : f_t(0);
+}
+
 template <typename i_t>
 struct non_zero_degree_t {
   raft::device_span<i_t> offsets;
@@ -72,9 +85,8 @@ struct assign_fixed_var_t {
   {
     if (!is_var_used[i]) {
       auto orig_v_idx = variable_mapping[i];
-      auto bounds     = variable_bounds[i];
       fixed_assignment[orig_v_idx] =
-        (objective_coefficients[i] > 0) ? get_lower(bounds) : get_upper(bounds);
+        unused_variable_value(objective_coefficients[i], variable_bounds[i]);
     }
   }
 };
