@@ -3171,7 +3171,6 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
   scale_iterates_for_solver(should_rescale_average);
   if (batch_mode_) { restore_batch_layout_for_pdhg(); }
 
-
   // To maintain continuity in pdlp warm start we need to skip the first step
   // in the major branch when a warm start was given.
   bool skip_first_step = is_warm_start;
