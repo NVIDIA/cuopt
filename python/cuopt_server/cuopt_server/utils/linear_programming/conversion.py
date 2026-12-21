@@ -278,7 +278,9 @@ def solution_to_http(
         reduced_cost = _nan_to_none(
             _get_if_attribute_is_valid_else_none(sol.get_reduced_cost)
         )
-        milp_stats = _get_if_attribute_is_valid_else_none(sol.get_milp_stats)
+        milp_stats = _nan_to_none(
+            _get_if_attribute_is_valid_else_none(sol.get_milp_stats)
+        )
         pdlpwarmstart_data = _get_if_attribute_is_valid_else_none(
             sol.get_pdlp_warm_start_data
         )

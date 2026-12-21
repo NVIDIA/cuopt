@@ -557,9 +557,17 @@ cdef create_solution_with_names(unique_ptr[solver_ret_t] sol_ret_ptr,
         primal_objective = lp_ptr.primal_objective_
         dual_objective = lp_ptr.dual_objective_
         if lp_status not in _LP_SOLUTION_STATUSES:
-            primal_solution = _nan_values(primal_solution)
-            dual_solution = _nan_values(dual_solution)
-            reduced_cost = _nan_values(reduced_cost)
+            if data_model_obj is not None:
+                num_vars = len(data_model_obj.get_objective_coefficients())
+                num_rows = max(
+                    len(data_model_obj.get_constraint_matrix_offsets()) - 1, 0
+                )
+            else:
+                num_vars = 0 if variable_names is None else len(variable_names)
+                num_rows = 0
+            primal_solution = _nan_values(primal_solution, num_vars)
+            dual_solution = _nan_values(dual_solution, num_rows)
+            reduced_cost = _nan_values(reduced_cost, num_vars)
             primal_objective = np.nan
             dual_objective = np.nan
 

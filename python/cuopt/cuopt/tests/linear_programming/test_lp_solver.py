@@ -970,6 +970,28 @@ def test_lp_no_solution_status_returns_nan(method):
     assert all(math.isnan(v) for v in solution.get_vars().values())
 
 
+def test_lp_early_exit_returns_nan_per_variable():
+    # Crossing variable bounds return before the solver produces any arrays.
+    dm = _small_max_lp()
+    dm.set_variable_lower_bounds(np.array([2.0, 0.0, 0.0]))
+    dm.set_variable_upper_bounds(np.array([1.0, 3.0, 3.0]))
+
+    solution = solver.Solve(dm, solver_settings.SolverSettings())
+
+    assert (
+        solution.get_termination_status()
+        == LPTerminationStatus.PrimalInfeasible
+    )
+    for values, size in (
+        (solution.get_primal_solution(), 3),
+        (solution.get_reduced_cost(), 3),
+        (solution.get_dual_solution(), 3),
+    ):
+        assert len(values) == size and np.isnan(values).all()
+    assert list(solution.get_vars()) == ["x", "y", "z"]
+    assert all(math.isnan(v) for v in solution.get_vars().values())
+
+
 def test_lp_solution_status_returns_values():
     settings = solver_settings.SolverSettings()
     settings.set_parameter(CUOPT_METHOD, SolverMethod.Barrier)
