@@ -148,6 +148,13 @@ void data_model_view_t<i_t, f_t>::set_order_locations(i_t const* order_locations
 {
   cuopt_expects(
     order_locations != nullptr, error_type_t::ValidationError, "Order locations cannot be null");
+  cuopt_expects(detail::check_min_max_values(order_locations,
+                                             num_orders_,
+                                             i_t{0},
+                                             num_locations_ - 1,
+                                             handle_ptr_->get_stream()),
+               error_type_t::ValidationError,
+               "Order locations should be in [0, num_locations) range");
   order_locations_ = order_locations;
 }
 
