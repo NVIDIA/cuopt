@@ -1,12 +1,5 @@
 # Release Notes
 
-## Release Notes 26.12
-
-### Breaking Changes (26.12)
-
-- Solution values are NaN (Python) and `null` (service) unless the status is Optimal, PrimalFeasible or FeasibleFound
-- `getValue()` and `Problem.ObjValue` raise `RuntimeError` when there is no solution
-
 ## Release Notes 26.10.01 (Hotfix)
 
 ### Bug Fixes (26.10.01)
