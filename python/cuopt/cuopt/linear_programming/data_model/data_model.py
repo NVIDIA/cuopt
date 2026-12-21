@@ -302,7 +302,7 @@ class DataModel(data_model_wrapper.DataModel):
 
         Writes Q onto this DataModel. If a barrier cache is present, also
         maps Q into the presolved space and marks it dirty (``A``, row
-        senses, and bounds must stay unchanged).
+        senses, bounds, and the quadratic constraints must stay unchanged).
 
         Q is given in CSR format, as for ``set_quadratic_objective_matrix``.
         Only values may change: Q + Q^T must keep the sparsity pattern it

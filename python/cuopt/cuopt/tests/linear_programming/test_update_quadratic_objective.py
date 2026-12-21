@@ -283,8 +283,7 @@ def test_update_quadratic_objective_rejects_negative_diagonal(capfd):
         _update(model, ([1.0, -2.0, 3.0], [0, 1, 2], [0, 1, 2, 3]))
 
 
-@pytest.mark.parametrize("maximize", [False, True], ids=["min", "max"])
-def test_update_quadratic_objective_dense_socp(maximize, capfd):
+def _dense_socp():
     """Dense Lorentz cone with coupled Q, Ruiz scaling, and shifted lower."""
     # x0 is linear (x0 >= 1.5); (x1, x2, x3) form -x1^2 + x2^2 + x3^2 <= 0.
     rows = dict(
@@ -325,21 +324,10 @@ def test_update_quadratic_objective_dense_socp(maximize, capfd):
             [0, 2, 3, 5, 6],
         ),
     ]
-    settings = _sequence_settings()
-    model = _build(q_first, rows=rows, qcs=qcs, maximize=maximize)
-    assert _solve(model, settings, capfd)[0].get_termination_reason() == (
-        "Optimal"
-    )
-    for q in q_updates:
-        _update(model, q, maximize=maximize)
-        reused, log = _solve(model, settings, capfd)
-        assert REUSE_LOG in log
-        _assert_matches_oracle(
-            reused, _oracle(q, rows=rows, qcs=qcs, maximize=maximize)
-        )
+    return dict(rows=rows, qcs=qcs, first=q_first, updates=q_updates)
 
 
-def test_update_quadratic_objective_general_qc_chained(capfd):
+def _general_qc():
     """General quadratic constraint (SOC expansion) chained with c and b."""
     # x0^2 + x1^2 + 2*x0 <= 20 triggers SOC expansion (extra cone columns).
     qcs = [
@@ -353,30 +341,16 @@ def test_update_quadratic_objective_general_qc_chained(capfd):
             sense="L",
         )
     ]
-    settings = _sequence_settings()
-    model = _build(COUPLED_Q["first"], qcs=qcs)
-    assert _solve(model, settings, capfd)[0].get_termination_reason() == (
-        "Optimal"
-    )
-
-    q = COUPLED_Q["updates"][0]
-    _update(model, q)
-    reused, log = _solve(model, settings, capfd)
-    assert REUSE_LOG in log
-    _assert_matches_oracle(reused, _oracle(q, qcs=qcs))
-
-    new_c = [-0.5, -3.0, 1.0]
-    new_b = [3.5, 1.5]
-    model.update_linear_objective(np.asarray(new_c, dtype=np.float64))
-    model.update_rhs(np.asarray(new_b, dtype=np.float64))
-    reused, log = _solve(model, settings, capfd)
-    assert REUSE_LOG in log
-    _assert_matches_oracle(
-        reused, _oracle(q, qcs=qcs, objective=new_c, rhs=new_b)
+    return dict(
+        rows=ROWS,
+        qcs=qcs,
+        first=COUPLED_Q["first"],
+        updates=COUPLED_Q["updates"][:1],
+        then_c_and_b=([-0.5, -3.0, 1.0], [3.5, 1.5]),
     )
 
 
-def test_update_quadratic_objective_sparse_socp(capfd):
+def _sparse_socp():
     """Sparse cone (dim > 100) exercises sparse_hessian_Q and off-diag Q."""
     cone_dim = 105
     n = cone_dim + 1  # x0 linear (lower=1.0), x1..x105 Lorentz cone
@@ -425,13 +399,48 @@ def test_update_quadratic_objective_sparse_socp(capfd):
             offs.append(len(vals))
         return (vals, cols, offs)
 
+    return dict(
+        rows=rows,
+        qcs=qcs,
+        first=_make_q(1.0, 0.4, 0.3),
+        updates=[_make_q(2.0, -0.2, 0.5), _make_q(0.5, 0.6, -0.25)],
+    )
+
+
+@pytest.mark.parametrize(
+    "scenario, maximize",
+    [
+        (_dense_socp, False),
+        (_dense_socp, True),
+        (_general_qc, False),
+        (_sparse_socp, False),
+    ],
+    ids=["dense-min", "dense-max", "general_qc", "sparse"],
+)
+def test_update_quadratic_objective_socp(scenario, maximize, capfd):
+    """Q updates on models with quadratic constraints, one cone layout each."""
+    s = scenario()
+    kwargs = dict(rows=s["rows"], qcs=s["qcs"], maximize=maximize)
     settings = _sequence_settings()
-    model = _build(_make_q(1.0, 0.4, 0.3), rows=rows, qcs=qcs)
+    model = _build(s["first"], **kwargs)
     assert _solve(model, settings, capfd)[0].get_termination_reason() == (
         "Optimal"
     )
-    for q in [_make_q(2.0, -0.2, 0.5), _make_q(0.5, 0.6, -0.25)]:
-        _update(model, q)
+    for q in s["updates"]:
+        _update(model, q, maximize=maximize)
         reused, log = _solve(model, settings, capfd)
         assert REUSE_LOG in log
-        _assert_matches_oracle(reused, _oracle(q, rows=rows, qcs=qcs))
+        _assert_matches_oracle(reused, _oracle(q, **kwargs))
+
+    if "then_c_and_b" in s:
+        new_c, new_b = s["then_c_and_b"]
+        sign = -1.0 if maximize else 1.0
+        model.update_linear_objective(
+            sign * np.asarray(new_c, dtype=np.float64)
+        )
+        model.update_rhs(np.asarray(new_b, dtype=np.float64))
+        reused, log = _solve(model, settings, capfd)
+        assert REUSE_LOG in log
+        _assert_matches_oracle(
+            reused, _oracle(q, objective=new_c, rhs=new_b, **kwargs)
+        )
