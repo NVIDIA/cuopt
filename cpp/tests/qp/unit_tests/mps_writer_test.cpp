@@ -386,7 +386,12 @@ TEST(mps_writer, accepts_a_model_with_empty_index_vectors)
   model.set_objective_coefficients(c);
   model.set_variable_lower_bounds(lb);
   model.set_variable_upper_bounds(ub);
-  EXPECT_NO_THROW((io::mps_writer_t<int, double>(model).write(path)));
+  io::mps_writer_t<int, double>(model).write(path);
+  auto parsed = io::read_mps<int, double>(path);
+  EXPECT_EQ(parsed.get_n_variables(), 2);
+  EXPECT_EQ(parsed.get_objective_coefficients(), c);
+  EXPECT_EQ(parsed.get_variable_lower_bounds(), lb);
+  EXPECT_EQ(parsed.get_variable_upper_bounds(), ub);
 }
 
 class MpsWriterBoundsTest : public ::testing::TestWithParam<std::tuple<bool, bool>> {};
