@@ -3203,12 +3203,10 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     // - Check for restart (and perform a major step if we restarted)
     if (is_major_iteration || artificial_restart_check_main_loop || error_occured ||
         is_conditional_major || skip_first_step) {
-      if (skip_first_step) {
+      if (skip_first_step)
         skip_first_step = false;
-      } else {
+      else
         take_step(total_pdlp_iterations_, /*major*/ true);
-        increment_pdhg_iteration_counters();
-      }
 
       if (verbose) {
         std::cout << "-------------------------------" << std::endl;
@@ -3299,7 +3297,6 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       if (checkpoint_restarted && settings_.hyper_params.use_reflected_primal_dual &&
           settings_.hyper_params.use_fixed_point_error) {
         take_step(total_pdlp_iterations_, /*major*/ true);
-        increment_pdhg_iteration_counters();
       }
     } else {
       // MINOR steps
@@ -3329,7 +3326,6 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
         internal_solver_iterations_ += iteration_graph.iterations_per_graph;
       } else {
         take_step(total_pdlp_iterations_, /*major*/ false);
-        increment_pdhg_iteration_counters();
       }
     }
   }
@@ -3413,6 +3409,8 @@ void pdlp_solver_t<i_t, f_t>::take_step([[maybe_unused]] i_t total_pdlp_iteratio
       settings_.hyper_params.use_fixed_point_error) {
     finalize_fixed_point_error();
   }
+
+  increment_pdhg_iteration_counters();
 }
 
 template <typename i_t, typename f_t>
