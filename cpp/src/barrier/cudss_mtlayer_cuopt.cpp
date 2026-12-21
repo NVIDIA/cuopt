@@ -42,8 +42,21 @@ void cudssParallelFor(int nthr_requested, int ntasks, void* ctx, cudss_thr_func_
   }
 }
 
+// Required since cuDSS 1.0: cudssSetThreadingLayer() rejects a layer without it (status 3).
+int cudssThreadingGetProperty(libraryPropertyType type, int* value)
+{
+  if (value == nullptr) return -1;
+  switch (type) {
+    case MAJOR_VERSION: *value = CUDSS_VERSION_MAJOR; return 0;
+    case MINOR_VERSION: *value = CUDSS_VERSION_MINOR; return 0;
+    case PATCH_LEVEL: *value = CUDSS_VERSION_PATCH; return 0;
+    default: return -1;
+  }
+}
+
 // Symbol name is fixed by cuDSS's ABI: cudssSetThreadingLayer() looks it up by this exact
 // name.
-cudssThreadingInterface_t cudssThreadingInterface = {cudssGetMaxThreads, cudssParallelFor};
+cudssThreadingInterface_t cudssThreadingInterface = {
+  cudssGetMaxThreads, cudssParallelFor, cudssThreadingGetProperty};
 
 }  // extern "C"

@@ -14,6 +14,7 @@ skill costs agent context on tasks that may not need it.
 
 ## Skills directory (flat)
 
+- `skills/cuopt/` — Entry point for working with cuOpt: links into the user guide for install, settings and the API reference, plus API gotchas. Read when writing or debugging code that calls cuOpt.
 - `skills/cuopt-developer/` — Modify, build, test, debug, and contribute to cuOpt internals (C++/CUDA, Python, server, CI). Use for solver internals, PRs, DCO, and code conventions. For **VRP dimension** work (combine invariants, fwd/bwd propagation, new constraints/objectives in the routing engine), read **`skills/cuopt-developer/references/vrp_skills.md`** in addition to `SKILL.md`.
 - `skills/cuopt-mip-algorithm-discovery/` — Run an autonomous research loop to find the best cuOpt solve strategy for a family of MIP instances.
 - `skills/cuopt-multi-objective-exploration/` — Multi-objective: trace and interpret the Pareto frontier across competing objectives (ε-constraint / weighted-sum over repeated cuOpt solves).

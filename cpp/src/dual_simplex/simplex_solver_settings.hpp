@@ -61,19 +61,21 @@ struct simplex_solver_settings_t {
       use_harris_ratio(false),
       use_bound_flip_ratio(true),
       scale_columns(true),
+      scale_rows(true),
       relaxation(false),
       use_left_looking_lu(false),
       eliminate_singletons(true),
       print_presolve_stats(true),
       barrier_presolve(false),
       barrier_eliminate_free_variables(true),
+      barrier_remove_empty_cols(true),
       cudss_deterministic(false),
       cudss_nd_nlevels(-1),
       cudss_hybrid_execute_mode(-1),
       deterministic(false),
       barrier(false),
       eliminate_dense_columns(true),
-      barrier_iterative_refinement(true),
+      barrier_iterative_refinement(-1),
       barrier_adaptive_iterative_refinement(false),
       barrier_adaptive_regularization(-1),
       barrier_primal_regularization(-1.0),
@@ -135,6 +137,11 @@ struct simplex_solver_settings_t {
   void enable_log_to_file() { log.enable_log_to_file(); }
   void set_log_filename(const std::string& log_filename) { log.set_log_file(log_filename); }
   void close_log_file() { log.close_log_file(); }
+  bool received_halt_signal() const
+  {
+    return concurrent_halt ? concurrent_halt->load(std::memory_order::acquire) : false;
+  }
+
   i_t iteration_limit;
   i_t node_limit;
   f_t time_limit;
@@ -169,6 +176,7 @@ struct simplex_solver_settings_t {
   bool use_harris_ratio;           // true if using the harris ratio test
   bool use_bound_flip_ratio;       // true if using the bound flip ratio test
   bool scale_columns;              // true to scale the columns of A
+  bool scale_rows;                 // true to allow LP row scaling outside MIP
   bool relaxation;                 // true to only solve the LP relaxation of a MIP
   bool
     use_left_looking_lu;  // true to use left looking LU factorization, false to use right looking
@@ -176,13 +184,14 @@ struct simplex_solver_settings_t {
   bool print_presolve_stats;              // true to print presolve stats
   bool barrier_presolve;                  // true to use barrier presolve
   bool barrier_eliminate_free_variables;  // true to eliminate zero-cost free variables
+  bool barrier_remove_empty_cols;         // true to fix and remove empty columns in presolve
   bool cudss_deterministic;  // true to use cuDSS deterministic mode, false for non-deterministic
   i_t cudss_nd_nlevels;      // -1 cuDSS default, else CUDSS_CONFIG_ND_NLEVELS (at least 2)
   i_t cudss_hybrid_execute_mode;  // -1 cuDSS default, 0 disabled, 1 enabled
   bool barrier;                   // true to use barrier method, false to use dual simplex method
   bool deterministic;  // true to use B&B deterministic mode, false to use non-deterministic mode
-  bool eliminate_dense_columns;       // true to eliminate dense columns from A*D*A^T
-  bool barrier_iterative_refinement;  // true to use iterative refinement for barrier method
+  bool eliminate_dense_columns;      // true to eliminate dense columns from A*D*A^T
+  int barrier_iterative_refinement;  // -1 automatic, 0 off, 1 always on, 2 dynamic
   // true: adaptive KKT IR tolerance (1e-8, then 1e-12) for all problems
   bool barrier_adaptive_iterative_refinement;
   int barrier_adaptive_regularization;  // -1 automatic, 0 disabled, 1 enabled

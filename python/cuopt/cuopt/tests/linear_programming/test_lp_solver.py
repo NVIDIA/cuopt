@@ -371,6 +371,12 @@ def test_solver_settings_basic():
         )
         solver.Solve(Read(file_path), settings)
 
+    # An unknown name is reported with a near match for set and get
+    with pytest.raises(ValueError, match="'time_limt'.*time_limit"):
+        settings.set_parameter("time_limt", 1)
+    with pytest.raises(ValueError, match="'time_limt'.*time_limit"):
+        settings.get_parameter("time_limt")
+
     settings.set_parameter(CUOPT_PDLP_SOLVER_MODE, PDLPSolverMode.Methodical1)
     assert settings.get_parameter(CUOPT_PDLP_SOLVER_MODE) == int(
         PDLPSolverMode.Methodical1
@@ -809,6 +815,34 @@ def test_solved_by():
     assert solution.get_termination_reason() == "Optimal"
     assert solution.get_primal_objective() == pytest.approx(1333.33, 2)
     assert solution.get_solved_by() == SolverMethod.Barrier
+
+
+def test_barrier_cudss_threading_layer_loads(capfd):
+    # Test for #2387: the custom cuOpt cuDSS threading layer (only built for
+    # wheels) must load. A failed load just logs a fallback to single-threaded
+    # cuDSS and the solve still succeeds, so check the log.
+    data_model_obj = data_model.DataModel()
+    data_model_obj.set_csr_constraint_matrix(
+        np.array([1.0, 3.0, 3.0, 2.0]),
+        np.array([0, 1, 0, 1]),
+        np.array([0, 2, 4]),
+    )
+    data_model_obj.set_constraint_bounds(np.array([200.0, 160.0]))
+    data_model_obj.set_objective_coefficients(np.array([5.0, 20.0]))
+    data_model_obj.set_row_types(np.array(["L", "L"]))
+    data_model_obj.set_maximize(True)
+
+    settings = solver_settings.SolverSettings()
+    settings.set_parameter(CUOPT_METHOD, SolverMethod.Barrier)
+    settings.set_parameter(CUOPT_PRESOLVE, 0)  # reach cudssSetThreadingLayer
+
+    solution = solver.Solve(data_model_obj, settings)
+    assert solution.get_termination_reason() == "Optimal"
+
+    out = capfd.readouterr()
+    log = out.out + out.err
+    assert "cuDSS Threading layer" in log, log
+    assert "falling back to single-threaded cuDSS" not in log, log
 
 
 def test_bound_in_maximization():

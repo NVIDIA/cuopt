@@ -331,7 +331,8 @@ jobs:
           - '!cpp/src/cuts/**'
           - '!cpp/src/dual_simplex/**'
           - '!cpp/src/io/*'
-          - '!cpp/src/io/experimental_mps_fast/**'
+          - '!cpp/src/io/parallel_parser/**'
+          - '!cpp/src/io/serial_parser/**'
           - '!cpp/src/linear_algebra/**'
           - '!cpp/src/math_optimization/**'
           - '!cpp/src/mip_heuristics/**'
@@ -341,7 +342,7 @@ jobs:
           - '!cpp/tests/internal/**'
           - '!cpp/tests/linear_programming/c_api_tests/**'
           - '!cpp/tests/linear_programming/grpc/**'
-          - '!cpp/tests/linear_programming/experimental_mps_fast/**'
+          - '!cpp/tests/linear_programming/parallel_parser/**'
           - '!cpp/tests/linear_programming/unit_tests/**'
           - '!cpp/tests/linear_programming/utilities/**'
           - '!cpp/tests/linear_programming/*.cpp'
@@ -644,7 +645,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/conda-cpp-build.yaml@release/26.12
     with:
       build_type: pull-request
@@ -722,7 +722,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/conda-python-build.yaml@release/26.12
     with:
       build_type: pull-request
@@ -762,7 +761,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/custom-job.yaml@release/26.12
     strategy:
       fail-fast: false
@@ -800,7 +798,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/custom-job.yaml@release/26.12
     strategy:
       fail-fast: false
@@ -838,7 +835,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/custom-job.yaml@release/26.12
     strategy:
       fail-fast: false
@@ -868,7 +864,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/custom-job.yaml@release/26.12
     if: >-
       fromJSON(needs.changed-files.outputs.changed_file_groups).test_java ||
@@ -890,7 +885,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       matrix_filter: ${{ needs.compute-matrix-filters.outputs.libcuopt_client_filter }}
@@ -911,7 +905,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       # Same filter as libcuopt: every arch and CUDA version, latest Python only.
@@ -931,7 +924,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       # Same filter as libcuopt: every arch and CUDA version, latest Python only.
@@ -957,7 +949,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       # build for every combination of arch and CUDA version, but only for the latest Python
@@ -984,7 +975,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       build_type: pull-request
@@ -1025,7 +1015,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       build_type: pull-request
@@ -1046,7 +1035,6 @@ jobs:
       id-token: write
       packages: read
       pull-requests: read
-    secrets: inherit # zizmor: ignore[secrets-inherit]
     uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@release/26.12
     with:
       build_type: pull-request

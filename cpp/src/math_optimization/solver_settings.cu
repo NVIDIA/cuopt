@@ -169,6 +169,10 @@ solver_settings_t<i_t, f_t>::solver_settings_t() : pdlp_settings(), mip_settings
     {CUOPT_MIP_HYPER_BNB_DIVING_WORKERS_RATIO, &mip_settings.mip_hyper_params.bnb_diving_workers_ratio, f_t(0.0), f_t(1.0), f_t(0.5), "diving workers as a fraction of the B&B threads (at least 1)"},
     {CUOPT_MIP_HYPER_BNB_SUBMIP_WORKERS_RATIO, &mip_settings.mip_hyper_params.bnb_submip_workers_ratio, f_t(0.0), f_t(1.0), f_t(0.125), "sub-MIP workers as a fraction of the B&B threads (at least 1)"},
     {CUOPT_MIP_HYPER_BNB_STEAL_CHANCE, &mip_settings.mip_hyper_params.bnb_steal_chance, f_t(0.0), f_t(1.0), f_t(0.05), "probability that a best-first worker steals nodes from another worker"},
+    // Bound propagation hyper-parameters (hidden from default --help: name contains "hyper_")
+    {CUOPT_MIP_HYPER_BOUND_PROP_MIN_DOMAIN_REDUCTION, &mip_settings.mip_hyper_params.bound_prop_min_domain_reduction, f_t(0.0), f_t(1.0), f_t(0.3), "fraction of the domain a new continuous bound must cut off"},
+    {CUOPT_MIP_HYPER_BOUND_PROP_MIN_ABS_STEP_FACTOR, &mip_settings.mip_hyper_params.bound_prop_min_abs_step_factor, f_t(0.0), std::numeric_limits<f_t>::infinity(), f_t(1e3), "smallest change accepted for a continuous bound, in units of the primal tolerance"},
+    {CUOPT_MIP_HYPER_BOUND_PROP_MIN_REL_INTEGER_STEP, &mip_settings.mip_hyper_params.bound_prop_min_rel_integer_step, f_t(0.0), f_t(1.0), f_t(1e-3), "smallest change accepted for an integer bound, relative to the bound's magnitude"},
    };
 
   // Int parameters
@@ -192,6 +196,7 @@ solver_settings_t<i_t, f_t>::solver_settings_t() : pdlp_settings(), mip_settings
     {CUOPT_DUAL_SIMPLEX_REMOVE_PERTURBATION, &pdlp_settings.remove_perturbation, -1, 1, -1},
     {CUOPT_PRIMAL_SIMPLEX_PRICING, &pdlp_settings.primal_pricing, 0, 1, 1},
     {CUOPT_BARRIER_DUAL_INITIAL_POINT, reinterpret_cast<int*>(&pdlp_settings.barrier_dual_initial_point), -1, 2, -1},
+    {CUOPT_BARRIER_ITERATIVE_REFINEMENT, &pdlp_settings.barrier_iterative_refinement, -1, 2, -1},
     {CUOPT_POSTSOLVE_INFO, &pdlp_settings.postsolve_info, -1, 1, -1},
     {CUOPT_MIP_CUT_PASSES, &mip_settings.max_cut_passes, -1, std::numeric_limits<i_t>::max(), 10},
     {CUOPT_MIP_MIXED_INTEGER_ROUNDING_CUTS, &mip_settings.mir_cuts, -1, 1, -1},
@@ -252,6 +257,8 @@ solver_settings_t<i_t, f_t>::solver_settings_t() : pdlp_settings(), mip_settings
     {CUOPT_MIP_HYPER_BNB_NODES_PER_STEAL, &mip_settings.mip_hyper_params.bnb_nodes_per_steal, 1, std::numeric_limits<i_t>::max(), 10, "nodes taken from the victim in each steal attempt"},
     {CUOPT_MIP_HYPER_BNB_MAX_STEAL_ATTEMPTS, &mip_settings.mip_hyper_params.bnb_max_steal_attempts, 0, std::numeric_limits<i_t>::max(), 3, "steal attempts before giving up"},
     {CUOPT_MIP_HYPER_BNB_ROOT_HEURISTICS, &mip_settings.mip_hyper_params.bnb_root_heuristics, -1, 1, -1, "root heuristics toggle: -1 automatic, 0 disabled, 1 enabled"},
+    // Bound propagation hyper-parameters (hidden from default --help: name contains "hyper_")
+    {CUOPT_MIP_HYPER_BOUND_PROP_MAX_TIGHTENINGS_PER_VAR, &mip_settings.mip_hyper_params.bound_prop_max_tightenings_per_var, 1, std::numeric_limits<i_t>::max(), 50, "tightenings of one variable in a propagation call before it is no longer queued"},
     {CUOPT_BARRIER_PRESOLVE_BOUND_FREE_VARIABLES, &pdlp_settings.barrier_presolve_bound_free_variables, -1, 1, -1, "Bound free variables during barrier presolve: -1 automatic (default behavior), 0 disabled, 1 enabled"},
     {CUOPT_BARRIER_ADAPTIVE_REGULARIZATION, &pdlp_settings.barrier_adaptive_regularization, -1, 1, -1, "Adaptive regularization for barrier method: -1 automatic (default behavior), 0 disabled, 1 enabled"},
     // QCQP (barrier) scaling hyper-parameter
@@ -275,7 +282,6 @@ solver_settings_t<i_t, f_t>::solver_settings_t() : pdlp_settings(), mip_settings
     {CUOPT_CUDSS_DETERMINISTIC, &pdlp_settings.cudss_deterministic, false},
     {CUOPT_DUAL_POSTSOLVE, &pdlp_settings.dual_postsolve, true},
     {CUOPT_SEQUENCE_SOLVE, &pdlp_settings.sequence_solve, false},
-    {CUOPT_BARRIER_ITERATIVE_REFINEMENT, &pdlp_settings.barrier_iterative_refinement, true},
     {CUOPT_BARRIER_ADAPTIVE_ITERATIVE_REFINEMENT, &pdlp_settings.barrier_adaptive_iterative_refinement, false},
     {CUOPT_MIP_PROBING, &mip_settings.probing, true},
     {CUOPT_MIP_HEURISTICS_ONLY, &deprecated_heuristics_only, false, "deprecated; has no effect", true},
