@@ -318,6 +318,23 @@ class cusparse_view_t {
   void redirect_cusparse_csr_structure_pointers(const mip::problem_t<i_t, f_t>& original_problem);
   // Creates SpMVOp plans. Must be called after scale_problem() so plans use the scaled matrix.
   void create_spmv_op_plans(bool is_reflected);
+
+  // Mixed precision: SpMVOp with host scalars on the FP32 matrices instead of CSR_ALG2. Must be
+  // called after update_mixed_precision_matrices(). Keeps CSR_ALG2 if SpMVOp is unavailable or the
+  // plans cannot be built.
+  void create_mixed_spmv_op_plans(bool is_reflected);
+  bool mixed_spmvop_ready_At() const;
+  bool mixed_spmvop_ready_A() const;
+  void run_mixed_spmvop_At_y(cudaStream_t stream);
+  void run_mixed_spmvop_A_x(cudaStream_t stream);
+
+ private:
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  std::unique_ptr<spmvop_epilogue_plan_t> mixed_op_At_;
+  std::unique_ptr<spmvop_epilogue_plan_t> mixed_op_A_;
+#endif
+  static constexpr double host_one_{1.0};
+  static constexpr double host_zero_{0.0};
 };
 
 // Mixed precision SpMV: FP32 matrix with FP64 vectors and FP64 compute type

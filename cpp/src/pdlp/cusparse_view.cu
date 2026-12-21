@@ -1265,6 +1265,135 @@ bool is_cusparse_runtime_spmvop_supported()
 }
 
 // Creates SpMVOp plans. Must be called after scale_problem() so plans use the scaled matrix.
+namespace {
+// Switches the pointer mode of a cuSPARSE handle for one scope and restores it.
+class pointer_mode_guard_t {
+ public:
+  pointer_mode_guard_t(cusparseHandle_t handle, cusparsePointerMode_t wanted) : handle_(handle)
+  {
+    RAFT_CUSPARSE_TRY(cusparseGetPointerMode(handle_, &previous_));
+    if (previous_ != wanted) {
+      RAFT_CUSPARSE_TRY(cusparseSetPointerMode(handle_, wanted));
+      changed_ = true;
+    }
+  }
+  ~pointer_mode_guard_t()
+  {
+    if (changed_) { RAFT_CUSPARSE_TRY_NO_THROW(cusparseSetPointerMode(handle_, previous_)); }
+  }
+  pointer_mode_guard_t(const pointer_mode_guard_t&)            = delete;
+  pointer_mode_guard_t& operator=(const pointer_mode_guard_t&) = delete;
+
+ private:
+  cusparseHandle_t handle_;
+  cusparsePointerMode_t previous_{CUSPARSE_POINTER_MODE_DEVICE};
+  bool changed_{false};
+};
+}  // namespace
+
+// Mixed precision with SpMVOp: y = M x for the FP32 matrices M = A and A^T, FP64 vectors and
+// compute type, host scalars alpha = 1 and beta = 0. On any failure CSR_ALG2 stays.
+template <typename i_t, typename f_t>
+void cusparse_view_t<i_t, f_t>::create_mixed_spmv_op_plans([[maybe_unused]] bool is_reflected)
+{
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  if constexpr (std::is_same_v<f_t, double>) {
+    if (!mixed_precision_enabled_ || batch_mode_ || !is_cusparse_runtime_spmvop_supported()) {
+      return;
+    }
+    const auto stream = handle_ptr_->get_stream();
+    auto handle       = handle_ptr_->get_cusparse_handle();
+    try {
+      RAFT_CUSPARSE_TRY(cusparseSetStream(handle, stream.get()));
+      auto at = std::make_unique<spmvop_epilogue_plan_t>(stream);
+      create_spmvop_epilogue_plan(*at,
+                                  handle,
+                                  stream,
+                                  A_T_mixed_.get(),
+                                  dual_solution.get(),
+                                  current_AtY.get(),
+                                  CUSPARSE_SPMVOP_ALG_DEFAULT,
+                                  nullptr,
+                                  0);
+      std::unique_ptr<spmvop_epilogue_plan_t> a;
+      if (is_reflected) {
+        a = std::make_unique<spmvop_epilogue_plan_t>(stream);
+        create_spmvop_epilogue_plan(*a,
+                                    handle,
+                                    stream,
+                                    A_mixed_.get(),
+                                    reflected_primal_solution.get(),
+                                    dual_gradient.get(),
+                                    CUSPARSE_SPMVOP_ALG_DEFAULT,
+                                    nullptr,
+                                    0);
+      }
+      mixed_op_At_ = std::move(at);
+      mixed_op_A_  = std::move(a);
+    } catch (const std::exception& e) {
+      cudaGetLastError();  // a failed plan must not trip later error checks
+      mixed_op_At_.reset();
+      mixed_op_A_.reset();
+      CUOPT_LOG_INFO("PDLP: mixed-precision SpMVOp unavailable, CSR_ALG2 kept: %s", e.what());
+    }
+  }
+#endif
+}
+
+template <typename i_t, typename f_t>
+bool cusparse_view_t<i_t, f_t>::mixed_spmvop_ready_At() const
+{
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  return mixed_op_At_ != nullptr;
+#else
+  return false;
+#endif
+}
+
+template <typename i_t, typename f_t>
+bool cusparse_view_t<i_t, f_t>::mixed_spmvop_ready_A() const
+{
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  return mixed_op_A_ != nullptr;
+#else
+  return false;
+#endif
+}
+
+template <typename i_t, typename f_t>
+void cusparse_view_t<i_t, f_t>::run_mixed_spmvop_At_y([[maybe_unused]] cudaStream_t stream)
+{
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  auto handle = handle_ptr_->get_cusparse_handle();
+  pointer_mode_guard_t guard(handle, CUSPARSE_POINTER_MODE_HOST);
+  cusparse_spmvop_run(handle,
+                      mixed_op_At_->plan.get(),
+                      &host_one_,
+                      &host_zero_,
+                      dual_solution.get(),
+                      current_AtY.get(),
+                      current_AtY.get(),
+                      stream);
+#endif
+}
+
+template <typename i_t, typename f_t>
+void cusparse_view_t<i_t, f_t>::run_mixed_spmvop_A_x([[maybe_unused]] cudaStream_t stream)
+{
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  auto handle = handle_ptr_->get_cusparse_handle();
+  pointer_mode_guard_t guard(handle, CUSPARSE_POINTER_MODE_HOST);
+  cusparse_spmvop_run(handle,
+                      mixed_op_A_->plan.get(),
+                      &host_one_,
+                      &host_zero_,
+                      reflected_primal_solution.get(),
+                      dual_gradient.get(),
+                      dual_gradient.get(),
+                      stream);
+#endif
+}
+
 template <typename i_t, typename f_t>
 void cusparse_view_t<i_t, f_t>::create_spmv_op_plans(bool is_reflected)
 {

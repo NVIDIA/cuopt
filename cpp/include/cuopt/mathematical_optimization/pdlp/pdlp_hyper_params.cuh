@@ -77,6 +77,9 @@ struct pdlp_hyper_params_t {
   bool spmvop_epilogue_fusion = false;
   // SpMVOp algorithm of the fused half-steps: 0 default (ALG1), 1 ALG1, 2 ALG2.
   int spmvop_epilogue_alg = 0;
+  // Mixed-precision PDLP (FP32 matrix, FP64 vectors): call cusparseSpMVOp with host scalars for
+  // A x and A^T y instead of CSR_ALG2. Falls back to CSR_ALG2 if SpMVOp is unavailable.
+  bool mixed_precision_spmvop = true;
 };
 
 // TODO most likely we want to get rid of pdlp_solver_mode and just have prebuilt

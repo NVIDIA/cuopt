@@ -540,7 +540,9 @@ void pdhg_solver_t<i_t, f_t>::compute_At_y()
 
   if (!batch_mode_) {
     if constexpr (std::is_same_v<f_t, double>) {
-      if (cusparse_view_.mixed_precision_enabled_) {
+      if (cusparse_view_.mixed_spmvop_ready_At()) {
+        cusparse_view_.run_mixed_spmvop_At_y(stream_view_.get());
+      } else if (cusparse_view_.mixed_precision_enabled_) {
         mixed_precision_spmv(handle_ptr_->get_cusparse_handle(),
                              CUSPARSE_OPERATION_NON_TRANSPOSE,
                              reusable_device_scalar_value_1_.data(),
@@ -603,7 +605,9 @@ void pdhg_solver_t<i_t, f_t>::compute_A_x()
 
   if (!batch_mode_) {
     if constexpr (std::is_same_v<f_t, double>) {
-      if (cusparse_view_.mixed_precision_enabled_) {
+      if (cusparse_view_.mixed_spmvop_ready_A()) {
+        cusparse_view_.run_mixed_spmvop_A_x(stream_view_.get());
+      } else if (cusparse_view_.mixed_precision_enabled_) {
         mixed_precision_spmv(handle_ptr_->get_cusparse_handle(),
                              CUSPARSE_OPERATION_NON_TRANSPOSE,
                              reusable_device_scalar_value_1_.data(),

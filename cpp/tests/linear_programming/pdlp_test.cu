@@ -95,6 +95,30 @@ TEST(pdlp_class, run_double)
     afiro_primal_objective, solution.get_additional_termination_information().primal_objective));
 }
 
+// Mixed precision with SpMVOp (hyper-parameter mixed_precision_spmvop, on by default) against the
+// CSR_ALG2 call: both must solve to the same objective.
+TEST(pdlp_class, precision_mixed_spmvop)
+{
+  using namespace cuopt::mathematical_optimization::pdlp;
+  if (!is_cusparse_runtime_mixed_precision_supported()) { GTEST_SKIP(); }
+  const raft::handle_t handle_{};
+  auto path = make_path_absolute("linear_programming/afiro_original.mps");
+  cuopt::mathematical_optimization::io::mps_data_model_t<int, double> op_problem =
+    cuopt::mathematical_optimization::io::read_mps<int, double>(path, true);
+
+  for (const bool spmvop : {false, true}) {
+    auto settings           = pdlp_solver_settings_t<int, double>{};
+    settings.method         = cuopt::mathematical_optimization::method_t::PDLP;
+    settings.pdlp_precision = cuopt::mathematical_optimization::pdlp_precision_t::MixedPrecision;
+    settings.hyper_params.mixed_precision_spmvop = spmvop;
+    auto solution                                = solve_lp(&handle_, op_problem, settings);
+    EXPECT_EQ((int)solution.get_termination_status(), CUOPT_TERMINATION_STATUS_OPTIMAL) << spmvop;
+    EXPECT_FALSE(is_incorrect_objective(
+      afiro_primal_objective, solution.get_additional_termination_information().primal_objective))
+      << spmvop;
+  }
+}
+
 // Hyper-parameter spmvop_epilogue_fusion: the Halpern updates run in the epilogue of the SpMVOp.
 // The solve must end optimal at the same objective as without it, for each SpMVOp algorithm.
 TEST(pdlp_class, spmvop_epilogue_fusion)

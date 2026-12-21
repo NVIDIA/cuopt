@@ -118,7 +118,8 @@ void fill_pdlp_hyper_params(const std::string& pdlp_hyper_params_path,
     {"use_reflected_primal_dual", &params.use_reflected_primal_dual},
     {"use_fixed_point_error", &params.use_fixed_point_error},
     {"use_conditional_major", &params.use_conditional_major},
-    {"spmvop_epilogue_fusion", &params.spmvop_epilogue_fusion}};
+    {"spmvop_epilogue_fusion", &params.spmvop_epilogue_fusion},
+    {"mixed_precision_spmvop", &params.mixed_precision_spmvop}};
 
   while (std::getline(file, line)) {
     std::istringstream iss(line);
