@@ -159,10 +159,7 @@ class pdlp_solver_t {
   void take_step([[maybe_unused]] i_t total_pdlp_iterations,
                  [[maybe_unused]] bool is_major_iteration);
   // Advance the iteration counters for the single PDHG step that was just taken by
-  // take_step: ++total_pdlp_iterations_ / ++internal_solver_iterations_ and, in
-  // never_restart_to_average mode, bump restart_strategy_'s iteration counter on
-  // master + every shard. Called explicitly from run_solver after termination/restart
-  // so that those checks observe the pre-step counter value.
+  // take_step()
   void increment_pdhg_iteration_counters();
   void take_adaptive_step(i_t total_pdlp_iterations, bool is_major_iteration);
   void take_constant_step(bool is_major_iteration);
@@ -247,8 +244,7 @@ class pdlp_solver_t {
  private:
   void compute_fixed_error();
   // Finalize the fixed-point error from the just-taken major step: handles the batch-mode
-  // COL/ROW transposes required by compute_fixed_error and then calls it (which may clear
-  // entries of has_restarted_).
+  // COL/ROW transposes required by compute_fixed_error and then calls it.
   void finalize_fixed_point_error();
 
   pdlp_warm_start_data_t<i_t, f_t> get_filled_warmed_start_data();
@@ -277,8 +273,6 @@ class pdlp_solver_t {
   // Restart strategy
   pdlp::pdlp_restart_strategy_t<i_t, f_t> restart_strategy_;
   // Per-iteration scratch: true (1) for each climber that restarted this outer iteration.
-  // Written by pdlp_try_restart (via restart_strategy_.compute_restart) and consumed/cleared by
-  // compute_fixed_error. Reset at the top of every outer iteration in run_solver.
   std::vector<int> has_restarted_;
   // Termination strategy
   pdlp::pdlp_termination_strategy_t<i_t, f_t> average_termination_strategy_;
