@@ -19,7 +19,7 @@ The cuOpt MIP solver is in beta and under active development. The solver current
 
 cuOpt offers easy integration into existing solvers, and seamlessly extends into agent-first optimization workflows through open-source cuOpt agent skills.
 
-The core engine is written in C++ and wrapped with a C API, Python API and Server API.
+The core engine is written in C++ and wrapped with a C API, Python API, Java API (experimental), and a Server API (REST and gRPC).
 
 For the latest version, ensure you are on the `main` branch.
 
@@ -47,10 +47,23 @@ cuOpt supports the following APIs:
     - Second-Order Cone Programming (SOCP) (beta)
     - Mixed Integer Programming (MIP) (beta)
     - Algebraic modeling Python API allows users to easily build constraints and objectives
-- Server support
+- Java support (experimental)
+    - Linear Programming (LP)
+    - Quadratic Programming (QP)
+    - Quadratically Constrained Quadratic Programming (QCQP) (beta)
+    - Second-Order Cone Programming (SOCP) (beta)
+    - Mixed Integer Programming (MIP) (beta)
+- Server support (gRPC)
+    - Linear Programming (LP)
+    - Quadratic Programming (QP)
+    - Mixed Integer Programming (MIP) (beta)
+    - Routing (TSP, VRP, and PDP)
+    - Remote execution: the C and Python APIs and `cuopt_cli` forward LP, MIP, and QP solves to a remote `cuopt_grpc_server` with no code changes
+- Server support (REST)
     - Linear Programming (LP)
     - Routing (TSP, VRP, and PDP)
     - Mixed Integer Programming (MIP) (beta)
+    - An HTTP proxy in front of `cuopt_grpc_server`
 
 This repo is also hosted as a [COIN-OR](http://github.com/coin-or/cuopt/) project.
 
@@ -187,7 +200,7 @@ See the [cuOpt Docker Hub page](https://hub.docker.com/r/nvidia/cuopt/tags) for 
 
 ### Container notes
 
-Both container variants include the same cuOpt packages (`libcuopt`, `cuopt`, `cuopt-server`, `cuopt-sh-client`) and expose the same server entrypoint. They are built and tested for x86-64 and ARM64.
+Both container variants include the same cuOpt packages (`libcuopt`, `cuopt`, `cuopt-server`, `cuopt-sh-client`) and expose the same server entrypoint. With no command, the container starts `cuopt_grpc_server` and an HTTP proxy that forwards REST requests to it. They are built and tested for x86-64 and ARM64.
 
 More information about the cuOpt container can be found [here](https://docs.nvidia.com/cuopt/user-guide/latest/cuopt-server/quick-start.html#container-from-docker-hub).
 
