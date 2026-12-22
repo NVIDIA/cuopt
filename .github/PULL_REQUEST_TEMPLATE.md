@@ -13,6 +13,16 @@ Note: The pull request title will be included in the CHANGELOG.
 ## Description
 <!-- Add brief description here -->
 
+<details>
+<summary>Context for reviewers (large or complex changes)</summary>
+
+<!-- Expected for big PRs and complex changes such as new kernels. Why the change is needed and why this approach, in 3-5 bullets. Link the issue instead of repeating it. Delete for small PRs. -->
+
+</details>
+
+## AI assistance
+<!-- If an AI tool or agent helped, name the agent and model. Write NA if none. Example: Claude Code, claude-opus-5-5 -->
+
 ## Issue
 <!-- Add closes #ISSUE_NUMBER here, this would close the issue once PR is merged, if there is no issue, please feel free to remove this section -->
 

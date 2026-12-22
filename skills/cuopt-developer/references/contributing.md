@@ -80,9 +80,16 @@ This applies to both human contributors and AI agents. Agents must never push to
 
 When an AI agent creates a pull request, it **must be a draft PR** (`gh pr create --draft`). This gives the developer time to review and iterate on the changes before any reviewers get pinged. The developer marks it as ready for review when satisfied.
 
+- **Show before posting.** Show the user the PR title and description, commit messages, and any review reply or issue comment, and publish only after they approve.
+- **Name the agent.** Say in the PR description which agent and model produced the change, as [CONTRIBUTING.md](../../../CONTRIBUTING.md#ai-assisted-contributions) requires.
+- **One purpose per PR.** If a PR needs "and" to describe or is hard to review, split it into PRs that each build and pass tests alone, preparation (refactors, renames) first. For a large task, propose the split to the user before writing code, and put the plan in a GitHub issue the user reviews and posts, linked from every PR.
+- **Trim before opening.** Run `git diff --stat origin/main...HEAD`; every file must be needed for the task ([Minimal diff](review_rules.md)).
+
 ### PR Descriptions
 
 Keep summaries short — a paragraph or 3–5 bullets stating *what* and *why*. Skim recent merges on the target branch to calibrate.
+
+For large or complex changes (for example new kernels), keep the summary short and put the why in the template's collapsed "Context for reviewers" section: 3–5 bullets on the need and the approach, not a file-by-file walkthrough.
 
 Skip how-it-works walkthroughs, file-by-file tables, exhaustive test-plan checklists, prose restatements of the diff, and screenshots of output the reviewer can reproduce locally. Reviewers read the code; long structured summaries signal LLM-generated and erode trust.
 

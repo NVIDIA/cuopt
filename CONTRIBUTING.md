@@ -15,6 +15,10 @@ Contributions to NVIDIA cuOpt fall into the following categories:
    contributions](#code-contributions) guide below. If you need more context on a particular issue,
    please ask in a comment or create a question in issues.
 
+Every pull request should link a GitHub issue that states the problem, the proposed approach and the scope. If none exists, open one before starting work.
+
+For large or complex changes, such as new kernels, keep the description short and put the reasoning (why the change is needed and why this approach) in the collapsed "Context for reviewers" section of the pull request template.
+
 
 ## Code contributions
 
@@ -309,6 +313,18 @@ This will add the device debug symbols for this object file in `libcuopt.so`.  Y
 Please refer to the [dependencies.yaml](dependencies.yaml) file for details on how to add new dependencies.
 Add any new dependencies in the `dependencies.yaml` file. It takes care of conda, requirements (pip based dependencies) and pyproject.
 Please don't try to add dependencies directly to environment.yaml files under `conda/environments` directory and pyproject.toml files under `python` directories.
+
+## AI-assisted contributions
+
+AI-assisted contributions are welcome and must meet the same requirements as other contributions.
+
+- **You are responsible:** Review and understand the change before submission. Be able to explain it. For submissions from a bot or agent account, identify the responsible human.
+- **Build and test it yourself:** AI-generated code may contain bugs or security issues. Build the change, run the applicable tests, and review the diff carefully. Share the test results in the pull request before asking for review. Bug fixes and documentation changes add tests to the suite where applicable. Performance-related changes and features also run the relevant benchmarks and share the results.
+- **No AI-generated sensitive content:** Do not use AI to generate security policies, legal, or license text.
+- **Disclose AI assistance:** If you used AI, name the agent and model in the pull request description.
+- **Own review responses:** Review AI-assisted replies before posting them. You remain responsible for their content and your review decisions.
+
+See [AGENTS.md](AGENTS.md) for instructions for coding agents working in this repository.
 
 ## Third-Party Code
 
