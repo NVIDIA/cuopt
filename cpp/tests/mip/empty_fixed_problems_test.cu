@@ -194,11 +194,33 @@ TEST_P(EmptyZeroCostColumnTest, GetsFiniteValueWithoutPresolve)
   expect_finite_optimal(solve_mip(&handle, problem, settings), handle, 2.0, params.expected);
 }
 
+// Same columns, but with no constraints at all, which takes the solver's empty-problem shortcut.
+TEST_P(EmptyZeroCostColumnTest, GetsFiniteValueInEmptyProblem)
+{
+  const auto& params = GetParam();
+  const raft::handle_t handle{};
+  io::mps_data_model_t<int, double> problem;
+
+  // min -2x + 0 z  with x integer in [0, 1] and no constraints.
+  problem.set_csr_constraint_matrix(std::vector<double>{}, std::vector<int>{}, std::vector<int>{0});
+  problem.set_objective_coefficients(std::vector<double>{-2.0, 0.0});
+  problem.set_variable_lower_bounds(std::vector<double>{0.0, params.lower});
+  problem.set_variable_upper_bounds(std::vector<double>{1.0, params.upper});
+  problem.set_variable_types(std::vector<char>{'I', 'C'});
+
+  mip_solver_settings_t<int, double> settings;
+  settings.time_limit = 10;
+  settings.presolver  = presolver_t::None;
+  expect_finite_optimal(solve_mip(&handle, problem, settings), handle, -2.0, params.expected);
+}
+
 INSTANTIATE_TEST_SUITE_P(
   TrivialPresolve,
   EmptyZeroCostColumnTest,
   testing::Values(
     empty_zero_cost_column_case_t{0.0, std::numeric_limits<double>::infinity(), 0.0, "LowerOnly"},
+    empty_zero_cost_column_case_t{
+      2.5, std::numeric_limits<double>::infinity(), 2.5, "NonzeroLowerOnly"},
     empty_zero_cost_column_case_t{-std::numeric_limits<double>::infinity(), 4.0, 4.0, "UpperOnly"},
     empty_zero_cost_column_case_t{-std::numeric_limits<double>::infinity(),
                                   std::numeric_limits<double>::infinity(),
@@ -206,24 +228,6 @@ INSTANTIATE_TEST_SUITE_P(
                                   "Free"},
     empty_zero_cost_column_case_t{-2.0, 3.0, 3.0, "Boxed"}),
   [](const auto& info) { return info.param.name; });
-
-// Same, but with no constraints at all, which takes the solver's empty-problem shortcut.
-TEST(mip_solve, empty_problem_zero_cost_column_is_finite)
-{
-  const raft::handle_t handle{};
-  io::mps_data_model_t<int, double> problem;
-  problem.set_csr_constraint_matrix(std::vector<double>{}, std::vector<int>{}, std::vector<int>{0});
-  problem.set_objective_coefficients(std::vector<double>{-2.0, 0.0});
-  problem.set_variable_lower_bounds(std::vector<double>{0.0, 0.0});
-  problem.set_variable_upper_bounds(
-    std::vector<double>{1.0, std::numeric_limits<double>::infinity()});
-  problem.set_variable_types(std::vector<char>{'I', 'C'});
-
-  mip_solver_settings_t<int, double> settings;
-  settings.time_limit = 10;
-  settings.presolver  = presolver_t::None;
-  expect_finite_optimal(solve_mip(&handle, problem, settings), handle, -2.0, 0.0);
-}
 
 TEST(mip_solve, mip_presolved_to_lp)
 {
