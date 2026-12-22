@@ -29,6 +29,7 @@
 #include <thrust/iterator/zip_iterator.h>
 #include <thrust/sequence.h>
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <sstream>
@@ -140,6 +141,93 @@ INSTANTIATE_TEST_SUITE_P(Presolve,
                                            false, true, "IntegerDeterministic"},
                                          fully_presolved_mip_case_t{true, true, "DecimalOffset"}),
                          [](const auto& info) { return info.param.name; });
+
+// A column in no constraint with zero cost may take any value in its bounds. It must get a finite
+// one: an infinite value makes the objective 0 * inf = NaN (issue #2450).
+struct empty_zero_cost_column_case_t {
+  double lower;
+  double upper;
+  double expected;
+  const char* name;
+};
+
+class EmptyZeroCostColumnTest : public testing::TestWithParam<empty_zero_cost_column_case_t> {};
+
+static void expect_finite_optimal(const mip_solution_t<int, double>& solution,
+                                  const raft::handle_t& handle,
+                                  double expected_objective,
+                                  double expected_empty_column_value)
+{
+  const auto& error = solution.get_error_status();
+  ASSERT_EQ(error.get_error_type(), cuopt::error_type_t::Success) << error.what();
+  EXPECT_EQ(solution.get_termination_status(), mip_termination_status_t::Optimal);
+  const auto x = cuopt::host_copy(solution.get_solution(), handle.get_stream());
+  ASSERT_FALSE(x.empty());
+  for (double value : x) {
+    EXPECT_TRUE(std::isfinite(value)) << value;
+  }
+  EXPECT_EQ(x.back(), expected_empty_column_value);
+  EXPECT_NEAR(solution.get_objective_value(), expected_objective, 1e-6);
+  EXPECT_NEAR(solution.get_mip_gap(), 0.0, 1e-6);
+}
+
+TEST_P(EmptyZeroCostColumnTest, GetsFiniteValueWithoutPresolve)
+{
+  const auto& params = GetParam();
+  const raft::handle_t handle{};
+  io::mps_data_model_t<int, double> problem;
+  const double inf = std::numeric_limits<double>::infinity();
+
+  // min x + y + 0 z  s.t.  2x + y >= 3,  x <= 5,  x integer in [0, 5],  y >= 0; z is in no row.
+  problem.set_csr_constraint_matrix(
+    std::vector<double>{2.0, 1.0, 1.0}, std::vector<int>{0, 1, 0}, std::vector<int>{0, 2, 3});
+  problem.set_row_types(std::vector<char>{'G', 'L'});
+  problem.set_constraint_bounds(std::vector<double>{3.0, 5.0});
+  problem.set_objective_coefficients(std::vector<double>{1.0, 1.0, 0.0});
+  problem.set_variable_lower_bounds(std::vector<double>{0.0, 0.0, params.lower});
+  problem.set_variable_upper_bounds(std::vector<double>{5.0, inf, params.upper});
+  problem.set_variable_types(std::vector<char>{'I', 'C', 'C'});
+
+  mip_solver_settings_t<int, double> settings;
+  settings.time_limit = 10;
+  settings.presolver  = presolver_t::None;
+  expect_finite_optimal(solve_mip(&handle, problem, settings), handle, 2.0, params.expected);
+}
+
+// Same columns, but with no constraints at all, which takes the solver's empty-problem shortcut.
+TEST_P(EmptyZeroCostColumnTest, GetsFiniteValueInEmptyProblem)
+{
+  const auto& params = GetParam();
+  const raft::handle_t handle{};
+  io::mps_data_model_t<int, double> problem;
+
+  // min -2x + 0 z  with x integer in [0, 1] and no constraints.
+  problem.set_csr_constraint_matrix(std::vector<double>{}, std::vector<int>{}, std::vector<int>{0});
+  problem.set_objective_coefficients(std::vector<double>{-2.0, 0.0});
+  problem.set_variable_lower_bounds(std::vector<double>{0.0, params.lower});
+  problem.set_variable_upper_bounds(std::vector<double>{1.0, params.upper});
+  problem.set_variable_types(std::vector<char>{'I', 'C'});
+
+  mip_solver_settings_t<int, double> settings;
+  settings.time_limit = 10;
+  settings.presolver  = presolver_t::None;
+  expect_finite_optimal(solve_mip(&handle, problem, settings), handle, -2.0, params.expected);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  TrivialPresolve,
+  EmptyZeroCostColumnTest,
+  testing::Values(
+    empty_zero_cost_column_case_t{0.0, std::numeric_limits<double>::infinity(), 0.0, "LowerOnly"},
+    empty_zero_cost_column_case_t{
+      2.5, std::numeric_limits<double>::infinity(), 2.5, "NonzeroLowerOnly"},
+    empty_zero_cost_column_case_t{-std::numeric_limits<double>::infinity(), 4.0, 4.0, "UpperOnly"},
+    empty_zero_cost_column_case_t{-std::numeric_limits<double>::infinity(),
+                                  std::numeric_limits<double>::infinity(),
+                                  0.0,
+                                  "Free"},
+    empty_zero_cost_column_case_t{-2.0, 3.0, 3.0, "Boxed"}),
+  [](const auto& info) { return info.param.name; });
 
 TEST(mip_solve, mip_presolved_to_lp)
 {
