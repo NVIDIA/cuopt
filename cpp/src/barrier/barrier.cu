@@ -4682,12 +4682,30 @@ lp_status_t barrier_solver_t<i_t, f_t>::barrier_advanced_solve(f_t start_time,
                            ? settings.barrier_primal_regularization
                            : (data.has_cones() ? 1e-8 : 1e-6);
 
+    // At a limit the device vectors still hold the last completed iterate, and the objective and
+    // residual norms were computed for it.
+    auto return_current_iterate = [&](lp_status_t status) {
+      raft::copy(data.x.data(), data.d_x_.data(), data.d_x_.size(), stream_view_);
+      raft::copy(data.y.data(), data.d_y_.data(), data.d_y_.size(), stream_view_);
+      raft::copy(data.z.data(), data.d_z_.data(), data.d_z_.size(), stream_view_);
+      raft::copy(data.v.data(), data.d_v_.data(), data.d_v_.size(), stream_view_);
+      stream_view_.sync();
+      data.to_solution(lp,
+                       iter,
+                       primal_objective,
+                       compute_user_objective(lp, primal_objective),
+                       primal_residual_norm,
+                       data.cusparse_view_,
+                       solution);
+      return status;
+    };
+
     while (iter < iteration_limit) {
       raft::common::nvtx::range fun_scope("Barrier: iteration");
 
       if (toc(start_time) > settings.time_limit) {
         settings.log.printf("Barrier time limit exceeded\n");
-        return lp_status_t::TIME_LIMIT;
+        return return_current_iterate(lp_status_t::TIME_LIMIT);
       }
       if (settings.concurrent_halt != nullptr && *settings.concurrent_halt == 1) {
         settings.log.printf("Barrier solver halted\n");
@@ -4729,7 +4747,7 @@ lp_status_t barrier_solver_t<i_t, f_t>::barrier_advanced_solve(f_t start_time,
       }
       if (toc(start_time) > settings.time_limit) {
         settings.log.printf("Barrier time limit exceeded\n");
-        return lp_status_t::TIME_LIMIT;
+        return return_current_iterate(lp_status_t::TIME_LIMIT);
       }
       if (settings.concurrent_halt != nullptr && *settings.concurrent_halt == 1) {
         settings.log.printf("Barrier solver halted\n");
@@ -4774,7 +4792,7 @@ lp_status_t barrier_solver_t<i_t, f_t>::barrier_advanced_solve(f_t start_time,
       data.has_solve_info    = false;
       if (toc(start_time) > settings.time_limit) {
         settings.log.printf("Barrier time limit exceeded\n");
-        return lp_status_t::TIME_LIMIT;
+        return return_current_iterate(lp_status_t::TIME_LIMIT);
       }
       if (settings.concurrent_halt != nullptr && *settings.concurrent_halt == 1) {
         settings.log.printf("Barrier solver halted\n");
@@ -4962,19 +4980,7 @@ lp_status_t barrier_solver_t<i_t, f_t>::barrier_advanced_solve(f_t start_time,
         }
       }
     }
-    raft::copy(data.x.data(), data.d_x_.data(), data.d_x_.size(), stream_view_);
-    raft::copy(data.y.data(), data.d_y_.data(), data.d_y_.size(), stream_view_);
-    raft::copy(data.z.data(), data.d_z_.data(), data.d_z_.size(), stream_view_);
-    raft::copy(data.v.data(), data.d_v_.data(), data.d_v_.size(), stream_view_);
-    stream_view_.sync();
-    data.to_solution(lp,
-                     iter,
-                     primal_objective,
-                     compute_user_objective(lp, primal_objective),
-                     primal_residual_norm,
-                     data.cusparse_view_,
-                     solution);
-    return lp_status_t::ITERATION_LIMIT;
+    return return_current_iterate(lp_status_t::ITERATION_LIMIT);
   }
 }
 
