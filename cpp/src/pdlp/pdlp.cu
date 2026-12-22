@@ -3147,11 +3147,10 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
   const int requested_iterations_per_graph = graph_hyper.iterations_per_graph;
   // Reject graph iteration counts that cannot fit between checkpoints before allocating their
   // weights.
-  iteration_graph_eligible =
-    iteration_graph_eligible && requested_iterations_per_graph > 1 &&
-    graph_hyper.major_iteration > 2 &&
-    requested_iterations_per_graph <= graph_hyper.major_iteration - 2 &&
-    requested_iterations_per_graph <= settings_.iteration_limit;
+  iteration_graph_eligible = iteration_graph_eligible && requested_iterations_per_graph > 1 &&
+                             graph_hyper.major_iteration > 2 &&
+                             requested_iterations_per_graph <= graph_hyper.major_iteration - 2 &&
+                             requested_iterations_per_graph <= settings_.iteration_limit;
   const int iterations_per_graph = iteration_graph_eligible ? requested_iterations_per_graph : 1;
   ordinary_iteration_graph_t<f_t> iteration_graph{stream_view_, iterations_per_graph};
 
@@ -3258,8 +3257,8 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     const bool restarted_this_iteration = std::any_of(
       has_restarted.begin(), has_restarted.end(), [](int restarted) { return restarted == 1; });
     PDLP_DEBUG_LOG("Is Major", takes_major_step);
-    if (!is_major_iteration && !error_occured &&
-        !artificial_restart_check_main_loop && !restarted_this_iteration &&
+    if (!is_major_iteration && !error_occured && !artificial_restart_check_main_loop &&
+        !restarted_this_iteration &&
         ordinary_iteration_graph_fits(total_pdlp_iterations_,
                                       internal_solver_iterations_,
                                       settings_.iteration_limit,
