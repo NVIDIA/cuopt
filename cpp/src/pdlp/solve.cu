@@ -2503,13 +2503,30 @@ optimization_problem_solution_t<i_t, f_t> solve_lp(
         cuopt::device_copy(solution.get_reduced_cost(), op_problem.get_handle_ptr()->get_stream());
       bool status_to_skip = false;
 
-      presolver->undo_from_device(primal_solution,
-                                  dual_solution,
-                                  reduced_costs,
-                                  cuopt::mathematical_optimization::problem_category_t::LP,
-                                  status_to_skip,
-                                  settings.dual_postsolve,
-                                  op_problem.get_handle_ptr()->get_stream());
+      // A limit hit before the first iterate leaves a zero placeholder with a NaN objective.
+      // Postsolving it would fill in removed variables and make it look like a solution.
+      const auto status = solution.get_termination_status();
+      const bool no_iterate =
+        (status == pdlp_termination_status_t::IterationLimit ||
+         status == pdlp_termination_status_t::TimeLimit) &&
+        std::isnan(solution.get_additional_termination_information().primal_objective);
+      if (no_iterate) {
+        auto stream = op_problem.get_handle_ptr()->get_stream();
+        primal_solution.resize(op_problem.get_n_variables(), stream);
+        dual_solution.resize(op_problem.get_n_constraints(), stream);
+        reduced_costs.resize(op_problem.get_n_variables(), stream);
+        for (auto* v : {&primal_solution, &dual_solution, &reduced_costs}) {
+          thrust::fill(rmm::exec_policy(stream), v->begin(), v->end(), f_t{0});
+        }
+      } else {
+        presolver->undo_from_device(primal_solution,
+                                    dual_solution,
+                                    reduced_costs,
+                                    cuopt::mathematical_optimization::problem_category_t::LP,
+                                    status_to_skip,
+                                    settings.dual_postsolve,
+                                    op_problem.get_handle_ptr()->get_stream());
+      }
 
       std::vector<
         typename optimization_problem_solution_t<i_t, f_t>::additional_termination_information_t>

@@ -5,9 +5,11 @@
  */
 /* clang-format on */
 
+#include <cuopt/mathematical_optimization/io/parser.hpp>
 #include <cuopt/mathematical_optimization/pdlp/solver_settings.hpp>
 #include <cuopt/mathematical_optimization/solve.hpp>
 
+#include <utilities/common_utils.hpp>
 #include <utilities/copy_helpers.hpp>
 #include <utilities/inline_lp_test_utils.hpp>
 
@@ -15,6 +17,8 @@
 
 #include <gmock/gmock.h>
 
+#include <cmath>
+#include <numeric>
 #include <tuple>
 #include <vector>
 
@@ -94,5 +98,58 @@ INSTANTIATE_TEST_SUITE_P(
   lp_solution_test,
   ::testing::Combine(::testing::Values(method_t::PDLP, method_t::DualSimplex, method_t::Barrier),
                      ::testing::Values(presolver_t::None, presolver_t::PSLP, presolver_t::Papilo)));
+
+// Presolve reduces afiro, so these also cover mapping the barrier result back to the user problem.
+class barrier_limit_test : public ::testing::TestWithParam<presolver_t> {
+ protected:
+  void SetUp() override
+  {
+    settings.method         = method_t::Barrier;
+    settings.presolver      = GetParam();
+    settings.crossover      = false;
+    settings.log_to_console = false;
+  }
+
+  io::mps_data_model_t<int, double> problem = io::read_mps<int, double>(
+    cuopt::test::get_rapids_dataset_root_dir() + "/linear_programming/afiro_original.mps", true);
+  pdlp_solver_settings_t<int, double> settings;
+  const raft::handle_t handle;
+};
+
+TEST_P(barrier_limit_test, iteration_limit_returns_current_iterate)
+{
+  settings.iteration_limit = 5;
+  auto solution            = solve_lp(&handle, problem, settings);
+
+  ASSERT_EQ(solution.get_termination_status(), pdlp_termination_status_t::IterationLimit);
+  const auto primal = cuopt::host_copy(solution.get_primal_solution(), handle.get_stream());
+  const auto& c     = problem.get_objective_coefficients();
+  ASSERT_EQ(primal.size(), c.size());
+  EXPECT_THAT(primal, testing::Contains(testing::Ne(0.0)));
+  EXPECT_NEAR(solution.get_objective_value(),
+              std::inner_product(c.begin(), c.end(), primal.begin(), 0.0),
+              1e-6);
+}
+
+TEST_P(barrier_limit_test, time_limit_before_first_iterate_returns_zeros)
+{
+  // Barrier setup takes far longer than this, so barrier stops before its first iteration.
+  settings.time_limit = 1e-4;
+  auto solution       = solve_lp(&handle, problem, settings);
+
+  ASSERT_EQ(solution.get_termination_status(), pdlp_termination_status_t::TimeLimit);
+  EXPECT_TRUE(std::isnan(solution.get_objective_value()));
+  const auto primal = cuopt::host_copy(solution.get_primal_solution(), handle.get_stream());
+  const auto dual   = cuopt::host_copy(solution.get_dual_solution(), handle.get_stream());
+  EXPECT_EQ(primal.size(), problem.get_objective_coefficients().size());
+  EXPECT_THAT(primal, testing::Each(0.0));
+  EXPECT_THAT(dual, testing::Each(0.0));
+}
+
+INSTANTIATE_TEST_SUITE_P(Presolvers,
+                         barrier_limit_test,
+                         ::testing::Values(presolver_t::None,
+                                           presolver_t::PSLP,
+                                           presolver_t::Papilo));
 
 }  // namespace cuopt::mathematical_optimization::test

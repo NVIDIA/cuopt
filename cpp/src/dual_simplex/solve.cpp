@@ -32,6 +32,7 @@
 
 #include <raft/core/nvtx.hpp>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -43,6 +44,15 @@
 namespace cuopt::mathematical_optimization::simplex {
 
 namespace {
+
+// Limit exits that happen before the first iterate leave the objective at its NaN default.
+template <typename i_t, typename f_t>
+bool barrier_returned_iterate(lp_status_t status, const lp_solution_t<i_t, f_t>& solution)
+{
+  return status == lp_status_t::OPTIMAL ||
+         ((status == lp_status_t::ITERATION_LIMIT || status == lp_status_t::TIME_LIMIT) &&
+          !std::isnan(solution.user_objective));
+}
 
 template <typename i_t, typename f_t>
 void unscale_uncrush_barrier_to_user(const user_problem_t<i_t, f_t>& user_problem,
@@ -574,7 +584,7 @@ lp_status_t solve_linear_program_with_barrier(
       *xf->barrier_lp, xf->presolve_info, barrier_settings);
     lp_status_t barrier_status =
       barrier_solver.solve_with_cache(start_time, barrier_solution, cache);
-    if (barrier_status == lp_status_t::OPTIMAL) {
+    if (barrier_returned_iterate(barrier_status, barrier_solution)) {
       unscale_uncrush_barrier_to_user(user_problem,
                                       cache->handle_ptr(),
                                       xf->original_num_rows,
@@ -587,6 +597,8 @@ lp_status_t solve_linear_program_with_barrier(
                                       barrier_settings,
                                       barrier_solution,
                                       solution);
+    }
+    if (barrier_status == lp_status_t::OPTIMAL) {
       cache->mark_clean();
     } else {
       cache->clear();
@@ -733,7 +745,7 @@ lp_status_t solve_linear_program_with_barrier(
     }
   }
 
-  if (barrier_status == lp_status_t::OPTIMAL) {
+  if (barrier_returned_iterate(barrier_status, barrier_solution)) {
 #ifdef COMPUTE_SCALED_RESIDUALS
     std::vector<f_t> scaled_residual = barrier_lp.rhs;
     matrix_vector_multiply(barrier_lp.A, 1.0, barrier_solution.x, -1.0, scaled_residual);
