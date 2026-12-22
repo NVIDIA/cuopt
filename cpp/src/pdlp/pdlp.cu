@@ -3205,7 +3205,9 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       if (skip_first_step)
         skip_first_step = false;
       else
-        take_step(total_pdlp_iterations_, /*major*/ true);
+        take_step(total_pdlp_iterations_,
+                  /*major*/ true,
+                  is_major_iteration || artificial_restart_check_main_loop);
 
       if (verbose) {
         std::cout << "-------------------------------" << std::endl;
@@ -3295,7 +3297,7 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
       // initial_fixed_point_error_.
       if (checkpoint_restarted && settings_.hyper_params.use_reflected_primal_dual &&
           settings_.hyper_params.use_fixed_point_error) {
-        take_step(total_pdlp_iterations_, /*major*/ true);
+        take_step(total_pdlp_iterations_, /*major*/ true, /*compute_fixed_point_error*/ true);
       }
     } else {
       // MINOR steps
@@ -3389,7 +3391,8 @@ void pdlp_solver_t<i_t, f_t>::take_constant_step(bool is_major_iteration)
 
 template <typename i_t, typename f_t>
 void pdlp_solver_t<i_t, f_t>::take_step([[maybe_unused]] i_t total_pdlp_iterations,
-                                        [[maybe_unused]] bool is_major_iteration)
+                                        [[maybe_unused]] bool is_major_iteration,
+                                        bool compute_fixed_point_error)
 {
   if (settings_.hyper_params.use_adaptive_step_size_strategy) {
     cuopt_expects(!batch_mode_,
@@ -3404,8 +3407,9 @@ void pdlp_solver_t<i_t, f_t>::take_step([[maybe_unused]] i_t total_pdlp_iteratio
 
   // Major steps are the only ones that produce the artifacts (potential_next_*, reflected_*,
   // current_AtY) consumed by compute_fixed_error. Non-major steps leave those stale.
-  if (is_major_iteration && settings_.hyper_params.use_reflected_primal_dual &&
+  if (compute_fixed_point_error && settings_.hyper_params.use_reflected_primal_dual &&
       settings_.hyper_params.use_fixed_point_error) {
+    cuopt_assert(is_major_iteration, "finalize_fixed_point_error requires a major step");
     finalize_fixed_point_error();
   }
 

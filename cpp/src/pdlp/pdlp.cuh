@@ -156,8 +156,10 @@ class pdlp_solver_t {
                                  const pdlp_termination_status_t& termination_current,
                                  const pdlp_termination_status_t& termination_average);
 
+  // the compute_fixed_point_error parameter can be dropped if we drop conditional_major
   void take_step([[maybe_unused]] i_t total_pdlp_iterations,
-                 [[maybe_unused]] bool is_major_iteration);
+                 [[maybe_unused]] bool is_major_iteration,
+                 bool compute_fixed_point_error = false);
   // Advance the iteration counters for the single PDHG step that was just taken by
   // take_step()
   void increment_pdhg_iteration_counters();
