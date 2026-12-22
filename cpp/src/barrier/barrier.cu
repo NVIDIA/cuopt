@@ -1079,10 +1079,24 @@ class iteration_data_t {
     return degree;
   }
 
+  sparse_cone_views_t<i_t, f_t> make_cone_views()
+  {
+    sparse_cone_views_t<i_t, f_t> cone_views;
+    if (has_cones()) {
+      cone_views.element_cone_ids      = cuopt::make_span(cones().element_cone_ids);
+      cone_views.cone_offsets          = cuopt::make_span(cones().cone_offsets);
+      cone_views.sparse_cone_ids       = cuopt::make_span(cones().sparse_cone_ids);
+      cone_views.sparse_entry_offsets  = cuopt::make_span(cones().sparse_entry_offsets);
+      cone_views.n_sparse_cone_entries = cones().n_sparse_cone_entries;
+    }
+    return cone_views;
+  }
+
   // build: first call, device CSR and metadata.
+  // refill_Q: in-place refill of primal rows (0..n-1) after Q values change; keeps pointers intact.
   // reset_for_reuse: values only; cone block back to the cold-start matrix.
   // update: values only; cone block from the current Nesterov-Todd scaling.
-  enum class augmented_form_t { build, reset_for_reuse, update };
+  enum class augmented_form_t { build, refill_Q, reset_for_reuse, update };
 
   void form_augmented(augmented_form_t mode = augmented_form_t::update)
   {
@@ -1107,15 +1121,6 @@ class iteration_data_t {
         cone_kkt_data_.dense_soc_kkt_nnz = 0;
       }
 
-      sparse_cone_views_t<i_t, f_t> cone_views;
-      if (has_soc) {
-        cone_views.element_cone_ids      = cuopt::make_span(cones().element_cone_ids);
-        cone_views.cone_offsets          = cuopt::make_span(cones().cone_offsets);
-        cone_views.sparse_cone_ids       = cuopt::make_span(cones().sparse_cone_ids);
-        cone_views.sparse_entry_offsets  = cuopt::make_span(cones().sparse_entry_offsets);
-        cone_views.n_sparse_cone_entries = cones().n_sparse_cone_entries;
-      }
-
       if (n_sparse_cone_entries > 0) {
         cone_kkt_data_.sparse_Hs_diag.resize(n_sparse_cone_entries, stream_view_);
       }
@@ -1133,7 +1138,7 @@ class iteration_data_t {
                                       device_Q_csc_,
                                       device_AT_csc_,
                                       raft::device_span<const f_t>{d_diag_.data(), d_diag_.size()},
-                                      cone_views,
+                                      make_cone_views(),
                                       cone_kkt_data_,
                                       d_augmented_diagonal_indices_,
                                       device_augmented,
@@ -1155,6 +1160,38 @@ class iteration_data_t {
       settings_.log.printf("|| Aug - Aug^T ||_1 %e\n", error.norm1());
       cuopt_assert(error.norm1() <= 1e-2, "|| Aug - Aug^T ||_1 > 1e-2");
 #endif
+    } else if (mode == augmented_form_t::refill_Q) {
+      if (n > 0) {
+        raft::common::nvtx::range scope("Barrier: augmented: device CSR fill");
+        auto views        = make_cone_kkt_views(cone_kkt_data_, d_augmented_diagonal_indices_);
+        const size_t grid = raft::ceildiv<size_t>(n, augmented_csr_block_size);
+        fill_augmented_csr_row_kernel<i_t, f_t>
+          <<<grid, augmented_csr_block_size, 0, stream_view_.get()>>>(
+            n,
+            n,
+            m,
+            p,
+            cone_start(),
+            m_c,
+            nnzQ,
+            dual_perturb,
+            primal_perturb,
+            device_A_csc_.view(),
+            device_Q_csc_.view(),
+            device_AT_csc_.view(),
+            raft::device_span<const f_t>{d_diag_.data(), d_diag_.size()},
+            cuopt::make_span(device_augmented.row_start),
+            cuopt::make_span(device_augmented.j),
+            cuopt::make_span(device_augmented.x),
+            make_cone_views(),
+            cuopt::make_span(cone_kkt_data_.sparse_ids_by_cone),
+            cuopt::make_span(cone_kkt_data_.dense_ids_by_cone),
+            cuopt::make_span(cone_kkt_data_.dense_block_offsets),
+            cuopt::make_span(cone_kkt_data_.dense_cone_entry_rank),
+            views);
+        RAFT_CUDA_TRY(cudaPeekAtLastError());
+      }
+      handle_ptr->sync_stream();
     } else {
       const i_t linear_n = has_soc ? cone_start() : n;
 
@@ -5175,29 +5212,12 @@ void apply_barrier_quadratic_objective(iteration_data_t<int, double>& data,
   raft::copy(
     data.device_Q_csc_.x.data(), device_values.data(), device_values.size(), data.stream_view_);
 
-  // Only the build pass of form_augmented writes Q's off-diagonal values.
+  // Only the build pass of form_augmented writes Q's off-diagonal values and cone Q buffers.
   if (data.use_augmented) {
-    thrust::for_each_n(rmm::exec_policy(data.stream_view_),
-                       thrust::make_counting_iterator<int>(0),
-                       data.A.n,
-                       [aug_x         = cuopt::make_span(data.device_augmented.x),
-                        aug_row_start = cuopt::make_span(data.device_augmented.row_start),
-                        Qv            = data.device_Q_csc_.view()] __device__(int row) {
-                         int q           = aug_row_start[row];
-                         int p           = Qv.col_start[row];
-                         const int p_end = Qv.col_start[row + 1];
-                         for (; p < p_end && Qv.i[p] < row; ++p) {
-                           aug_x[q++] = -Qv.x[p];
-                         }
-                         if (p < p_end && Qv.i[p] == row) { ++p; }
-                         ++q;
-                         for (; p < p_end; ++p) {
-                           aug_x[q++] = -Qv.x[p];
-                         }
-                       });
-    RAFT_CHECK_CUDA(data.stream_view_.get());
+    data.form_augmented(iteration_data_t<int, double>::augmented_form_t::refill_Q);
+  } else {
+    data.handle_ptr->sync_stream();
   }
-  data.handle_ptr->sync_stream();
 }
 
 #ifdef DUAL_SIMPLEX_INSTANTIATE_DOUBLE
