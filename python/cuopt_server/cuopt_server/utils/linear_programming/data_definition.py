@@ -710,14 +710,18 @@ class SolutionData(StrictModel):
         default=None,
         description=("Category of the solution: LP, MIP, or IP"),
     )
-    primal_solution: Optional[List[float]] = Field(
-        default=None,
-        description=("Primal solution of the LP problem"),
-    )
-    dual_solution: Optional[List[float]] = Field(
+    primal_solution: Optional[List[Optional[float]]] = Field(
         default=None,
         description=(
-            "Note: Only applicable to LP \nDual solution of the LP problem\n"
+            "Primal solution of the LP problem. Entries are null when the "
+            "termination status has no solution"
+        ),
+    )
+    dual_solution: Optional[List[Optional[float]]] = Field(
+        default=None,
+        description=(
+            "Note: Only applicable to LP \nDual solution of the LP problem. "
+            "Entries are null when the termination status has no solution\n"
         ),
     )
     solver_time: Optional[float] = Field(
@@ -733,17 +737,24 @@ class SolutionData(StrictModel):
     )
     primal_objective: Optional[float] = Field(
         default=None,
-        description=("Primal objective of the LP problem"),
+        description=(
+            "Primal objective of the LP problem. Null when the termination "
+            "status has no solution"
+        ),
     )
     dual_objective: Optional[float] = Field(
         default=None,
         description=(
-            "Note: Only applicable to LP \nDual objective of the LP problem \n"
+            "Note: Only applicable to LP \nDual objective of the LP problem. "
+            "Null when the termination status has no solution\n"
         ),
     )
     vars: Dict = Field(
         default={},
-        description=("Dictionary mapping each variable (name) to its value"),
+        description=(
+            "Dictionary mapping each variable (name) to its value. Values "
+            "are null when the termination status has no solution"
+        ),
     )
     lp_statistics: Dict = Field(
         default={},
@@ -754,10 +765,11 @@ class SolutionData(StrictModel):
             "reduced cost and gap \n"
         ),
     )
-    reduced_cost: Optional[List[float]] = Field(
+    reduced_cost: Optional[List[Optional[float]]] = Field(
         default=None,
         description=(
-            "Note: Only applicable to LP \nReduced cost of the solution\n"
+            "Note: Only applicable to LP \nReduced cost of the solution. "
+            "Entries are null when the termination status has no solution\n"
         ),
     )
     milp_statistics: Dict = Field(
