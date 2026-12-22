@@ -2822,15 +2822,10 @@ static bool ordinary_iteration_graph_fits(i_t total,
   }
   for (int offset = 0; offset < iterations_per_graph; ++offset) {
     const i_t iteration = total + offset;
-    // Preserve every host checkpoint and both independent major-step triggers.
-    // PDHG's (iteration + 2) trigger is unconditional even when conditional
-    // termination checks are disabled. Recompute the period at each step.
+    // Preserve every host checkpoint and major-step trigger.
     if (iteration <= hyper_params.min_iteration_restart ||
         iteration % hyper_params.major_iteration == 0 ||
-        (iteration + 1) % hyper_params.major_iteration == 0 ||
-        (iteration + 2) % conditional_major<i_t>(iteration + 2) == 0 ||
-        (hyper_params.use_conditional_major &&
-         iteration % conditional_major<i_t>(iteration) == 0)) {
+        (iteration + 1) % hyper_params.major_iteration == 0) {
       return false;
     }
   }
@@ -3151,13 +3146,11 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
 #endif
   const int requested_iterations_per_graph = graph_hyper.iterations_per_graph;
   // Reject graph iteration counts that cannot fit between checkpoints before allocating their
-  // weights. PDHG's conditional-major checkpoint is required even when host checks are disabled.
-  iteration_graph_eligible =
-    iteration_graph_eligible && requested_iterations_per_graph > 1 &&
-    graph_hyper.major_iteration > 2 &&
-    requested_iterations_per_graph <= graph_hyper.major_iteration - 2 &&
-    requested_iterations_per_graph < conditional_major<i_t>(std::numeric_limits<i_t>::max()) &&
-    requested_iterations_per_graph <= settings_.iteration_limit;
+  // weights.
+  iteration_graph_eligible = iteration_graph_eligible && requested_iterations_per_graph > 1 &&
+                             graph_hyper.major_iteration > 2 &&
+                             requested_iterations_per_graph <= graph_hyper.major_iteration - 2 &&
+                             requested_iterations_per_graph <= settings_.iteration_limit;
   const int iterations_per_graph = iteration_graph_eligible ? requested_iterations_per_graph : 1;
   ordinary_iteration_graph_t<f_t> iteration_graph{stream_view_, iterations_per_graph};
 
@@ -3170,15 +3163,10 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     bool error_occured                      = (step_size_strategy_.get_valid_step_size() == -1);
     bool artificial_restart_check_main_loop = false;
     std::vector<int> has_restarted(climber_strategies_.size(), 0);
-    bool is_conditional_major =
-      (settings_.hyper_params.use_conditional_major)
-        ? (total_pdlp_iterations_ % conditional_major<i_t>(total_pdlp_iterations_)) == 0
-        : false;
     if (settings_.hyper_params.artificial_restart_in_main_loop)
       artificial_restart_check_main_loop =
         restart_strategy_.should_do_artificial_restart(total_pdlp_iterations_);
-    if (is_major_iteration || artificial_restart_check_main_loop || error_occured ||
-        is_conditional_major) {
+    if (is_major_iteration || artificial_restart_check_main_loop || error_occured) {
       if (verbose) {
         std::cout << "-------------------------------" << std::endl;
         std::cout << internal_solver_iterations_ << std::endl;
@@ -3269,8 +3257,8 @@ optimization_problem_solution_t<i_t, f_t> pdlp_solver_t<i_t, f_t>::run_solver(co
     const bool restarted_this_iteration = std::any_of(
       has_restarted.begin(), has_restarted.end(), [](int restarted) { return restarted == 1; });
     PDLP_DEBUG_LOG("Is Major", takes_major_step);
-    if (!is_major_iteration && !is_conditional_major && !error_occured &&
-        !artificial_restart_check_main_loop && !restarted_this_iteration &&
+    if (!is_major_iteration && !error_occured && !artificial_restart_check_main_loop &&
+        !restarted_this_iteration &&
         ordinary_iteration_graph_fits(total_pdlp_iterations_,
                                       internal_solver_iterations_,
                                       settings_.iteration_limit,

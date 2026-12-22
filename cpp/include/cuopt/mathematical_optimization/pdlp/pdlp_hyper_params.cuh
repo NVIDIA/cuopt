@@ -69,7 +69,6 @@ struct pdlp_hyper_params_t {
   double restart_k_i                                              = 0.01;
   double restart_k_d                                              = 0.0;
   double restart_i_smooth                                         = 0.3;
-  bool use_conditional_major                                      = true;
   reduced_matrix_mode_t reduced_matrix                            = reduced_matrix_mode_t::DEFAULT;
 };
 
