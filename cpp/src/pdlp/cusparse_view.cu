@@ -179,6 +179,8 @@ using cusparseSpMVOp_createDescr_sig  = cusparse_sig<cusparseHandle_t,
                                                      void*>;
 using cusparseSpMVOp_createPlan_sig =
   cusparse_sig<cusparseHandle_t, cusparseSpMVOpDescr_t, cusparseSpMVOpPlan_t*, char*, size_t>;
+using cusparseSpMVOp_setGlobalUserData_sig =
+  cusparse_sig<cusparseHandle_t, cusparseSpMVOpPlan_t, const char*, void*, size_t>;
 using cusparseSpMVOp_sig = cusparse_sig<cusparseHandle_t,
                                         cusparseSpMVOpPlan_t,
                                         const void*,
@@ -194,12 +196,12 @@ cusparseStatus_t cusparse_spmvop_buffer_size(cusparseHandle_t handle,
                                              cusparseDnVecDescr_t vecY,
                                              cusparseDnVecDescr_t vecZ,
                                              cudaDataType computeType,
-                                             size_t* bufferSize)
+                                             size_t* bufferSize,
+                                             cusparseSpMVOpAlg_t alg = CUSPARSE_SPMVOP_ALG_DEFAULT)
 {
   static const auto fn =
     dynamic_load_runtime::function<cusparseSpMVOp_bufferSize_sig>("cusparseSpMVOp_bufferSize");
-  return (*fn)(
-    handle, opA, matA, vecX, vecY, vecZ, computeType, CUSPARSE_SPMVOP_ALG_DEFAULT, bufferSize);
+  return (*fn)(handle, opA, matA, vecX, vecY, vecZ, computeType, alg, bufferSize);
 }
 
 cusparseStatus_t cusparse_spmvop_create_descr(cusparseHandle_t handle,
@@ -210,12 +212,12 @@ cusparseStatus_t cusparse_spmvop_create_descr(cusparseHandle_t handle,
                                               cusparseDnVecDescr_t vecY,
                                               cusparseDnVecDescr_t vecZ,
                                               cudaDataType computeType,
-                                              void* buffer)
+                                              void* buffer,
+                                              cusparseSpMVOpAlg_t alg = CUSPARSE_SPMVOP_ALG_DEFAULT)
 {
   static const auto fn =
     dynamic_load_runtime::function<cusparseSpMVOp_createDescr_sig>("cusparseSpMVOp_createDescr");
-  return (*fn)(
-    handle, descr, opA, matA, vecX, vecY, vecZ, computeType, CUSPARSE_SPMVOP_ALG_DEFAULT, buffer);
+  return (*fn)(handle, descr, opA, matA, vecX, vecY, vecZ, computeType, alg, buffer);
 }
 
 void cusparse_spmvop_descr_deleter_t::operator()(cusparseSpMVOpDescr_t descr) const noexcept
@@ -241,11 +243,12 @@ cusparse_spmvop_descr_uptr make_spmvop_descr(cusparseHandle_t handle,
                                              cusparse_dn_vec_descr_view vecY,
                                              cusparse_dn_vec_descr_view vecZ,
                                              cudaDataType computeType,
-                                             rmm::device_uvector<uint8_t>& buffer)
+                                             rmm::device_uvector<uint8_t>& buffer,
+                                             cusparseSpMVOpAlg_t alg)
 {
   cusparseSpMVOpDescr_t descr{nullptr};
   RAFT_CUSPARSE_TRY(cusparse_spmvop_create_descr(
-    handle, &descr, opA, matA, vecX, vecY, vecZ, computeType, buffer.data()));
+    handle, &descr, opA, matA, vecX, vecY, vecZ, computeType, buffer.data(), alg));
   return cusparse_spmvop_descr_uptr{descr};
 }
 
@@ -258,6 +261,57 @@ cusparse_spmvop_plan_uptr make_spmvop_plan(cusparseHandle_t handle, cusparseSpMV
   // cuOpt does not supply user-provided LTO IR; pass nullptr/0 so cuSPARSE JITs internally.
   RAFT_CUSPARSE_TRY((*fn)(handle, descr, &plan, /*ltoIRBuf=*/nullptr, /*ltoIRSize=*/0));
   return cusparse_spmvop_plan_uptr{plan};
+}
+
+cusparse_spmvop_plan_uptr make_spmvop_plan_with_epilogue(cusparseHandle_t handle,
+                                                         cusparseSpMVOpDescr_t descr,
+                                                         const char* lto_ir,
+                                                         size_t lto_ir_size)
+{
+  static const auto fn =
+    dynamic_load_runtime::function<cusparseSpMVOp_createPlan_sig>("cusparseSpMVOp_createPlan");
+  if (!fn.has_value()) { EXE_CUOPT_FAIL("Unable to resolve cusparseSpMVOp_createPlan at runtime"); }
+  cusparseSpMVOpPlan_t plan{nullptr};
+  RAFT_CUSPARSE_TRY((*fn)(handle, descr, &plan, const_cast<char*>(lto_ir), lto_ir_size));
+  return cusparse_spmvop_plan_uptr{plan};
+}
+
+void create_spmvop_epilogue_plan(spmvop_epilogue_plan_t& out,
+                                 cusparseHandle_t handle,
+                                 cuda::stream_ref stream,
+                                 cusparse_sp_mat_descr_view matA,
+                                 cusparse_dn_vec_descr_view vecX,
+                                 cusparse_dn_vec_descr_view vecZ,
+                                 cusparseSpMVOpAlg_t alg,
+                                 const char* lto_ir,
+                                 size_t lto_ir_size)
+{
+  RAFT_CUSPARSE_TRY(cusparseSetStream(handle, stream.get()));
+  size_t buffer_size = 0;
+  RAFT_CUSPARSE_TRY(cusparse_spmvop_buffer_size(handle,
+                                                CUSPARSE_OPERATION_NON_TRANSPOSE,
+                                                matA,
+                                                vecX,
+                                                vecZ,
+                                                vecZ,
+                                                CUDA_R_64F,
+                                                &buffer_size,
+                                                alg));
+  out.buffer.resize(buffer_size, stream);
+  out.descr = make_spmvop_descr(
+    handle, CUSPARSE_OPERATION_NON_TRANSPOSE, matA, vecX, vecZ, vecZ, CUDA_R_64F, out.buffer, alg);
+  out.plan = make_spmvop_plan_with_epilogue(handle, out.descr.get(), lto_ir, lto_ir_size);
+}
+
+void cusparse_spmvop_set_global_user_data(
+  cusparseHandle_t handle, cusparseSpMVOpPlan_t plan, const char* name, void* data, size_t size)
+{
+  static const auto fn = dynamic_load_runtime::function<cusparseSpMVOp_setGlobalUserData_sig>(
+    "cusparseSpMVOp_setGlobalUserData");
+  if (!fn.has_value()) {
+    EXE_CUOPT_FAIL("Unable to resolve cusparseSpMVOp_setGlobalUserData at runtime");
+  }
+  RAFT_CUSPARSE_TRY((*fn)(handle, plan, name, data, size));
 }
 
 void cusparse_spmvop_run(cusparseHandle_t handle,
@@ -1211,6 +1265,135 @@ bool is_cusparse_runtime_spmvop_supported()
 }
 
 // Creates SpMVOp plans. Must be called after scale_problem() so plans use the scaled matrix.
+namespace {
+// Switches the pointer mode of a cuSPARSE handle for one scope and restores it.
+class pointer_mode_guard_t {
+ public:
+  pointer_mode_guard_t(cusparseHandle_t handle, cusparsePointerMode_t wanted) : handle_(handle)
+  {
+    RAFT_CUSPARSE_TRY(cusparseGetPointerMode(handle_, &previous_));
+    if (previous_ != wanted) {
+      RAFT_CUSPARSE_TRY(cusparseSetPointerMode(handle_, wanted));
+      changed_ = true;
+    }
+  }
+  ~pointer_mode_guard_t()
+  {
+    if (changed_) { RAFT_CUSPARSE_TRY_NO_THROW(cusparseSetPointerMode(handle_, previous_)); }
+  }
+  pointer_mode_guard_t(const pointer_mode_guard_t&)            = delete;
+  pointer_mode_guard_t& operator=(const pointer_mode_guard_t&) = delete;
+
+ private:
+  cusparseHandle_t handle_;
+  cusparsePointerMode_t previous_{CUSPARSE_POINTER_MODE_DEVICE};
+  bool changed_{false};
+};
+}  // namespace
+
+// Mixed precision with SpMVOp: y = M x for the FP32 matrices M = A and A^T, FP64 vectors and
+// compute type, host scalars alpha = 1 and beta = 0. On any failure CSR_ALG2 stays.
+template <typename i_t, typename f_t>
+void cusparse_view_t<i_t, f_t>::create_mixed_spmv_op_plans([[maybe_unused]] bool is_reflected)
+{
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  if constexpr (std::is_same_v<f_t, double>) {
+    if (!mixed_precision_enabled_ || batch_mode_ || !is_cusparse_runtime_spmvop_supported()) {
+      return;
+    }
+    const auto stream = handle_ptr_->get_stream();
+    auto handle       = handle_ptr_->get_cusparse_handle();
+    try {
+      RAFT_CUSPARSE_TRY(cusparseSetStream(handle, stream.get()));
+      auto at = std::make_unique<spmvop_epilogue_plan_t>(stream);
+      create_spmvop_epilogue_plan(*at,
+                                  handle,
+                                  stream,
+                                  A_T_mixed_.get(),
+                                  dual_solution.get(),
+                                  current_AtY.get(),
+                                  CUSPARSE_SPMVOP_ALG_DEFAULT,
+                                  nullptr,
+                                  0);
+      std::unique_ptr<spmvop_epilogue_plan_t> a;
+      if (is_reflected) {
+        a = std::make_unique<spmvop_epilogue_plan_t>(stream);
+        create_spmvop_epilogue_plan(*a,
+                                    handle,
+                                    stream,
+                                    A_mixed_.get(),
+                                    reflected_primal_solution.get(),
+                                    dual_gradient.get(),
+                                    CUSPARSE_SPMVOP_ALG_DEFAULT,
+                                    nullptr,
+                                    0);
+      }
+      mixed_op_At_ = std::move(at);
+      mixed_op_A_  = std::move(a);
+    } catch (const std::exception& e) {
+      cudaGetLastError();  // a failed plan must not trip later error checks
+      mixed_op_At_.reset();
+      mixed_op_A_.reset();
+      CUOPT_LOG_INFO("PDLP: mixed-precision SpMVOp unavailable, CSR_ALG2 kept: %s", e.what());
+    }
+  }
+#endif
+}
+
+template <typename i_t, typename f_t>
+bool cusparse_view_t<i_t, f_t>::mixed_spmvop_ready_At() const
+{
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  return mixed_op_At_ != nullptr;
+#else
+  return false;
+#endif
+}
+
+template <typename i_t, typename f_t>
+bool cusparse_view_t<i_t, f_t>::mixed_spmvop_ready_A() const
+{
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  return mixed_op_A_ != nullptr;
+#else
+  return false;
+#endif
+}
+
+template <typename i_t, typename f_t>
+void cusparse_view_t<i_t, f_t>::run_mixed_spmvop_At_y([[maybe_unused]] cudaStream_t stream)
+{
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  auto handle = handle_ptr_->get_cusparse_handle();
+  pointer_mode_guard_t guard(handle, CUSPARSE_POINTER_MODE_HOST);
+  cusparse_spmvop_run(handle,
+                      mixed_op_At_->plan.get(),
+                      &host_one_,
+                      &host_zero_,
+                      dual_solution.get(),
+                      current_AtY.get(),
+                      current_AtY.get(),
+                      stream);
+#endif
+}
+
+template <typename i_t, typename f_t>
+void cusparse_view_t<i_t, f_t>::run_mixed_spmvop_A_x([[maybe_unused]] cudaStream_t stream)
+{
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  auto handle = handle_ptr_->get_cusparse_handle();
+  pointer_mode_guard_t guard(handle, CUSPARSE_POINTER_MODE_HOST);
+  cusparse_spmvop_run(handle,
+                      mixed_op_A_->plan.get(),
+                      &host_one_,
+                      &host_zero_,
+                      reflected_primal_solution.get(),
+                      dual_gradient.get(),
+                      dual_gradient.get(),
+                      stream);
+#endif
+}
+
 template <typename i_t, typename f_t>
 void cusparse_view_t<i_t, f_t>::create_spmv_op_plans(bool is_reflected)
 {

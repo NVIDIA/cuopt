@@ -71,6 +71,15 @@ struct pdlp_hyper_params_t {
   double restart_i_smooth                                         = 0.3;
   bool use_conditional_major                                      = true;
   reduced_matrix_mode_t reduced_matrix                            = reduced_matrix_mode_t::DEFAULT;
+  // Fold the Halpern primal and dual updates into the epilogue of the cuSPARSE SpMVOp that
+  // produces A^T y and A x, so each half-step is one kernel instead of an SpMV and an elementwise
+  // kernel (FP64, non-batch, single GPU, SpMVOp available at runtime, not in major iterations).
+  bool spmvop_epilogue_fusion = false;
+  // SpMVOp algorithm of the fused half-steps: 0 default (ALG1), 1 ALG1, 2 ALG2.
+  int spmvop_epilogue_alg = 0;
+  // Mixed-precision PDLP (FP32 matrix, FP64 vectors): call cusparseSpMVOp with host scalars for
+  // A x and A^T y instead of CSR_ALG2. Falls back to CSR_ALG2 if SpMVOp is unavailable.
+  bool mixed_precision_spmvop = true;
 };
 
 // TODO most likely we want to get rid of pdlp_solver_mode and just have prebuilt
