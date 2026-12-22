@@ -119,6 +119,23 @@ auto test_vanilla_model()
 TEST(order_locations, vanilla_pdp) { test_vanilla_model<request_t::PDP>(); }
 TEST(order_locations, vanilla_vrp) { test_vanilla_model<request_t::VRP>(); }
 
+TEST(order_locations, out_of_range)
+{
+  int nlocations = 4;
+  int norders    = 3;
+
+  raft::handle_t handle;
+  auto stream = handle.get_stream();
+
+  // nlocations is 4, so valid order locations are in [0, 3]. One entry is
+  // exactly one past the last valid index.
+  std::vector<int> order_locations = {1, 2, nlocations};
+  auto v_order_locations           = cuopt::device_copy(order_locations, stream);
+
+  cuopt::routing::data_model_view_t<int, float> data_model(&handle, nlocations, 2, norders);
+  EXPECT_THROW(data_model.set_order_locations(v_order_locations.data()), cuopt::logic_error);
+}
+
 TEST(order_locations, tsp_vehicle_locations)
 {
   int nlocations                   = 5;
