@@ -1432,8 +1432,10 @@ void convert_user_problem(const user_problem_t<i_t, f_t>& user_problem,
       for (i_t j : equality_rows) {
         dual_problem.lower[j] = -inf;
       }
-      dual_problem.obj_constant = 0.0;
-      dual_problem.obj_scale    = -1.0;
+      // The dual's optimum is minus the primal's, so negating the constant and the
+      // scale keeps obj_scale * (obj + obj_constant) equal to the user objective.
+      dual_problem.obj_constant = -problem.obj_constant;
+      dual_problem.obj_scale    = -problem.obj_scale;
 
       equal_rows = problem.num_cols;
       less_rows  = 0;

@@ -20,6 +20,7 @@ from cuopt.linear_programming.solver.solver_parameters import (
     CUOPT_ABSOLUTE_GAP_TOLERANCE,
     CUOPT_ABSOLUTE_PRIMAL_TOLERANCE,
     CUOPT_DUAL_INFEASIBLE_TOLERANCE,
+    CUOPT_DUALIZE,
     CUOPT_INFEASIBILITY_DETECTION,
     CUOPT_ITERATION_LIMIT,
     CUOPT_METHOD,
@@ -46,6 +47,7 @@ from cuopt.linear_programming.solver_settings import (
 from cuopt.linear_programming.problem import (
     Problem,
     CONTINUOUS,
+    MAXIMIZE,
     MINIMIZE,
 )
 
@@ -940,3 +942,29 @@ def test_unbounded_problem():
     problem.solve(settings)
 
     assert problem.Status.name == "UnboundedOrInfeasible"
+
+
+@pytest.mark.parametrize("sense", [MINIMIZE, MAXIMIZE])
+@pytest.mark.parametrize("dualize", [0, 1])
+def test_barrier_dualize_keeps_objective_constant(sense, dualize):
+    # min  x + 2y + 10  s.t.  x + y >= 1,  x, y >= 0   ->  11 at (1, 0)
+    # max -x - 2y + 10  s.t.  x + y >= 1,  x, y >= 0   ->   9 at (1, 0)
+    problem = Problem("objective_constant")
+    x = problem.addVariable(lb=0.0, vtype=CONTINUOUS, name="x")
+    y = problem.addVariable(lb=0.0, vtype=CONTINUOUS, name="y")
+    problem.addConstraint(x + y >= 1, name="c1")
+    sign = 1.0 if sense == MINIMIZE else -1.0
+    problem.setObjective(sign * x + 2.0 * sign * y + 10.0, sense=sense)
+    expected = 11.0 if sense == MINIMIZE else 9.0
+
+    settings = SolverSettings()
+    settings.set_parameter(CUOPT_METHOD, SolverMethod.Barrier)
+    settings.set_parameter(CUOPT_PRESOLVE, 0)
+    settings.set_parameter(CUOPT_DUALIZE, dualize)
+    solution = problem.solve(settings)
+
+    assert problem.Status.name == "Optimal"
+    assert x.Value == pytest.approx(1.0, abs=1e-5)
+    assert y.Value == pytest.approx(0.0, abs=1e-5)
+    assert solution.get_primal_objective() == pytest.approx(expected, abs=1e-5)
+    assert solution.get_dual_objective() == pytest.approx(expected, abs=1e-5)
