@@ -110,6 +110,56 @@ TEST(c_api, solve_time_bb_preemption)
   // solved by B&B before the diversity solver has time to run
 }
 
+class MipPreemptionTest : public ::testing::TestWithParam<cuopt_int_t> {
+ protected:
+  cuOptOptimizationProblem problem{nullptr};
+  cuOptSolverSettings settings{nullptr};
+  cuOptSolution solution{nullptr};
+
+  void TearDown() override
+  {
+    if (solution) { cuOptDestroySolution(&solution); }
+    if (settings) { cuOptDestroySolverSettings(&settings); }
+    if (problem) { cuOptDestroyProblem(&problem); }
+  }
+};
+
+TEST_P(MipPreemptionTest, improves_feasible_start_before_stopping)
+{
+  const auto filename = cuopt::test::get_rapids_dataset_root_dir() + "/mip/bb_optimality.mps";
+  ASSERT_EQ(cuOptReadProblem(filename.c_str(), &problem), CUOPT_SUCCESS);
+  ASSERT_EQ(cuOptCreateSolverSettings(&settings), CUOPT_SUCCESS);
+  ASSERT_EQ(cuOptSetIntegerParameter(settings, CUOPT_PRESOLVE, CUOPT_PRESOLVE_OFF), CUOPT_SUCCESS);
+  ASSERT_EQ(cuOptSetIntegerParameter(settings, CUOPT_MIP_DETERMINISM_MODE, GetParam()),
+            CUOPT_SUCCESS);
+  ASSERT_EQ(cuOptSetIntegerParameter(settings, CUOPT_NUM_CPU_THREADS, 8), CUOPT_SUCCESS);
+
+  // Minimize x + y with x + 2y >= 3 and nonnegative integer variables.
+  const cuopt_float_t start[] = {3, 0};
+  ASSERT_EQ(cuOptAddMIPStart(settings, start, 2), CUOPT_SUCCESS);
+  ASSERT_EQ(cuOptSolve(problem, settings, &solution), CUOPT_SUCCESS);
+
+  cuopt_int_t status;
+  cuopt_float_t x[2], objective, bound;
+  ASSERT_EQ(cuOptGetTerminationStatus(solution, &status), CUOPT_SUCCESS);
+  ASSERT_EQ(status, CUOPT_TERMINATION_STATUS_OPTIMAL);
+  ASSERT_EQ(cuOptGetObjectiveValue(solution, &objective), CUOPT_SUCCESS);
+  ASSERT_EQ(cuOptGetSolutionBound(solution, &bound), CUOPT_SUCCESS);
+  ASSERT_EQ(cuOptGetPrimalSolution(solution, x), CUOPT_SUCCESS);
+  EXPECT_NEAR(objective, 2.0, 1e-6);
+  EXPECT_NEAR(bound, objective, 1e-6);
+  EXPECT_NEAR(x[0] + x[1], objective, 1e-6);
+  EXPECT_GE(x[0] + 2 * x[1], 3.0 - 1e-6);
+  for (auto value : x) {
+    EXPECT_GE(value, -1e-6);
+    EXPECT_NEAR(value, std::round(value), 1e-6);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(c_api,
+                         MipPreemptionTest,
+                         ::testing::Values(CUOPT_MODE_OPPORTUNISTIC, CUOPT_MODE_DETERMINISTIC));
+
 TEST(c_api, bad_parameter_name) { EXPECT_EQ(test_bad_parameter_name(), CUOPT_INVALID_ARGUMENT); }
 
 TEST(c_api, mip_get_callbacks_only) { EXPECT_EQ(test_mip_get_callbacks_only(), CUOPT_SUCCESS); }
