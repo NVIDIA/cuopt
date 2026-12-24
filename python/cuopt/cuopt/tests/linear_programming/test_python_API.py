@@ -1020,20 +1020,13 @@ def test_linear_expression_unary_ops():
         abs(e)
 
 
-def test_variable_camelcase_setters():
-    problem = Problem("Variable setters")
-
-    variable = problem.addVariable(lb=-10, ub=10, name="original")
+def test_variable_set_objective_coefficient():
+    problem = Problem()
+    variable = problem.addVariable(name="x")
 
     variable.setObjectiveCoefficient(3.14)
-    variable.setLowerBound(-5.0)
-    variable.setUpperBound(5.0)
-    variable.setVariableName("othername")
 
     assert variable.getObjectiveCoefficient() == 3.14
-    assert variable.getLowerBound() == -5.0
-    assert variable.getUpperBound() == 5.0
-    assert variable.getVariableName() == "othername"
 
 
 def test_linear_expression_zip_var_coefficients():

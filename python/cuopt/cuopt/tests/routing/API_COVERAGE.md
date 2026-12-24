@@ -18,8 +18,8 @@ Summary of which APIs from `assignment.py` and `vehicle_routing.py` are exercise
 | `get_message()` | Yes | test_solver |
 | `get_error_status()` | Yes | test_vehicle_properties (test_vehicle_max_times_fail) |
 | `get_error_message()` | Yes | test_vehicle_properties (test_vehicle_max_times_fail) |
-| `get_infeasible_orders()` | Yes | test_solver (test_pdptw) |
-| `get_accepted_solutions()` | Yes | test_solver (test_pdptw) |
+| `get_infeasible_orders()` | Yes | test_vehicle_properties (test_assignment_getters) |
+| `get_accepted_solutions()` | Yes | test_vehicle_properties (test_assignment_getters) |
 | `display_routes()` | Yes | test_vehicle_properties (test_display_routes) |
 
 ---

@@ -779,3 +779,25 @@ def test_display_routes(capsys, with_types):
     assert (
         "This results in a travel time of 6.0 to deliver all routes" in output
     )
+
+
+def test_assignment_getters():
+    assignment = Assignment(
+        vehicle_count=1,
+        total_objective_value=0.0,
+        objective_values={},
+        route_df=cudf.DataFrame(),
+        accepted=cudf.Series([1, 0, 1], dtype="int32"),
+        status=0,
+        message="",
+        error_status=0,
+        error_message="",
+        undeliverable_orders=cudf.Series([2, 4], dtype="int32"),
+    )
+
+    assert assignment.get_infeasible_orders().to_arrow().to_pylist() == [2, 4]
+    assert assignment.get_accepted_solutions().to_arrow().to_pylist() == [
+        1,
+        0,
+        1,
+    ]
