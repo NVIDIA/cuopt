@@ -7,15 +7,14 @@
 
 #include <math_optimization/tic_toc.hpp>
 
-#include <sys/time.h>
+#include <chrono>
 
 namespace cuopt::mathematical_optimization {
 
 double tic()
 {
-  struct timeval time;
-  gettimeofday(&time, 0);
-  return time.tv_sec + 1e-6 * time.tv_usec;
+  // Monotonic, so that a change of the system clock does not affect elapsed times and limits.
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 double toc(double start)

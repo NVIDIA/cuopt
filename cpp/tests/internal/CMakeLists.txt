@@ -7,6 +7,8 @@
 # Add new internal numopt tests here instead of creating separate STATIC_LIB targets.
 ConfigureTest(NUMOPT_INTERNAL_TEST
     ${CUOPT_TEST_DIR}/internal/main.cu
+    # utilities
+    ${CUOPT_TEST_DIR}/utilities/test_timer.cpp
     # dual_simplex
     ${CUOPT_TEST_DIR}/dual_simplex/unit_tests/solve.cpp
     ${CUOPT_TEST_DIR}/dual_simplex/unit_tests/primal.cpp
