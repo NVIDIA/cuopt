@@ -690,10 +690,9 @@ static SolveResult run_lp_solve(DeserializedJob& dj,
 
     // solve_lp / solve_qcqp catch cuopt::logic_error internally and stash it
     // in optimization_problem_solution_t::error_status_ rather than rethrow
-    // (long-standing solver-API contract; see solve.cu).  Forward the error
-    // back to the client instead of shipping a zero-filled "successful"
-    // result; otherwise validation failures (e.g. SOC's rhs=0 requirement)
-    // silently succeed on the wire.
+    // (solve_qcqp rethrows ValidationError; see the catch below).  Forward the
+    // error back to the client instead of shipping a zero-filled "successful"
+    // result; otherwise solver failures silently succeed on the wire.
     {
       const auto err = gpu_solution.get_error_status();
       if (err.get_error_type() != cuopt::error_type_t::Success) {

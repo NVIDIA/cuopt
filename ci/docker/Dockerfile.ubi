@@ -48,7 +48,6 @@ RUN \
     cuda_suffix=cu$(echo ${CUDA_VER} | cut -d'.' -f1) && \
     dnf install -y gcc && \
     python3.14 -m pip install \
-      --extra-index-url https://pypi.nvidia.com \
       --extra-index-url https://pypi.anaconda.org/rapidsai-wheels-nightly/simple \
       --no-cache-dir \
       "pyyaml" \

@@ -24,6 +24,39 @@ from fastapi.responses import JSONResponse, Response
 msgpack_numpy.patch()
 
 
+class MsgpackForbidden(Exception):
+    pass
+
+
+def _dtype_has_object(descr):
+    if isinstance(descr, (list, tuple)):
+        return any(_dtype_has_object(f[1]) for f in descr)
+    if isinstance(descr, bytes):
+        descr = descr.decode("ascii")
+    return numpy.dtype(descr).hasobject
+
+
+_numpy_decode = msgpack_numpy.decode
+
+
+def _safe_numpy_decode(obj, chain=None):
+    # msgpack_numpy unpickles kind 'O' payloads and reinterprets raw bytes as
+    # object pointers for object dtypes. Neither is allowed for request data.
+    if isinstance(obj, dict) and b"nd" in obj:
+        if (
+            obj.get(b"kind") == b"O"
+            or b"type" in obj
+            and _dtype_has_object(obj[b"type"])
+        ):
+            raise MsgpackForbidden("object arrays are not allowed")
+    return _numpy_decode(obj, chain=chain)
+
+
+# msgpack_numpy.unpackb looks up decode at call time, so this covers every
+# msgpack.loads call in the process regardless of import order.
+msgpack_numpy.decode = _safe_numpy_decode
+
+
 mime_json = "application/json"
 mime_msgpack = "application/vnd.msgpack"
 mime_zlib = "application/zlib"
