@@ -2035,15 +2035,18 @@ class Problem:
         """
         if not isinstance(constr, Constraint):
             raise ValueError("addConstraint requires a Constraint object")
+        owner = constr.__dict__.get("_problem")
         idx = constr.__dict__.get("index")
         if (
-            constr.__dict__.get("_problem") is self
+            owner is not None
             and idx is not None
-            and 0 <= idx < len(self.constrs)
-            and self.constrs[idx] is constr
+            and 0 <= idx < len(owner.constrs)
+            and owner.constrs[idx] is constr
         ):
             raise ValueError(
                 "Constraint has already been added to this problem"
+                if owner is self
+                else "Constraint already belongs to another problem"
             )
         if self.solved:
             self._reset_solved_values()
