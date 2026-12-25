@@ -355,6 +355,35 @@ TEST(optimization_problem_t, test_check_problem_validity)
   EXPECT_NO_THROW((problem_checking_t<int, double>::check_problem_representation(op_problem_)));
 }
 
+TEST(optimization_problem_t, test_csr_duplicate_columns)
+{
+  raft::handle_t handle;
+  const double values[] = {1.0, 1.0, 1.0, 1.0, 1.0};
+  const double c[]      = {1.0, 1.0, 1.0};
+  const double b[]      = {1.0, 1.0, 1.0};
+  const char types[]    = {'L', 'L', 'L'};
+
+  auto check = [&](std::vector<int> indices, std::vector<int> offsets) {
+    auto op_problem = optimization_problem_t<int, double>(&handle);
+    op_problem.set_csr_constraint_matrix(
+      values, indices.size(), indices.data(), indices.size(), offsets.data(), offsets.size());
+    op_problem.set_objective_coefficients(c, 3);
+    op_problem.set_constraint_bounds(b, offsets.size() - 1);
+    op_problem.set_row_types(types, offsets.size() - 1);
+    problem_checking_t<int, double>::check_problem_representation(op_problem);
+  };
+
+  // Same column in different rows, also around an empty row
+  EXPECT_NO_THROW(check({0, 1, 1, 2}, {0, 2, 4}));
+  EXPECT_NO_THROW(check({0, 1, 1, 2}, {0, 2, 2, 4}));
+  // Unsorted columns
+  EXPECT_NO_THROW(check({2, 0, 1, 1, 0}, {0, 3, 5}));
+
+  EXPECT_THROW(check({0, 0}, {0, 2}), cuopt::logic_error);
+  EXPECT_THROW(check({0, 1, 0}, {0, 3}), cuopt::logic_error);
+  EXPECT_THROW(check({0, 1, 2, 1, 2}, {0, 2, 2, 5}), cuopt::logic_error);
+}
+
 TEST(optimization_problem_t, test_csr_validity)
 {
   raft::handle_t handle;

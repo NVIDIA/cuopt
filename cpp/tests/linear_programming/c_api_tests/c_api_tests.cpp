@@ -1001,6 +1001,47 @@ TEST(c_api, problem_attributes_ranged)
   cuOptDestroyProblem(&problem);
 }
 
+// A variable that appears twice in one constraint is a validation error, not a crash.
+TEST(c_api, duplicate_variable_in_constraint)
+{
+  const cuopt_float_t objective_coefficients[2]  = {1.0, 1.0};
+  const cuopt_int_t row_offsets[2]               = {0, 3};
+  const cuopt_int_t col_indices[3]               = {0, 1, 0};
+  const cuopt_float_t matrix_values[3]           = {1.0, 1.0, 1.0};
+  const cuopt_float_t constraint_lower_bounds[1] = {-CUOPT_INFINITY};
+  const cuopt_float_t constraint_upper_bounds[1] = {4.0};
+  const cuopt_float_t variable_lower_bounds[2]   = {0.0, 0.0};
+  const cuopt_float_t variable_upper_bounds[2]   = {100.0, 1.0};
+
+  for (char type : {CUOPT_CONTINUOUS, CUOPT_INTEGER}) {
+    const char variable_types[2]     = {type, type};
+    cuOptOptimizationProblem problem = nullptr;
+    cuOptSolverSettings settings     = nullptr;
+    cuOptSolution solution           = nullptr;
+    ASSERT_EQ(cuOptCreateRangedProblem(1,
+                                       2,
+                                       CUOPT_MAXIMIZE,
+                                       0.0,
+                                       objective_coefficients,
+                                       row_offsets,
+                                       col_indices,
+                                       matrix_values,
+                                       constraint_lower_bounds,
+                                       constraint_upper_bounds,
+                                       variable_lower_bounds,
+                                       variable_upper_bounds,
+                                       variable_types,
+                                       &problem),
+              CUOPT_SUCCESS);
+    ASSERT_EQ(cuOptCreateSolverSettings(&settings), CUOPT_SUCCESS);
+    EXPECT_EQ(cuOptSolve(problem, settings, &solution), CUOPT_VALIDATION_ERROR);
+
+    cuOptDestroySolution(&solution);
+    cuOptDestroySolverSettings(&settings);
+    cuOptDestroyProblem(&problem);
+  }
+}
+
 // The quadratic-presence flags flip only after cuOptSetQuadraticObjective /
 // cuOptAddQuadraticConstraint.
 TEST(c_api, problem_attributes_quadratic)
