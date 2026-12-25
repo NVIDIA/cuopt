@@ -168,6 +168,47 @@ def test_constraint_duplicate_terms_slack():
     assert c.Slack == pytest.approx(6.0)
 
 
+def test_add_constraint_rejects_duplicate():
+    """Adding the same Constraint twice must fail and leave state untouched."""
+    prob = Problem("dup")
+    x = prob.addVariable(lb=0, ub=1, name="x")
+    c = prob.addConstraint(x <= 1, name="first")
+    other = prob.addConstraint(x >= 0, name="second")
+    assert (c.index, other.index) == (0, 1)
+
+    with pytest.raises(ValueError):
+        prob.addConstraint(c, name="renamed")
+
+    assert prob.constrs == [c, other]
+    assert c.index == 0
+    assert c.ConstraintName == "first"
+    assert prob.NumConstraints == 2
+
+
+@pytest.mark.parametrize("quadratic", [False, True])
+def test_add_constraint_rejects_constraint_of_another_problem(quadratic):
+    """A Constraint has one owner, so a second problem must not take it."""
+    prob = Problem("owner")
+    x = prob.addVariable(lb=0, ub=1, name="x")
+    prob.addConstraint(x >= 0, name="zero")
+    c = prob.addConstraint(x * x <= 1 if quadratic else x <= 1, name="first")
+
+    other = Problem("other")
+    other.addVariable(lb=0, ub=1, name="x")
+    with pytest.raises(ValueError, match="another problem"):
+        other.addConstraint(c, name="renamed")
+
+    assert other.constrs == []
+    assert c.index == 1
+    assert c.ConstraintName == "first"
+    assert prob.constrs[c.index] is c
+
+    # The original owner still recognizes it as a duplicate.
+    with pytest.raises(ValueError, match="this problem"):
+        prob.addConstraint(c)
+    assert prob.NumConstraints == 2
+
+
 def test_variable_type_is_normalized():
     """Every entry path stores a VType member and rejects other values."""
     prob = Problem()
