@@ -207,8 +207,8 @@ def aggregate_summaries(summaries):
 def parse_workflow_jobs(workflow_jobs_path):
     """Parse GitHub Actions workflow job statuses from JSON file.
     Returns all jobs (except nightly-summary itself) with name,
-    conclusion, URL, and whether they are tracked by per-matrix
-    S3 summaries."""
+    conclusion, URL, first named failed step, and whether they are
+    tracked by per-matrix S3 summaries."""
     if not workflow_jobs_path or not Path(workflow_jobs_path).exists():
         return []
 
@@ -236,6 +236,12 @@ def parse_workflow_jobs(workflow_jobs_path):
             if "compute-matrix" in name.lower():
                 continue
             tracked = any(name.startswith(p) for p in TRACKED_PREFIXES)
+            failed_step = None
+            for step in job.get("steps") or []:
+                step_name = (step.get("name") or "").strip()
+                if step.get("conclusion") == "failure" and step_name:
+                    failed_step = step_name
+                    break
             result.append(
                 {
                     "name": name,
@@ -243,6 +249,7 @@ def parse_workflow_jobs(workflow_jobs_path):
                     "status": job.get("status", "unknown"),
                     "url": job.get("html_url", ""),
                     "has_test_details": tracked,
+                    "failed_step": failed_step,
                 }
             )
         return result
