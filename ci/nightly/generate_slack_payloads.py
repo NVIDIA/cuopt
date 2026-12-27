@@ -655,6 +655,8 @@ def main():
             url = j.get("url", "")
             name = _esc(j.get("name", "unknown"))
             step = " ".join((j.get("failed_step") or "").splitlines())
+            # Slack still parses code spans and blocks in verbatim text.
+            step = step.replace("`", "'")
             label = (
                 f"*{_esc(_shorten(step, MAX_STEP_LENGTH))}* — " if step else ""
             )
