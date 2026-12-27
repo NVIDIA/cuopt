@@ -457,7 +457,8 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
         }
       }
       // Integer variables get different default bounds compared to continuous variables.
-      // The type of a semi-continuous variable is only in its upper bound.
+      // SC is the only mark of a semi-continuous variable in the file, so write it even without an
+      // upper bound.
       if (variable_upper_bounds[j] != std::numeric_limits<f_t>::infinity() ||
           variable_types[j] == 'I' || variable_types[j] == 'S') {
         mps_file << " " << upper_bound_str << " BOUND1    " << col_name << " "
