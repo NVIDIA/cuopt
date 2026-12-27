@@ -663,7 +663,11 @@ def main():
                 link_blocks.append(
                     {
                         "type": "section",
-                        "text": {"type": "mrkdwn", "text": current.rstrip()},
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": current.rstrip(),
+                            "verbatim": True,
+                        },
                     }
                 )
                 current = ""
@@ -672,7 +676,11 @@ def main():
             link_blocks.append(
                 {
                     "type": "section",
-                    "text": {"type": "mrkdwn", "text": current.rstrip()},
+                    "text": {
+                        "type": "mrkdwn",
+                        "text": current.rstrip(),
+                        "verbatim": True,
+                    },
                 }
             )
         print(make_payload(link_blocks))
