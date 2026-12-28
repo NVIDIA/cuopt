@@ -2722,6 +2722,26 @@ TEST(MapperRoundtrip, ChunkedProblemObjectiveScalingPresence)
   EXPECT_DOUBLE_EQ(restored_present.get_objective_scaling_factor(), 2.5);
 }
 
+TEST(MapperRoundtrip, SolutionStatusUnboundedOrInfeasible)
+{
+  const cuopt::logic_error no_error("", cuopt::error_type_t::Success);
+
+  cpu_lp_solution_t<int32_t, double> lp(pdlp_termination_status_t::UnboundedOrInfeasible, no_error);
+  cuopt::remote::LPSolution lp_pb;
+  map_lp_solution_to_proto(lp, &lp_pb);
+  EXPECT_EQ(lp_pb.lp_termination_status(), cuopt::remote::PDLP_UNBOUNDED_OR_INFEASIBLE);
+  auto restored_lp = map_proto_to_lp_solution<int32_t, double>(lp_pb);
+  EXPECT_EQ(restored_lp.get_termination_status(), pdlp_termination_status_t::UnboundedOrInfeasible);
+
+  cpu_mip_solution_t<int32_t, double> mip(mip_termination_status_t::UnboundedOrInfeasible,
+                                          no_error);
+  cuopt::remote::MIPSolution mip_pb;
+  map_mip_solution_to_proto(mip, &mip_pb);
+  EXPECT_EQ(mip_pb.mip_termination_status(), cuopt::remote::MIP_UNBOUNDED_OR_INFEASIBLE);
+  auto restored_mip = map_proto_to_mip_solution<int32_t, double>(mip_pb);
+  EXPECT_EQ(restored_mip.get_termination_status(), mip_termination_status_t::UnboundedOrInfeasible);
+}
+
 TEST(MapperRoundtrip, MIPSolutionAllFields)
 {
   std::vector<double> sol_vec = {1.0, 0.0, 1.0, 0.0, 1.0};
