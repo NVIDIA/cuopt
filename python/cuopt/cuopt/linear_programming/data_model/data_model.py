@@ -243,8 +243,7 @@ class DataModel(data_model_wrapper.DataModel):
         Update the linear objective coefficients for a sequence re-solve.
         Writes ``coefficients`` onto this DataModel. If a barrier cache is
         present, also maps them into the presolved space and marks
-        it dirty (quadratic ``Q``, ``A``, bounds, and the quadratic
-        constraints must stay unchanged).
+        it dirty. ``set_*`` calls release the cache.
 
         Parameters
         ----------
@@ -260,9 +259,9 @@ class DataModel(data_model_wrapper.DataModel):
         Update the linear-equality constraint right-hand side (b) for a sequence re-solve.
 
         Writes ``b`` onto this DataModel. If a barrier cache is present, also
-        maps ``b`` into the presolved space and marks it dirty
-        (quadratic ``Q``, ``A``, row senses, bounds, and the quadratic
-        constraints must stay unchanged).
+        maps ``b`` into the presolved space and marks it dirty. ``set_*``
+        calls release the cache. Explicit constraint bounds, if set, are
+        updated to match ``b``.
 
         Range rows and folding in the first solve are not supported and raise;
         run a full solve for those models. Rows that presolve dropped as empty
@@ -282,13 +281,61 @@ class DataModel(data_model_wrapper.DataModel):
         Raises
         ------
         ValueError
-            If this DataModel holds an invalid barrier-cache capsule.
+            If this DataModel holds an invalid barrier-cache capsule, or
+            ``b`` changes a range row's bounds or does not match them.
         InputValidationError
-            If ``b`` has the wrong length, the cached convert used range rows
-            or folding, or the barrier cache has no transform from a prior
-            ``CUOPT_SEQUENCE_SOLVE`` solve.
+            If ``b`` has the wrong length, or the cached convert used range
+            rows or folding.
         """
         super().update_rhs(b)
+
+    def clear_barrier_cache(self):
+        """
+        Release the barrier cache so the next solve runs in full.
+        """
+        super().clear_barrier_cache()
+
+    @catch_cuopt_exception
+    def update_quadratic_objective(self, Q_values, Q_indices, Q_offsets):
+        """
+        Update the quadratic objective matrix (Q) for a sequence re-solve.
+
+        Writes Q onto this DataModel. If a barrier cache is present, also
+        maps Q into the presolved space and marks it dirty (``A``, row
+        senses, and bounds must stay unchanged).
+
+        Q is given in CSR format, as for ``set_quadratic_objective_matrix``.
+        Only values may change: Q + Q^T must keep the sparsity pattern it
+        had on the first ``sequence_solve``. Models with quadratic
+        constraints are not supported.
+
+        Parameters
+        ----------
+        Q_values : np.array dtype - float64
+            Values of the CSR representation of the quadratic objective
+            matrix.
+        Q_indices : np.array dtype - int32
+            Indices of the CSR representation of the quadratic objective
+            matrix.
+        Q_offsets : np.array dtype - int32
+            Offsets of the CSR representation of the quadratic objective
+            matrix. (size: n_variables + 1)
+
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        ValueError
+            If ``Q_indices`` and ``Q_values`` differ in length, or this
+            DataModel holds an invalid barrier-cache capsule.
+        InputValidationError
+            If Q has the wrong size, a different sparsity pattern, or a
+            negative entry on a diagonal Q, or if the model has quadratic
+            constraints.
+        """
+        super().update_quadratic_objective(Q_values, Q_indices, Q_offsets)
 
     @catch_cuopt_exception
     def set_objective_scaling_factor(self, objective_scaling_factor):

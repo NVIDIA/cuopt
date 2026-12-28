@@ -67,7 +67,7 @@ __global__ void test_variable_bounds_kernel(typename solution_t<i_t, f_t>::view_
            sol.problem.is_integer_var(v));
   }
   cuopt_assert(feasible, "Variables should be feasible");
-  if (is_feasible != nullptr) { *is_feasible = feasible; }
+  if (is_feasible != nullptr && !feasible) { atomicExch(is_feasible, i_t{0}); }
 }
 
 // test feasibility on

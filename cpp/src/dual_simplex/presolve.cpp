@@ -1843,15 +1843,15 @@ i_t presolve(const lp_problem_t<i_t, f_t>& original,
   }
 
   // Check for empty cols
-  i_t num_empty_cols = 0;
-  {
+  if (settings.barrier_remove_empty_cols) {
+    i_t num_empty_cols = 0;
     for (i_t j = 0; j < linear_cols; ++j) {
       if ((problem.A.col_start[j + 1] - problem.A.col_start[j]) == 0) { num_empty_cols++; }
     }
-  }
-  if (num_empty_cols > 0) {
-    settings.log.printf("Presolve attempt to remove %d empty cols\n", num_empty_cols);
-    remove_empty_cols(problem, num_empty_cols, presolve_info, linear_cols);
+    if (num_empty_cols > 0) {
+      settings.log.printf("Presolve attempt to remove %d empty cols\n", num_empty_cols);
+      remove_empty_cols(problem, num_empty_cols, presolve_info, linear_cols);
+    }
   }
 
   // Check for free variables (exclude cone variables — they are naturally unbounded)
