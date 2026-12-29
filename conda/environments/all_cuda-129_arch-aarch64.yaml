@@ -45,8 +45,6 @@ dependencies:
 - nccl >=2.19
 - ninja
 - notebook
-- numba-cuda>=0.22.1
-- numba>=0.60.0,<0.65.0
 - numpy>=2.0,<3.0
 - numpydoc
 - openssl

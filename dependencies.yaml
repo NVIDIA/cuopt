@@ -502,7 +502,6 @@ dependencies:
           - matrix:
               dependencies: "oldest"
             packages:
-              - numba-cuda==0.30.2
               - numpy==2.0.*
           - matrix:
             packages:
@@ -518,8 +517,6 @@ dependencies:
     common:
       - output_types: [conda, requirements, constraints, pyproject]
         packages:
-          - numba-cuda>=0.22.1
-          - numba>=0.60.0,<0.65.0
           - &pandas pandas>=2.0
           - *pyyaml
           - scipy>=1.14.1

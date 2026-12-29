@@ -48,7 +48,6 @@ from enum import IntEnum
 import cupy as cp
 import numpy as np
 import pandas as pd
-from numba import cuda
 
 import cudf
 

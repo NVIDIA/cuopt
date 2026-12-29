@@ -65,7 +65,6 @@ from enum import IntEnum
 
 import cupy as cp
 import numpy as np
-from numba import cuda
 
 import cudf
 
