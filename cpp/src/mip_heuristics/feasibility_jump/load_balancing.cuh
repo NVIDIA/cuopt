@@ -469,8 +469,10 @@ __global__ void load_balancing_mtm_compute_candidates(
 
 // Compute the scores of each candidate move of each variable
 // maximize occupancy for better results, we can afford the extra L1TEX traffic
+// sm_107 supports at most 1024 resident threads per SM
+// (ptxas rejects 128 threads x 16 blocks there).
 #if defined(__CUDA_ARCH__) && \
-  (__CUDA_ARCH__ == 750 || (__CUDA_ARCH__ >= 1100 && __CUDA_ARCH__ < 1200))
+  (__CUDA_ARCH__ == 750 || (__CUDA_ARCH__ >= 1070 && __CUDA_ARCH__ < 1200))
 inline constexpr int loadbalance_min_blocks_per_sm = 8;
 #elif defined(__CUDA_ARCH__) && ((__CUDA_ARCH__ >= 860 && __CUDA_ARCH__ < 900) || \
                                  (__CUDA_ARCH__ >= 1200 && __CUDA_ARCH__ < 1300))
