@@ -26,6 +26,9 @@ GROUP_MIN = 3
 # Maximum lines listed per category and workflow before "+N more".
 MAX_LINES = 10
 
+# Keep step names as short as the failure reasons in clean_message.
+MAX_STEP_LENGTH = 140
+
 # Only a path at the start of a line; an "E ..." line can contain a path too.
 _BUILD_PREFIX = re.compile(r"^/\S*?/work/")
 _LOCATION = re.compile(r"^(\S+\.(?:cu|cuh|cpp|hpp|h|py|pyx)):(\d+)\b")
@@ -651,12 +654,22 @@ def main():
         for j in failed_job_links:
             url = j.get("url", "")
             name = _esc(j.get("name", "unknown"))
-            line = f":x:  <{url}|{name}>\n"
+            step = " ".join((j.get("failed_step") or "").splitlines())
+            # Slack still parses code spans and blocks in verbatim text.
+            step = step.replace("`", "'")
+            label = (
+                f"*{_esc(_shorten(step, MAX_STEP_LENGTH))}* — " if step else ""
+            )
+            line = f":x:  {label}<{url}|{name}>\n"
             if len(current) + len(line) > 2900:
                 link_blocks.append(
                     {
                         "type": "section",
-                        "text": {"type": "mrkdwn", "text": current.rstrip()},
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": current.rstrip(),
+                            "verbatim": True,
+                        },
                     }
                 )
                 current = ""
@@ -665,7 +678,11 @@ def main():
             link_blocks.append(
                 {
                     "type": "section",
-                    "text": {"type": "mrkdwn", "text": current.rstrip()},
+                    "text": {
+                        "type": "mrkdwn",
+                        "text": current.rstrip(),
+                        "verbatim": True,
+                    },
                 }
             )
         print(make_payload(link_blocks))
