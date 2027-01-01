@@ -8,9 +8,12 @@
 #include "../linear_programming/utilities/pdlp_test_utilities.cuh"
 #include "mip_utils.cuh"
 
+#include <branch_and_bound/branch_and_bound.hpp>
 #include <cuopt/mathematical_optimization/io/parser.hpp>
 #include <cuopt/mathematical_optimization/solve.hpp>
+#include <mip_heuristics/local_search/local_search.cuh>
 #include <mip_heuristics/mip_scaling_strategy.cuh>
+#include <mip_heuristics/relaxed_lp/relaxed_lp.cuh>
 #include <pdlp/utilities/problem_checking.cuh>
 #include <utilities/common_utils.hpp>
 #include <utilities/copy_helpers.hpp>
@@ -19,6 +22,8 @@
 #include <raft/core/handle.hpp>
 
 #include <gtest/gtest.h>
+
+#include <tuple>
 
 namespace cuopt::mathematical_optimization::test {
 
@@ -67,6 +72,72 @@ io::mps_data_model_t<int, double> create_single_var_milp_problem(bool maximize)
   problem.set_variable_types(var_types);
   return problem;
 }
+
+class MipRoundingRetry
+  : public testing::TestWithParam<std::tuple<int, mip::mip_status_t, bool, int>> {
+ protected:
+  static void finish_branch_and_bound(mip::mip_solver_t<int, double>& solver,
+                                      mip::mip_status_t status,
+                                      bool has_incumbent)
+  {
+#pragma omp parallel num_threads(2)
+    {
+#pragma omp masked
+      {
+#pragma omp task shared(solver) firstprivate(status, has_incumbent)
+        {
+          solver.context.preempt_heuristic_solver_.store(true);
+          solver.record_branch_and_bound_result(status, has_incumbent);
+        }
+#pragma omp taskwait
+      }
+    }
+  }
+};
+
+TEST_P(MipRoundingRetry, branch_and_bound_finishes_during_failed_rounding)
+{
+  const auto [determinism_mode, status, has_incumbent, expected_retries] = GetParam();
+  raft::handle_t handle;
+  auto model = create_std_milp_problem(false);
+  auto op    = mps_data_model_to_optimization_problem(&handle, model);
+  mip_solver_settings_t<int, double> settings;
+  settings.determinism_mode = determinism_mode;
+  mip::problem_t<int, double> problem(op, settings.get_tolerances());
+  problem.preprocess_problem();
+  ASSERT_EQ(problem.integer_indices.size(), 1u);
+  ASSERT_EQ(problem.n_variables, 2);
+  mip::mip_solver_t<int, double> solver(problem, settings, cuopt::timer_t(30.0));
+  mip::solution_t<int, double> solution(problem);
+  auto round = [&] {
+    // The rounded assignment violates x1 + x2 <= 5000. Fixing x1 leaves x2 free for the LP.
+    solution.copy_new_assignment(std::vector<double>{3000.0, 3000.0});
+    finish_branch_and_bound(solver, status, has_incumbent);
+    const bool feasible = solution.compute_feasibility();
+    EXPECT_FALSE(feasible);
+    return feasible;
+  };
+  int retries = 0;
+  mip::round_or_retry(solver.context, round, [&] {
+    ++retries;
+    mip::relaxed_lp_settings_t lp_settings;
+    lp_settings.time_limit = 2.0;
+    EXPECT_FALSE(
+      mip::run_lp_with_vars_fixed(problem, solution, problem.integer_indices, lp_settings));
+    return solution.compute_feasibility();
+  });
+  EXPECT_EQ(retries, expected_retries);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  Mip,
+  MipRoundingRetry,
+  testing::Values(
+    std::make_tuple(CUOPT_MODE_OPPORTUNISTIC, mip::mip_status_t::OPTIMAL, true, 0),
+    std::make_tuple(CUOPT_MODE_OPPORTUNISTIC, mip::mip_status_t::NODE_LIMIT, false, 1),
+    std::make_tuple(CUOPT_MODE_OPPORTUNISTIC, mip::mip_status_t::OPTIMAL, false, 1),
+    std::make_tuple(CUOPT_MODE_OPPORTUNISTIC, mip::mip_status_t::NODE_LIMIT, true, 1),
+    std::make_tuple(CUOPT_MODE_DETERMINISTIC, mip::mip_status_t::OPTIMAL, true, 1)));
 
 TEST(LPTest, TestSampleLP2)
 {

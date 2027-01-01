@@ -634,25 +634,32 @@ bool local_search_t<i_t, f_t>::check_fj_on_lp_optimal(solution_t<i_t, f_t>& solu
   cuopt_func_call(solution.test_variable_bounds(false));
   f_t lp_run_time_after_feasible = std::min(1., timer.remaining_time());
   timer_t bounds_prop_timer      = timer_t(std::min(timer.remaining_time(), 10.));
-  bool is_feasible =
-    constraint_prop.apply_round(solution, lp_run_time_after_feasible, bounds_prop_timer);
-  if (!is_feasible) {
-    const f_t lp_run_time = 2.;
-    relaxed_lp_settings_t lp_settings;
-    lp_settings.time_limit = std::min(lp_run_time, timer.remaining_time());
-    lp_settings.tolerance  = solution.problem_ptr->tolerances.absolute_tolerance;
-    run_lp_with_vars_fixed(
-      *solution.problem_ptr, solution, solution.problem_ptr->integer_indices, lp_settings);
-  } else {
-    return is_feasible;
-  }
+  auto round                     = [&] {
+    return constraint_prop.apply_round(solution, lp_run_time_after_feasible, bounds_prop_timer);
+  };
+  return round_or_retry(
+    context, round, [&] { return retry_lp_and_feasibility_jump(solution, timer); });
+}
+
+template <typename i_t, typename f_t>
+bool local_search_t<i_t, f_t>::retry_lp_and_feasibility_jump(solution_t<i_t, f_t>& solution,
+                                                             const timer_t& timer)
+{
+  constexpr f_t lp_time_limit        = 2.0;
+  constexpr f_t fj_time_limit        = 30.0;
+  constexpr i_t fj_minimums_for_exit = 20000;
+
+  relaxed_lp_settings_t lp_settings;
+  lp_settings.time_limit = timer.clamp_remaining_time(lp_time_limit);
+  lp_settings.tolerance  = solution.problem_ptr->tolerances.absolute_tolerance;
+  run_lp_with_vars_fixed(
+    *solution.problem_ptr, solution, solution.problem_ptr->integer_indices, lp_settings);
   cuopt_func_call(solution.test_variable_bounds());
   fj.settings.mode                   = fj_mode_t::EXIT_NON_IMPROVING;
-  fj.settings.n_of_minimums_for_exit = 20000;
+  fj.settings.n_of_minimums_for_exit = fj_minimums_for_exit;
   fj.settings.update_weights         = true;
   fj.settings.feasibility_run        = false;
-  f_t time_limit                     = std::min(30., timer.remaining_time());
-  do_fj_solve(solution, fj, time_limit, "on_lp_optimal");
+  do_fj_solve(solution, fj, timer.clamp_remaining_time(fj_time_limit), "on_lp_optimal");
   return solution.get_feasible();
 }
 
