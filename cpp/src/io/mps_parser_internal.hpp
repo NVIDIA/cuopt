@@ -84,6 +84,8 @@ void check_symmetric_offdiagonal_pairs(const std::vector<i_t>& rows,
  * - Merges each off-diagonal variable pair into one (min,max) entry with coefficient
  *   Q[min,max]+Q[max,min] (x^T Q x semantics).
  * - Sorts output by (row, col).
+ * - Orders upper-triangular input in place if a single forward pass of adjacent swaps
+ *   gives strictly increasing keys and every coefficient's magnitude exceeds machine epsilon.
  */
 template <typename i_t, typename f_t>
 CUOPT_EXPORT void canonicalize_coo_matrix(std::vector<i_t>& rows,
