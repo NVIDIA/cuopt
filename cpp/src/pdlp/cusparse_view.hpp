@@ -73,13 +73,27 @@ using cusparse_dn_mat_descr_view = cusparseDnMatDescr_t;
 
 // Factory functions replacing the old `wrapper.create(...)` two-phase init.
 
-template <typename i_t, typename f_t>
+template <typename i_t, typename f_t, typename offset_t>
 cusparse_sp_mat_uptr make_csr(
-  int64_t m, int64_t n, int64_t nnz, i_t* offsets, i_t* indices, f_t* values)
+  int64_t m, int64_t n, int64_t nnz, offset_t* offsets, i_t* indices, f_t* values)
 {
   cusparseSpMatDescr_t descr{nullptr};
-  RAFT_CUSPARSE_TRY(
-    raft::sparse::detail::cusparsecreatecsr(&descr, m, n, nnz, offsets, indices, values));
+  constexpr auto offset_type =
+    sizeof(offset_t) == sizeof(int64_t) ? CUSPARSE_INDEX_64I : CUSPARSE_INDEX_32I;
+  constexpr auto index_type =
+    sizeof(i_t) == sizeof(int64_t) ? CUSPARSE_INDEX_64I : CUSPARSE_INDEX_32I;
+  constexpr auto value_type = std::is_same_v<f_t, double> ? CUDA_R_64F : CUDA_R_32F;
+  RAFT_CUSPARSE_TRY(cusparseCreateCsr(&descr,
+                                      m,
+                                      n,
+                                      nnz,
+                                      offsets,
+                                      indices,
+                                      values,
+                                      offset_type,
+                                      index_type,
+                                      CUSPARSE_INDEX_BASE_ZERO,
+                                      value_type));
   return cusparse_sp_mat_uptr{descr};
 }
 
@@ -162,7 +176,7 @@ class cusparse_view_t {
                   rmm::device_uvector<f_t>& _potential_next_primal,
                   rmm::device_uvector<f_t>& _potential_next_dual,
                   const rmm::device_uvector<f_t>& _A_T,
-                  const rmm::device_uvector<i_t>& _A_T_offsets,
+                  const rmm::device_uvector<int64_t>& _A_T_offsets,
                   const rmm::device_uvector<i_t>& _A_T_indices,
                   const std::vector<pdlp_climber_strategy_t>& climber_strategies,
                   const pdlp::pdlp_hyper_params_t& hyper_params);
@@ -176,8 +190,9 @@ class cusparse_view_t {
                   f_t* _dual_gradient);
 
   cusparse_view_t(raft::handle_t const* handle_ptr,
-                  const rmm::device_uvector<f_t>&,               // Empty just to init the const&
-                  const rmm::device_uvector<i_t>&,               // Empty just to init the const&
+                  const rmm::device_uvector<f_t>&,  // Empty just to init the const&
+                  const rmm::device_uvector<i_t>&,  // Empty just to init the const&
+                  const rmm::device_uvector<int64_t>&,
                   const std::vector<pdlp_climber_strategy_t>&);  // Empty just to init the const&
 
   const bool batch_mode_{false};
@@ -256,12 +271,12 @@ class cusparse_view_t {
   // This works under the assumption that while PDLP is optimizing a problem, the original problem
   // is never modified by anyone (including MIP)
   const rmm::device_uvector<f_t>& A_T_;
-  const rmm::device_uvector<i_t>& A_T_offsets_;
+  const rmm::device_uvector<int64_t>& A_T_offsets_;
   const rmm::device_uvector<i_t>& A_T_indices_;
 
   // original A non-transpose matrix
   const rmm::device_uvector<f_t>& A_;
-  const rmm::device_uvector<i_t>& A_offsets_;
+  const rmm::device_uvector<int64_t>& A_offsets_;
   const rmm::device_uvector<i_t>& A_indices_;
 
   const std::vector<pdlp_climber_strategy_t>& climber_strategies_;

@@ -334,8 +334,8 @@ problem_t<i_t, f_t>::problem_t(const problem_t<i_t, f_t>& problem_, bool no_deep
         : rmm::device_uvector<i_t>(problem_.reverse_constraints.size(), handle_ptr->get_stream())),
     reverse_offsets(
       (!no_deep_copy)
-        ? rmm::device_uvector<i_t>(problem_.reverse_offsets, handle_ptr->get_stream())
-        : rmm::device_uvector<i_t>(problem_.reverse_offsets.size(), handle_ptr->get_stream())),
+        ? rmm::device_uvector<int64_t>(problem_.reverse_offsets, handle_ptr->get_stream())
+        : rmm::device_uvector<int64_t>(problem_.reverse_offsets.size(), handle_ptr->get_stream())),
     coefficients(
       (!no_deep_copy)
         ? rmm::device_uvector<f_t>(problem_.coefficients, handle_ptr->get_stream())
@@ -344,8 +344,8 @@ problem_t<i_t, f_t>::problem_t(const problem_t<i_t, f_t>& problem_, bool no_deep
                 ? rmm::device_uvector<i_t>(problem_.variables, handle_ptr->get_stream())
                 : rmm::device_uvector<i_t>(problem_.variables.size(), handle_ptr->get_stream())),
     offsets((!no_deep_copy)
-              ? rmm::device_uvector<i_t>(problem_.offsets, handle_ptr->get_stream())
-              : rmm::device_uvector<i_t>(problem_.offsets.size(), handle_ptr->get_stream())),
+              ? rmm::device_uvector<int64_t>(problem_.offsets, handle_ptr->get_stream())
+              : rmm::device_uvector<int64_t>(problem_.offsets.size(), handle_ptr->get_stream())),
     objective_coefficients(
       (!no_deep_copy)
         ? rmm::device_uvector<f_t>(problem_.objective_coefficients, handle_ptr->get_stream())
@@ -407,42 +407,41 @@ problem_t<i_t, f_t>::problem_t(const problem_t<i_t, f_t>& problem_, bool no_deep
 }
 
 // Scatter kernel for CSR to CSC transpose: 1 block per row, threads process row entries in parallel
-template <typename i_t, typename f_t>
+template <typename i_t, typename f_t, typename offset_t>
 __global__ void csr_to_csc_scatter_kernel(i_t n_rows,
-                                          const i_t* __restrict__ row_ptr,
+                                          const int64_t* __restrict__ row_ptr,
                                           const i_t* __restrict__ col_ind,
                                           const f_t* __restrict__ csr_val,
-                                          i_t* __restrict__ next_pos,
+                                          offset_t* __restrict__ next_pos,
                                           i_t* __restrict__ row_ind_out,
                                           f_t* __restrict__ val_out)
 {
   i_t row = blockIdx.x;
   if (row >= n_rows) return;
 
-  i_t row_start = row_ptr[row];
-  i_t row_end   = row_ptr[row + 1];
+  int64_t row_start = row_ptr[row];
+  int64_t row_end   = row_ptr[row + 1];
 
-  for (i_t idx = threadIdx.x + row_start; idx < row_end; idx += blockDim.x) {
-    i_t k   = idx;
-    i_t col = col_ind[k];
+  for (int64_t idx = threadIdx.x + row_start; idx < row_end; idx += blockDim.x) {
+    i_t col = col_ind[idx];
 
-    i_t p          = atomicAdd(&next_pos[col], 1);
+    const auto p   = atomicAdd(&next_pos[col], offset_t{1});
     row_ind_out[p] = row;
-    val_out[p]     = csr_val[k];
+    val_out[p]     = csr_val[idx];
   }
 }
 
 // CSR to CSC transpose with sorted row indices within each column
-template <typename i_t, typename f_t>
-void csr_to_csc_transpose(const i_t* csr_offsets,
+template <typename i_t, typename f_t, typename offset_t>
+void csr_to_csc_transpose(const int64_t* csr_offsets,
                           const i_t* csr_indices,
                           const f_t* csr_values,
-                          i_t* csc_offsets,
+                          int64_t* csc_offsets,
                           i_t* csc_indices,
                           f_t* csc_values,
                           i_t n_rows,
                           i_t n_cols,
-                          i_t nnz,
+                          int64_t nnz,
                           const raft::handle_t* handle_ptr)
 {
   auto stream = handle_ptr->get_stream();
@@ -458,24 +457,32 @@ void csr_to_csc_transpose(const i_t* csr_offsets,
     [counts = col_counts.data()] __device__(i_t col) { atomicAdd(&counts[col], 1); });
 
   // Exclusive scan to get column pointers
-  thrust::exclusive_scan(
-    handle_ptr->get_thrust_policy(), col_counts.begin(), col_counts.end(), csc_offsets);
+  thrust::exclusive_scan(handle_ptr->get_thrust_policy(),
+                         col_counts.begin(),
+                         col_counts.end(),
+                         csc_offsets,
+                         offset_t{0});
 
   // Set final entry
   i_t last_count = col_counts.element(n_cols - 1, stream);
-  i_t last_ptr;
+  int64_t last_ptr;
   raft::copy(&last_ptr, csc_offsets + (n_cols - 1), 1, stream);
   handle_ptr->sync_stream();
-  i_t total_nnz = last_ptr + last_count;
+  int64_t total_nnz = last_ptr + last_count;
   raft::copy(csc_offsets + n_cols, &total_nnz, 1, stream);
 
   // Scatter values
-  rmm::device_uvector<i_t> next_pos(n_cols, stream);
-  raft::copy(next_pos.data(), csc_offsets, n_cols, stream);
+  rmm::device_uvector<offset_t> next_pos(n_cols, stream);
+  thrust::copy(
+    handle_ptr->get_thrust_policy(), csc_offsets, csc_offsets + n_cols, next_pos.begin());
 
-  csr_to_csc_scatter_kernel<i_t, f_t><<<n_rows, 256, 0, stream.get()>>>(
+  csr_to_csc_scatter_kernel<<<n_rows, 256, 0, stream.get()>>>(
     n_rows, csr_offsets, csr_indices, csr_values, next_pos.data(), csc_indices, csc_values);
   RAFT_CUDA_TRY(cudaPeekAtLastError());
+
+  // PDLP's cuSPARSE SpMV accepts unsorted columns. The legacy segmented
+  // sort used by MIP callers and small LPs takes a 32-bit entry count.
+  if constexpr (sizeof(offset_t) > sizeof(i_t)) { return; }
 
   // Sort row indices
   rmm::device_uvector<i_t> row_ind_sorted(nnz, stream);
@@ -517,7 +524,10 @@ template <typename i_t, typename f_t>
 void problem_t<i_t, f_t>::compute_transpose_of_problem()
 {
   raft::common::nvtx::range fun_scope("compute_transpose_of_problem");
-  csrsort_cusparse(coefficients, variables, offsets, n_constraints, n_variables, handle_ptr);
+  const bool wide = nnz > std::numeric_limits<i_t>::max();
+  if (!wide) {
+    csrsort_cusparse(coefficients, variables, offsets, n_constraints, n_variables, handle_ptr);
+  }
   RAFT_CUBLAS_TRY(raft::linalg::detail::cublassetpointermode(
     handle_ptr->get_cublas_handle(), CUBLAS_POINTER_MODE_DEVICE, handle_ptr->get_stream().get()));
   RAFT_CUSPARSE_TRY(raft::sparse::detail::cusparsesetpointermode(handle_ptr->get_cusparse_handle(),
@@ -541,16 +551,29 @@ void problem_t<i_t, f_t>::compute_transpose_of_problem()
   check_csr_representation(
     coefficients, offsets, variables, handle_ptr, n_variables, n_constraints);
 
-  csr_to_csc_transpose(offsets.data(),
-                       variables.data(),
-                       coefficients.data(),
-                       reverse_offsets.data(),
-                       reverse_constraints.data(),
-                       reverse_coefficients.data(),
-                       n_constraints,
-                       n_variables,
-                       nnz,
-                       handle_ptr);
+  if (wide) {
+    csr_to_csc_transpose<i_t, f_t, unsigned long long>(offsets.data(),
+                                                       variables.data(),
+                                                       coefficients.data(),
+                                                       reverse_offsets.data(),
+                                                       reverse_constraints.data(),
+                                                       reverse_coefficients.data(),
+                                                       n_constraints,
+                                                       n_variables,
+                                                       nnz,
+                                                       handle_ptr);
+    return;
+  }
+  csr_to_csc_transpose<i_t, f_t, i_t>(offsets.data(),
+                                      variables.data(),
+                                      coefficients.data(),
+                                      reverse_offsets.data(),
+                                      reverse_constraints.data(),
+                                      reverse_coefficients.data(),
+                                      n_constraints,
+                                      n_variables,
+                                      static_cast<i_t>(nnz),
+                                      handle_ptr);
 
   check_csr_representation(reverse_coefficients,
                            reverse_offsets,
@@ -883,7 +906,7 @@ void problem_t<i_t, f_t>::compute_auxiliary_data()
                       offsets.begin() + n_constraints + 1,
                       offsets.begin(),
                       d_nnz_per_row.begin(),
-                      thrust::minus<i_t>());
+                      thrust::minus<int64_t>());
 
     // Compute mean
     double sum  = thrust::reduce(handle_ptr->get_thrust_policy(),
@@ -1110,10 +1133,10 @@ typename problem_t<i_t, f_t>::view_t problem_t<i_t, f_t>::view()
     raft::device_span<f_t>{reverse_coefficients.data(), reverse_coefficients.size()};
   v.reverse_constraints =
     raft::device_span<i_t>{reverse_constraints.data(), reverse_constraints.size()};
-  v.reverse_offsets = raft::device_span<i_t>{reverse_offsets.data(), reverse_offsets.size()};
+  v.reverse_offsets = raft::device_span<int64_t>{reverse_offsets.data(), reverse_offsets.size()};
   v.coefficients    = raft::device_span<f_t>{coefficients.data(), coefficients.size()};
   v.variables       = raft::device_span<i_t>{variables.data(), variables.size()};
-  v.offsets         = raft::device_span<i_t>{offsets.data(), offsets.size()};
+  v.offsets         = raft::device_span<int64_t>{offsets.data(), offsets.size()};
   v.objective_coefficients =
     raft::device_span<f_t>{objective_coefficients.data(), objective_coefficients.size()};
   v.variable_bounds = make_span(variable_bounds);
@@ -1214,17 +1237,21 @@ template <typename i_t, typename f_t>
 void problem_t<i_t, f_t>::insert_constraints(constraints_delta_t<i_t, f_t>& h_constraints)
 {
   raft::common::nvtx::range fun_scope("insert_constraints");
+  const int64_t updated_nnz = nnz + static_cast<int64_t>(h_constraints.matrix_size());
+  cuopt_expects(updated_nnz <= std::numeric_limits<i_t>::max(),
+                error_type_t::ValidationError,
+                "Adding the constraints would exceed the solver's 32-bit nonzero limit");
   CUOPT_LOG_DEBUG(
-    "added nnz %d constraints %d  offset size %d prev nnz %d prev cstr %d prev offset size%d ",
-    h_constraints.matrix_size(),
+    "added nnz %zu constraints %d offset size %zu prev nnz %lld prev cstr %d prev offset size %zu",
+    static_cast<size_t>(h_constraints.matrix_size()),
     h_constraints.n_constraints(),
     h_constraints.constraint_offsets.size(),
-    nnz,
+    static_cast<long long>(nnz),
     n_constraints,
     offsets.size());
 
   resize_constraints(
-    h_constraints.matrix_size() + nnz, h_constraints.n_constraints() + n_constraints, n_variables);
+    static_cast<i_t>(updated_nnz), h_constraints.n_constraints() + n_constraints, n_variables);
   raft::copy(constraint_lower_bounds.data() + n_constraints,
              h_constraints.constraint_lower_bounds.data(),
              h_constraints.constraint_lower_bounds.size(),
@@ -1241,9 +1268,11 @@ void problem_t<i_t, f_t>::insert_constraints(constraints_delta_t<i_t, f_t>& h_co
                  h_constraints.constraint_offsets.end(),
                  h_constraints.constraint_offsets.begin(),
                  [last_offset](int x) { return x + last_offset; });
+  const std::vector<int64_t> wide_offsets(h_constraints.constraint_offsets.begin(),
+                                          h_constraints.constraint_offsets.end());
   raft::copy(offsets.data() + n_constraints + 1,
              // skip the first element
-             h_constraints.constraint_offsets.data() + 1,
+             wide_offsets.data() + 1,
              h_constraints.constraint_offsets.size() - 1,
              handle_ptr->get_stream());
   raft::copy(variables.data() + nnz,
@@ -1254,7 +1283,7 @@ void problem_t<i_t, f_t>::insert_constraints(constraints_delta_t<i_t, f_t>& h_co
              h_constraints.constraint_coefficients.data(),
              h_constraints.constraint_coefficients.size(),
              handle_ptr->get_stream());
-  nnz += h_constraints.matrix_size();
+  nnz = updated_nnz;
   n_constraints += h_constraints.n_constraints();
   cuopt_assert(offsets.element(n_constraints, handle_ptr->get_stream()) == nnz,
                "nnz and offset should match!");
@@ -1400,11 +1429,12 @@ void problem_t<i_t, f_t>::compute_objective_step()
 
   // Slow path: some objective variables have unknown lattice. Stage the CSR matrix and
   // constraint bounds and run lattice propagation on the host.
-  auto h_offsets = cuopt::host_copy(offsets, handle_ptr->get_stream());
-  auto h_vars    = cuopt::host_copy(variables, handle_ptr->get_stream());
-  auto h_coefs   = cuopt::host_copy(coefficients, handle_ptr->get_stream());
-  auto h_con_lb  = cuopt::host_copy(constraint_lower_bounds, handle_ptr->get_stream());
-  auto h_con_ub  = cuopt::host_copy(constraint_upper_bounds, handle_ptr->get_stream());
+  const auto wide_offsets = cuopt::host_copy(offsets, handle_ptr->get_stream());
+  const std::vector<i_t> h_offsets(wide_offsets.begin(), wide_offsets.end());
+  auto h_vars   = cuopt::host_copy(variables, handle_ptr->get_stream());
+  auto h_coefs  = cuopt::host_copy(coefficients, handle_ptr->get_stream());
+  auto h_con_lb = cuopt::host_copy(constraint_lower_bounds, handle_ptr->get_stream());
+  auto h_con_ub = cuopt::host_copy(constraint_upper_bounds, handle_ptr->get_stream());
 
   objective_step = mip::compute_objective_step_info<i_t, f_t>(
     h_obj_coefs, is_lattice_known_initially, h_offsets, h_vars, h_coefs, h_con_lb, h_con_ub);
@@ -2064,7 +2094,7 @@ void compute_csr(const std::vector<std::vector<std::pair<i_t, f_t>>>& variable_c
       cuopt_assert(coeff != 0., "Coeff cannot be zero");
     }
   }
-  std::vector<i_t> h_offsets;
+  std::vector<int64_t> h_offsets;
   std::vector<i_t> h_variables;
   std::vector<f_t> h_coefficients;
   h_offsets.push_back(0);
@@ -2188,13 +2218,17 @@ void problem_t<i_t, f_t>::set_constraints_from_host_csr(const std::vector<i_t>& 
   for (i_t variable : variables_in) {
     cuopt_assert(variable >= 0 && variable < n_variables, "CSR variable out of bounds");
   }
-  nnz   = static_cast<i_t>(variables_in.size());
+  cuopt_expects(variables_in.size() <= static_cast<size_t>(std::numeric_limits<i_t>::max()),
+                error_type_t::ValidationError,
+                "The solver requires a 32-bit nonzero count for the replacement matrix");
+  nnz   = static_cast<int64_t>(variables_in.size());
   empty = (nnz == 0 && n_constraints == 0 && n_variables == 0);
 
   auto stream = handle_ptr->get_stream();
   cuopt::device_copy(coefficients, coefficients_in, stream);
   cuopt::device_copy(variables, variables_in, stream);
-  cuopt::device_copy(offsets, offsets_in, stream);
+  const std::vector<int64_t> wide_offsets(offsets_in.begin(), offsets_in.end());
+  cuopt::device_copy(offsets, wide_offsets, stream);
   cuopt::device_copy(constraint_lower_bounds, row_lower, stream);
   cuopt::device_copy(constraint_upper_bounds, row_upper, stream);
 
@@ -2274,9 +2308,10 @@ void problem_t<i_t, f_t>::get_host_user_problem(user_problem_t<i_t, f_t>& user_p
   user_problem.objective = cuopt::host_copy(objective_coefficients, stream);
 
   csr_matrix_t<i_t, f_t> csr_A(m, n, nz);
-  csr_A.x         = std::vector<f_t>(cuopt::host_copy(coefficients, stream));
-  csr_A.j         = std::vector<i_t>(cuopt::host_copy(variables, stream));
-  csr_A.row_start = std::vector<i_t>(cuopt::host_copy(offsets, stream));
+  csr_A.x                 = std::vector<f_t>(cuopt::host_copy(coefficients, stream));
+  csr_A.j                 = std::vector<i_t>(cuopt::host_copy(variables, stream));
+  const auto host_offsets = cuopt::host_copy(offsets, stream);
+  csr_A.row_start.assign(host_offsets.begin(), host_offsets.end());
 
   csr_A.to_compressed_col(user_problem.A);
   user_problem.rhs.resize(m);

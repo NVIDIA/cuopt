@@ -277,7 +277,7 @@ static int compute_max_thread(
     needed_memory += ((nb_variables * 3 * sizeof(double)) + (nb_constraints * 3 * sizeof(double)) +
                       data_model->get_constraint_matrix_values().size() * sizeof(double) +
                       data_model->get_constraint_matrix_indices().size() * sizeof(int) +
-                      data_model->get_constraint_matrix_offsets().size() * sizeof(int)) *
+                      data_model->get_constraint_matrix_offsets().size() * sizeof(int64_t)) *
                      8;
   }
 

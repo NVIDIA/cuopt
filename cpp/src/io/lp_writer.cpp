@@ -132,7 +132,8 @@ std::string unused_name(const std::unordered_set<std::string>& used,
 }
 
 template <typename i_t, typename f_t>
-data_model_view_t<i_t, f_t> create_view(const mps_data_model_t<i_t, f_t>& model)
+data_model_view_t<i_t, f_t> create_view(const mps_data_model_t<i_t, f_t>& model,
+                                        const std::vector<i_t>& A_offsets)
 {
   data_model_view_t<i_t, f_t> view;
 
@@ -140,7 +141,6 @@ data_model_view_t<i_t, f_t> create_view(const mps_data_model_t<i_t, f_t>& model)
 
   const auto& A_values  = model.get_constraint_matrix_values();
   const auto& A_indices = model.get_constraint_matrix_indices();
-  const auto& A_offsets = model.get_constraint_matrix_offsets();
   if (!A_values.empty()) {
     view.set_csr_constraint_matrix(A_values.data(),
                                    static_cast<i_t>(A_values.size()),
@@ -716,7 +716,8 @@ void write_lp(const data_model_view_t<i_t, f_t>& problem, const std::string& lp_
 template <typename i_t, typename f_t>
 void write_lp(const mps_data_model_t<i_t, f_t>& problem, const std::string& lp_file_path)
 {
-  write_lp(create_view(problem), lp_file_path);
+  const auto offsets = problem.get_narrow_constraint_matrix_offsets();
+  write_lp(create_view(problem, offsets), lp_file_path);
 }
 
 template CUOPT_EXPORT void write_lp<int, float>(const data_model_view_t<int, float>& problem,

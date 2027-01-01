@@ -67,7 +67,7 @@ pdlp_initial_scaling_strategy_t<i_t, f_t>::pdlp_initial_scaling_strategy_t(
   i_t number_of_ruiz_iterations,
   f_t alpha,
   rmm::device_uvector<f_t>& A_T,
-  rmm::device_uvector<i_t>& A_T_offsets,
+  rmm::device_uvector<int64_t>& A_T_offsets,
   rmm::device_uvector<i_t>& A_T_indices,
   pdhg_solver_t<i_t, f_t>* pdhg_solver_ptr,
   const pdlp::pdlp_hyper_params_t& hyper_params,
@@ -214,10 +214,10 @@ __global__ void inf_norm_row_kernel(
   typename pdlp_initial_scaling_strategy_t<i_t, f_t>::view_t initial_scaling_view)
 {
   for (int row = blockIdx.x; row < op_problem.n_constraints; row += gridDim.x) {
-    i_t row_offset              = op_problem.offsets[row];
-    i_t nnz_in_row              = op_problem.offsets[row + 1] - row_offset;
+    int64_t row_offset          = op_problem.offsets[row];
+    int64_t nnz_in_row          = op_problem.offsets[row + 1] - row_offset;
     f_t constraint_scale_factor = initial_scaling_view.cummulative_constraint_matrix_scaling[row];
-    for (int j = threadIdx.x; j < nnz_in_row; j += blockDim.x) {
+    for (int64_t j = threadIdx.x; j < nnz_in_row; j += blockDim.x) {
       i_t col                   = op_problem.variables[row_offset + j];
       f_t variable_scale_factor = initial_scaling_view.cummulative_variable_scaling[col];
       f_t scaled_val =
@@ -236,14 +236,14 @@ __global__ void inf_norm_col_kernel(
   const typename mip::problem_t<i_t, f_t>::view_t op_problem,
   typename pdlp_initial_scaling_strategy_t<i_t, f_t>::view_t initial_scaling_view,
   const f_t* A_T,
-  const i_t* A_T_offsets,
+  const int64_t* A_T_offsets,
   const i_t* A_T_indices)
 {
   for (int col = blockIdx.x; col < op_problem.n_variables; col += gridDim.x) {
-    i_t col_offset            = A_T_offsets[col];
-    i_t nnz_in_col            = A_T_offsets[col + 1] - col_offset;
+    int64_t col_offset        = A_T_offsets[col];
+    int64_t nnz_in_col        = A_T_offsets[col + 1] - col_offset;
     f_t variable_scale_factor = initial_scaling_view.cummulative_variable_scaling[col];
-    for (int j = threadIdx.x; j < nnz_in_col; j += blockDim.x) {
+    for (int64_t j = threadIdx.x; j < nnz_in_col; j += blockDim.x) {
       i_t row                     = A_T_indices[col_offset + j];
       f_t constraint_scale_factor = initial_scaling_view.cummulative_constraint_matrix_scaling[row];
       f_t scaled_val = (A_T[col_offset + j] * constraint_scale_factor) * variable_scale_factor;
@@ -345,11 +345,11 @@ __global__ void pock_chambolle_scaling_kernel_row(
   f_t accumulated_value     = f_t(0);
 
   int row                     = blockIdx.x;
-  i_t row_offset              = op_problem.offsets[row];
-  i_t nnz_in_row              = op_problem.offsets[row + 1] - row_offset;
+  int64_t row_offset          = op_problem.offsets[row];
+  int64_t nnz_in_row          = op_problem.offsets[row + 1] - row_offset;
   f_t constraint_scale_factor = initial_scaling_view.cummulative_constraint_matrix_scaling[row];
 
-  for (int j = threadIdx.x; j < nnz_in_row; j += blockDim.x) {
+  for (int64_t j = threadIdx.x; j < nnz_in_row; j += blockDim.x) {
     i_t col                   = op_problem.variables[row_offset + j];
     f_t variable_scale_factor = initial_scaling_view.cummulative_variable_scaling[col];
     f_t scaled_val =
@@ -376,7 +376,7 @@ __global__ void pock_chambolle_scaling_kernel_col(
   f_t alpha,
   typename pdlp_initial_scaling_strategy_t<i_t, f_t>::view_t initial_scaling_view,
   const f_t* A_T,
-  const i_t* A_T_offsets,
+  const int64_t* A_T_offsets,
   const i_t* A_T_indices)
 {
   cuopt_assert(op_problem.n_variables == gridDim.x,
@@ -387,11 +387,11 @@ __global__ void pock_chambolle_scaling_kernel_col(
   f_t accumulated_value     = f_t(0);
 
   int col                   = blockIdx.x;
-  i_t col_offset            = A_T_offsets[col];
-  i_t nnz_in_col            = A_T_offsets[col + 1] - col_offset;
+  int64_t col_offset        = A_T_offsets[col];
+  int64_t nnz_in_col        = A_T_offsets[col + 1] - col_offset;
   f_t variable_scale_factor = initial_scaling_view.cummulative_variable_scaling[col];
 
-  for (int j = threadIdx.x; j < nnz_in_col; j += blockDim.x) {
+  for (int64_t j = threadIdx.x; j < nnz_in_col; j += blockDim.x) {
     i_t row                     = A_T_indices[col_offset + j];
     f_t constraint_scale_factor = initial_scaling_view.cummulative_constraint_matrix_scaling[row];
     f_t scaled_val = (A_T[col_offset + j] * constraint_scale_factor) * variable_scale_factor;
@@ -439,12 +439,12 @@ __global__ void curtis_reid_row_kernel(const typename mip::problem_t<i_t, f_t>::
   auto shared_span      = raft::device_span<f_t>{shared, BLOCK_SIZE / raft::WarpSize};
   f_t accumulated_value = f_t(0);
 
-  int row        = blockIdx.x;
-  i_t row_offset = op_problem.offsets[row];
-  i_t nnz_in_row = op_problem.offsets[row + 1] - row_offset;
-  f_t row_scale  = cummulative_constraint_matrix_scaling[row];
+  int row            = blockIdx.x;
+  int64_t row_offset = op_problem.offsets[row];
+  int64_t nnz_in_row = op_problem.offsets[row + 1] - row_offset;
+  f_t row_scale      = cummulative_constraint_matrix_scaling[row];
 
-  for (int j = threadIdx.x; j < nnz_in_row; j += blockDim.x) {
+  for (int64_t j = threadIdx.x; j < nnz_in_row; j += blockDim.x) {
     i_t col     = op_problem.variables[row_offset + j];
     f_t abs_val = raft::max<f_t>(raft::abs(op_problem.coefficients[row_offset + j] * row_scale *
                                            cummulative_variable_scaling[col]),
@@ -464,7 +464,7 @@ __global__ void curtis_reid_row_kernel(const typename mip::problem_t<i_t, f_t>::
 template <typename i_t, typename f_t, int BLOCK_SIZE>
 __global__ void curtis_reid_col_kernel(i_t n_variables,
                                        const f_t* A_T,
-                                       const i_t* A_T_offsets,
+                                       const int64_t* A_T_offsets,
                                        const i_t* A_T_indices,
                                        const f_t* cummulative_constraint_matrix_scaling,
                                        const f_t* cummulative_variable_scaling,
@@ -475,12 +475,12 @@ __global__ void curtis_reid_col_kernel(i_t n_variables,
   auto shared_span      = raft::device_span<f_t>{shared, BLOCK_SIZE / raft::WarpSize};
   f_t accumulated_value = f_t(0);
 
-  int col        = blockIdx.x;
-  i_t col_offset = A_T_offsets[col];
-  i_t nnz_in_col = A_T_offsets[col + 1] - col_offset;
-  f_t col_scale  = cummulative_variable_scaling[col];
+  int col            = blockIdx.x;
+  int64_t col_offset = A_T_offsets[col];
+  int64_t nnz_in_col = A_T_offsets[col + 1] - col_offset;
+  f_t col_scale      = cummulative_variable_scaling[col];
 
-  for (int j = threadIdx.x; j < nnz_in_col; j += blockDim.x) {
+  for (int64_t j = threadIdx.x; j < nnz_in_col; j += blockDim.x) {
     i_t row     = A_T_indices[col_offset + j];
     f_t abs_val = raft::max<f_t>(
       raft::abs(A_T[col_offset + j] * col_scale * cummulative_constraint_matrix_scaling[row]),
@@ -662,11 +662,11 @@ __global__ void scale_problem_kernel(
   const typename mip::problem_t<i_t, f_t>::view_t op_problem)
 {
   for (int row = blockIdx.x; row < op_problem.n_constraints; row += gridDim.x) {
-    i_t row_offset              = op_problem.offsets[row];
-    i_t nnz_in_row              = op_problem.offsets[row + 1] - row_offset;
+    int64_t row_offset          = op_problem.offsets[row];
+    int64_t nnz_in_row          = op_problem.offsets[row + 1] - row_offset;
     f_t constraint_scale_factor = initial_scaling_view.cummulative_constraint_matrix_scaling[row];
 
-    for (int j = threadIdx.x; j < nnz_in_row; j += blockDim.x) {
+    for (int64_t j = threadIdx.x; j < nnz_in_row; j += blockDim.x) {
       i_t col                   = op_problem.variables[row_offset + j];
       f_t variable_scale_factor = initial_scaling_view.cummulative_variable_scaling[col];
       op_problem.coefficients[row_offset + j] =
@@ -679,14 +679,14 @@ template <typename i_t, typename f_t>
 __global__ void scale_transposed_problem_kernel(
   const typename pdlp_initial_scaling_strategy_t<i_t, f_t>::view_t initial_scaling_view,
   f_t* A_T,
-  i_t* A_T_offsets,
+  int64_t* A_T_offsets,
   i_t* A_T_indices)
 {
   for (int row = blockIdx.x; row < initial_scaling_view.primal_size; row += gridDim.x) {
-    i_t row_offset              = A_T_offsets[row];
-    i_t nnz_in_row              = A_T_offsets[row + 1] - row_offset;
+    int64_t row_offset          = A_T_offsets[row];
+    int64_t nnz_in_row          = A_T_offsets[row + 1] - row_offset;
     f_t constraint_scale_factor = initial_scaling_view.cummulative_variable_scaling[row];
-    for (int j = threadIdx.x; j < nnz_in_row; j += blockDim.x) {
+    for (int64_t j = threadIdx.x; j < nnz_in_row; j += blockDim.x) {
       i_t col                   = A_T_indices[row_offset + j];
       f_t variable_scale_factor = initial_scaling_view.cummulative_constraint_matrix_scaling[col];
       A_T[row_offset + j] = A_T[row_offset + j] * constraint_scale_factor * variable_scale_factor;
@@ -1270,7 +1270,7 @@ pdlp_initial_scaling_strategy_t<i_t, f_t>::view()
     const typename mip::problem_t<int, F_TYPE>::view_t op_problem,                            \
     typename pdlp_initial_scaling_strategy_t<int, F_TYPE>::view_t initial_scaling_view,       \
     const F_TYPE* A_T,                                                                        \
-    const int* A_T_offsets,                                                                   \
+    const int64_t* A_T_offsets,                                                               \
     const int* A_T_indices);                                                                  \
                                                                                               \
   template __global__ void pock_chambolle_scaling_kernel_col<int, F_TYPE, 128>(               \
@@ -1278,7 +1278,7 @@ pdlp_initial_scaling_strategy_t<i_t, f_t>::view()
     F_TYPE alpha,                                                                             \
     typename pdlp_initial_scaling_strategy_t<int, F_TYPE>::view_t initial_scaling_view,       \
     const F_TYPE* A_T,                                                                        \
-    const int* A_T_offsets,                                                                   \
+    const int64_t* A_T_offsets,                                                               \
     const int* A_T_indices);                                                                  \
                                                                                               \
   template __global__ void pock_chambolle_scaling_kernel_row<int, F_TYPE, 128>(               \
@@ -1293,7 +1293,7 @@ pdlp_initial_scaling_strategy_t<i_t, f_t>::view()
   template __global__ void scale_transposed_problem_kernel<int, F_TYPE>(                      \
     const typename pdlp_initial_scaling_strategy_t<int, F_TYPE>::view_t initial_scaling_view, \
     F_TYPE* A_T,                                                                              \
-    int* A_T_offsets,                                                                         \
+    int64_t* A_T_offsets,                                                                     \
     int* A_T_indices);                                                                        \
                                                                                               \
   template __global__ void curtis_reid_row_kernel<int, F_TYPE, 128>(                          \
@@ -1306,7 +1306,7 @@ pdlp_initial_scaling_strategy_t<i_t, f_t>::view()
   template __global__ void curtis_reid_col_kernel<int, F_TYPE, 128>(                          \
     int n_variables,                                                                          \
     const F_TYPE* A_T,                                                                        \
-    const int* A_T_offsets,                                                                   \
+    const int64_t* A_T_offsets,                                                               \
     const int* A_T_indices,                                                                   \
     const F_TYPE* cummulative_constraint_matrix_scaling,                                      \
     const F_TYPE* cummulative_variable_scaling,                                               \

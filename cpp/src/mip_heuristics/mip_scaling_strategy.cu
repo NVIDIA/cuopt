@@ -502,7 +502,7 @@ void mip_scaling_strategy_t<i_t, f_t>::scale_problem(bool do_objective_scaling)
   auto& constraint_upper_bounds = op_problem_scaled_.get_constraint_upper_bounds();
   const i_t n_rows              = op_problem_scaled_.get_n_constraints();
   const i_t n_cols              = op_problem_scaled_.get_n_variables();
-  const i_t nnz                 = op_problem_scaled_.get_nnz();
+  const int64_t nnz             = op_problem_scaled_.get_nnz();
 
   if (do_objective_scaling) {
     scale_objective(op_problem_scaled_);
@@ -533,8 +533,8 @@ void mip_scaling_strategy_t<i_t, f_t>::scale_problem(bool do_objective_scaling)
   thrust::upper_bound(handle_ptr_->get_thrust_policy(),
                       matrix_offsets.begin(),
                       matrix_offsets.end(),
-                      thrust::make_counting_iterator<i_t>(0),
-                      thrust::make_counting_iterator<i_t>(nnz),
+                      thrust::make_counting_iterator<int64_t>(0),
+                      thrust::make_counting_iterator<int64_t>(nnz),
                       coefficient_row_index.begin());
   thrust::transform(
     handle_ptr_->get_thrust_policy(),

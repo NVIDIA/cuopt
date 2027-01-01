@@ -394,7 +394,7 @@ std::string format_phase2_panic_dump(const io::mps_data_model_t<int, double>& pr
   out << "\nRelated constraints:";
   for (size_t row = 0; row + 1 < rows.size(); ++row) {
     bool touches_clique = false;
-    for (int p = rows[row]; p < rows[row + 1]; ++p) {
+    for (auto p = rows[row]; p < rows[row + 1]; ++p) {
       if (clique_var_set.count(cols[p]) > 0) {
         touches_clique = true;
         break;
@@ -402,7 +402,7 @@ std::string format_phase2_panic_dump(const io::mps_data_model_t<int, double>& pr
     }
     if (!touches_clique) { continue; }
     out << "\n  row " << row << ": ";
-    for (int p = rows[row]; p < rows[row + 1]; ++p) {
+    for (auto p = rows[row]; p < rows[row + 1]; ++p) {
       if (p > rows[row]) { out << " + "; }
       out << values[p] << "*x" << cols[p];
     }
@@ -753,14 +753,14 @@ io::mps_data_model_t<int, double> append_literal_cut_prefix_to_lp_model(
   auto model_with_cuts = base_lp_model;
   if (prefix_end_exclusive == 0) { return model_with_cuts; }
 
-  std::vector<double> matrix_values  = base_lp_model.get_constraint_matrix_values();
-  std::vector<int> matrix_indices    = base_lp_model.get_constraint_matrix_indices();
-  std::vector<int> matrix_offsets    = base_lp_model.get_constraint_matrix_offsets();
-  std::vector<double> constraint_rhs = base_lp_model.get_constraint_bounds();
-  std::vector<double> constraint_lbs = base_lp_model.get_constraint_lower_bounds();
-  std::vector<double> constraint_ubs = base_lp_model.get_constraint_upper_bounds();
-  std::vector<char> row_types        = base_lp_model.get_row_types();
-  std::vector<std::string> row_names = base_lp_model.get_row_names();
+  std::vector<double> matrix_values   = base_lp_model.get_constraint_matrix_values();
+  std::vector<int> matrix_indices     = base_lp_model.get_constraint_matrix_indices();
+  std::vector<int64_t> matrix_offsets = base_lp_model.get_constraint_matrix_offsets();
+  std::vector<double> constraint_rhs  = base_lp_model.get_constraint_bounds();
+  std::vector<double> constraint_lbs  = base_lp_model.get_constraint_lower_bounds();
+  std::vector<double> constraint_ubs  = base_lp_model.get_constraint_upper_bounds();
+  std::vector<char> row_types         = base_lp_model.get_row_types();
+  std::vector<std::string> row_names  = base_lp_model.get_row_names();
   if (matrix_offsets.empty()) { matrix_offsets.push_back(0); }
 
   const size_t cuts_to_apply = std::min(prefix_end_exclusive, dumped_cuts.size());
@@ -804,7 +804,7 @@ io::mps_data_model_t<int, double> append_literal_cut_prefix_to_lp_model(
       matrix_indices.push_back(row_vars[pos]);
       matrix_values.push_back(coeff);
     }
-    matrix_offsets.push_back(static_cast<int>(matrix_indices.size()));
+    matrix_offsets.push_back(static_cast<int64_t>(matrix_indices.size()));
     // Keep RHS / ROWS metadata aligned with appended bounds.
     // Literal cut is lhs >= rhs, so row type is 'G'.
     if (!constraint_rhs.empty()) {

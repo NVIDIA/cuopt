@@ -178,7 +178,7 @@ static void test_constraint_sanity(
   const std::vector<double> primal_vars = host_copy(primal_solution, primal_solution.stream());
   const std::vector<double>& values     = op_problem.get_constraint_matrix_values();
   const std::vector<int>& indices       = op_problem.get_constraint_matrix_indices();
-  const std::vector<int>& offsets       = op_problem.get_constraint_matrix_offsets();
+  const std::vector<int64_t>& offsets   = op_problem.get_constraint_matrix_offsets();
   const std::vector<double>& constraint_lower_bounds = op_problem.get_constraint_lower_bounds();
   const std::vector<double>& constraint_upper_bounds = op_problem.get_constraint_upper_bounds();
   const std::vector<double>& variable_lower_bounds   = op_problem.get_variable_lower_bounds();
@@ -190,7 +190,7 @@ static void test_constraint_sanity(
   if (!presolve_enabled) {
     // CSR SpMV
     for (size_t i = 0; i < offsets.size() - 1; ++i) {
-      for (int j = offsets[i]; j < offsets[i + 1]; ++j) {
+      for (auto j = offsets[i]; j < offsets[i + 1]; ++j) {
         residual[i] += values[j] * primal_vars[indices[j]];
       }
     }

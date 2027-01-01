@@ -9,6 +9,8 @@
 
 #include "problem.cuh"
 
+#include <cuda/atomic>
+
 namespace cuopt::mathematical_optimization::mip {
 
 template <typename i_t, typename f_t>
@@ -20,7 +22,8 @@ __global__ void compute_new_offsets(const typename problem_t<i_t, f_t>::view_t o
   auto [offset_begin, offset_end] = orig_problem.reverse_range_for_var(var_id);
   for (i_t i = threadIdx.x + offset_begin; i < offset_end; i += blockDim.x) {
     i_t cstr = orig_problem.reverse_constraints[i];
-    atomicAdd(new_problem.offsets.data() + cstr, 1);
+    cuda::atomic_ref<int64_t, cuda::thread_scope_device>(new_problem.offsets[cstr])
+      .fetch_add(1, cuda::memory_order_relaxed);
   }
 }
 

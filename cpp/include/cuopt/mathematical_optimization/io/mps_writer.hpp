@@ -55,12 +55,14 @@ class mps_writer_t {
 
  private:
   // Owned view (created when constructing from mps_data_model_t)
+  std::vector<i_t> owned_offsets_;
   std::unique_ptr<data_model_view_t<i_t, f_t>> owned_view_;
   // Reference to the view (either external or owned)
   const data_model_view_t<i_t, f_t>& problem_;
 
   // Helper to create view from data model
-  static data_model_view_t<i_t, f_t> create_view(const mps_data_model_t<i_t, f_t>& model);
+  static data_model_view_t<i_t, f_t> create_view(const mps_data_model_t<i_t, f_t>& model,
+                                                 const std::vector<i_t>& A_offsets);
 };  // class mps_writer_t
 
 }  // namespace io

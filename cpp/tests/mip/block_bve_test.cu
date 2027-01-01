@@ -591,7 +591,7 @@ TEST(block_bve_presolve, end_to_end_reduction_and_reconstruction)
   auto m_ru  = model.get_constraint_upper_bounds();
   for (size_t r = 0; r + 1 < m_off.size(); ++r) {
     double s = 0.0;
-    for (int k = m_off[r]; k < m_off[r + 1]; ++k)
+    for (auto k = m_off[r]; k < m_off[r + 1]; ++k)
       s += m_val[k] * full[m_var[k]];
     EXPECT_GE(s, m_rl[r] - 1e-6);
     EXPECT_LE(s, m_ru[r] + 1e-6);
@@ -639,7 +639,7 @@ TEST(block_bve_presolve, fractional_gadget_reduces_and_reconstructs)
   auto m_ru  = model.get_constraint_upper_bounds();
   for (size_t r = 0; r + 1 < m_off.size(); ++r) {
     double s = 0.0;
-    for (int k = m_off[r]; k < m_off[r + 1]; ++k)
+    for (auto k = m_off[r]; k < m_off[r + 1]; ++k)
       s += m_val[k] * full[m_var[k]];
     EXPECT_GE(s, m_rl[r] - 1e-6);
     EXPECT_LE(s, m_ru[r] + 1e-6);
@@ -846,7 +846,7 @@ TEST(block_bve_equivalence, preserves_optimum_and_reconstruction_on_corpus)
     auto m_ru  = model.get_constraint_upper_bounds();
     for (size_t r = 0; r + 1 < m_off.size(); ++r) {
       double s = 0.0;
-      for (int k = m_off[r]; k < m_off[r + 1]; ++k)
+      for (auto k = m_off[r]; k < m_off[r + 1]; ++k)
         s += m_val[k] * full[m_var[k]];
       EXPECT_GE(s, m_rl[r] - 1e-6);
       EXPECT_LE(s, m_ru[r] + 1e-6);

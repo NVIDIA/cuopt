@@ -55,7 +55,7 @@ class load_balanced_problem_t {
   rmm::device_uvector<i_t> cnst_reorg_ids;
   rmm::device_uvector<f_t> coefficients;
   rmm::device_uvector<i_t> variables;
-  rmm::device_uvector<i_t> offsets;
+  rmm::device_uvector<int64_t> offsets;
 
   // csc - vars
 
@@ -66,7 +66,7 @@ class load_balanced_problem_t {
   rmm::device_uvector<i_t> reverse_constraints;
 
   // new indexing
-  rmm::device_uvector<i_t> reverse_offsets;
+  rmm::device_uvector<int64_t> reverse_offsets;
   rmm::device_uvector<var_t> vars_types;
   rmm::device_uvector<f_t> cnst_bounds_data;
 

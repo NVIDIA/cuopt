@@ -79,12 +79,12 @@ pdlp_shard_t<i_t, f_t>::pdlp_shard_t(int device_id,
   }
 
   // ---- 2. Populate opt_problem (constructed in init list) on this shard's device. ----
-  opt_problem.set_csr_constraint_matrix(rank_data.h_A_values.data(),
-                                        static_cast<i_t>(rank_data.h_A_values.size()),
-                                        rank_data.h_A_col_indices.data(),
-                                        static_cast<i_t>(rank_data.h_A_col_indices.size()),
-                                        rank_data.h_A_row_offsets.data(),
-                                        static_cast<i_t>(rank_data.h_A_row_offsets.size()));
+  opt_problem.set_csr_constraint_matrix_64(rank_data.h_A_values.data(),
+                                           static_cast<int64_t>(rank_data.h_A_values.size()),
+                                           rank_data.h_A_col_indices.data(),
+                                           static_cast<int64_t>(rank_data.h_A_col_indices.size()),
+                                           rank_data.h_A_row_offsets.data(),
+                                           static_cast<int64_t>(rank_data.h_A_row_offsets.size()));
 
   // Primal axis: TOTAL (owned + halo)
   opt_problem.set_objective_coefficients(h_obj.data(), rank_data.total_var_size);

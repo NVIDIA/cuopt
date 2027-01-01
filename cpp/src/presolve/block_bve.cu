@@ -1196,8 +1196,8 @@ bool bve_has_stageable_row(const problem_t<i_t, f_t>& problem)
 {
   const i_t n_rows = problem.n_constraints;
   if (problem.empty || n_rows == 0) { return false; }
-  const i_t* offsets    = problem.offsets.data();
-  constexpr i_t max_len = BVE_MAX_ROW_LEN;
+  const int64_t* offsets = problem.offsets.data();
+  constexpr i_t max_len  = BVE_MAX_ROW_LEN;
   return thrust::any_of(problem.handle_ptr->get_thrust_policy(),
                         thrust::make_counting_iterator<i_t>(0),
                         thrust::make_counting_iterator<i_t>(n_rows),

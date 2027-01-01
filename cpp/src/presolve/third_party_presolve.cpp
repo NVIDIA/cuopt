@@ -34,6 +34,7 @@
 #include <dual_simplex/presolve.hpp>
 #include <mip_heuristics/mip_constants.hpp>
 #include <mip_heuristics/utils.hpp>
+#include <pdlp/solve.cuh>
 #include <presolve/bhw_coeff_reduce.hpp>
 #include <presolve/gf2_presolve.hpp>
 #include <presolve/indicator_strengthening.hpp>
@@ -52,6 +53,7 @@
 #include <span>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace cuopt::mathematical_optimization::mip {
 
@@ -90,7 +92,10 @@ papilo::Problem<f_t> build_papilo_problem(io::mps_data_model_t<i_t, f_t> const& 
 
   const i_t n_cols = mps.get_n_variables();
   const i_t n_rows = mps.get_n_constraints();
-  const i_t nnz    = mps.get_nnz();
+  cuopt_expects(std::in_range<i_t>(mps.get_nnz()),
+                error_type_t::ValidationError,
+                "PaPILO requires a 32-bit nonzero count");
+  const auto nnz = static_cast<i_t>(mps.get_nnz());
 
   std::vector<f_t> obj_coeffs(mps.get_objective_coefficients());
   std::vector<f_t> var_lb(mps.get_variable_lower_bounds());
@@ -452,7 +457,10 @@ io::mps_data_model_t<i_t, f_t> build_reduced_mps_from_pslp(Presolver* pslp_preso
     auto* reduced    = pslp_presolver->reduced_prob;
     const i_t n_rows = static_cast<i_t>(reduced->m);
     const i_t n_cols = static_cast<i_t>(reduced->n);
-    const i_t nnz    = static_cast<i_t>(reduced->nnz);
+    cuopt_expects(std::in_range<int64_t>(reduced->nnz),
+                  error_type_t::ValidationError,
+                  "The PSLP-reduced nonzero count exceeds INT64_MAX");
+    const auto nnz = static_cast<int64_t>(reduced->nnz);
     // PSLP folds the sign flip into obj_offset for maximise problems, and does
     // not track the original mps's objective offset — put both back.
     const f_t obj_offset =
@@ -467,10 +475,14 @@ io::mps_data_model_t<i_t, f_t> build_reduced_mps_from_pslp(Presolver* pslp_preso
       return mps;
     }
 
-    mps.set_csr_constraint_matrix(
-      std::span<const f_t>(reduced->Ax, static_cast<size_t>(nnz)),
-      std::span<const i_t>(reduced->Ai, static_cast<size_t>(nnz)),
-      std::span<const i_t>(reduced->Ap, static_cast<size_t>(n_rows + 1)));
+    cuopt_expects(reduced->Ap64 != nullptr && reduced->Ap64[n_rows] == nnz,
+                  error_type_t::RuntimeError,
+                  "PSLP returned invalid 64-bit row offsets");
+    if (nnz != 0) {
+      mps.get_constraint_matrix_values().assign(reduced->Ax, reduced->Ax + nnz);
+      mps.get_constraint_matrix_indices().assign(reduced->Ai, reduced->Ai + nnz);
+    }
+    mps.get_constraint_matrix_offsets().assign(reduced->Ap64, reduced->Ap64 + reduced->m + 1);
 
     if (maximize) {
       std::vector<f_t> h_obj_coeffs(reduced->c, reduced->c + n_cols);
@@ -820,15 +832,16 @@ void set_presolve_parameters(
 }
 
 template <typename i_t, typename f_t>
+template <typename index_t>
 third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::apply_pslp(
-  io::mps_data_model_t<i_t, f_t> const& mps, double time_limit)
+  io::mps_data_model_t<index_t, f_t> const& mps, double time_limit)
 {
   raft::common::nvtx::range fun_scope("Apply PSLP presolver on host");
 
   if constexpr (std::is_same_v<f_t, double>) {
-    const i_t n_cols = mps.get_n_variables();
-    const i_t n_rows = mps.get_n_constraints();
-    const i_t nnz    = mps.get_nnz();
+    const auto n_cols = mps.get_n_variables();
+    const auto n_rows = mps.get_n_constraints();
+    const auto nnz    = mps.get_nnz();
 
     // Local owned copies of the fields that need mutation (sign flip on
     // maximise / ±inf fill for empty bounds / row_types materialisation);
@@ -839,7 +852,7 @@ third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::apply_pslp(
     std::vector<f_t> constr_lb(mps.get_constraint_lower_bounds());
     std::vector<f_t> constr_ub(mps.get_constraint_upper_bounds());
     f_t objective_offset = mps.get_objective_offset();
-    normalize_for_presolve<i_t, f_t>(
+    normalize_for_presolve(
       mps, maximize_, obj_coeffs, objective_offset, var_lb, var_ub, constr_lb, constr_ub);
     if (var_lb.empty()) { var_lb.assign(n_cols, -std::numeric_limits<f_t>::infinity()); }
     if (var_ub.empty()) { var_ub.assign(n_cols, std::numeric_limits<f_t>::infinity()); }
@@ -847,40 +860,58 @@ third_party_presolve_status_t third_party_presolve_t<i_t, f_t>::apply_pslp(
     const auto& indices      = mps.get_constraint_matrix_indices();
     const auto& offsets      = mps.get_constraint_matrix_offsets();
 
-    Settings* settings = default_settings();
+    std::unique_ptr<Settings, decltype(&free_settings)> settings(default_settings(), free_settings);
+    cuopt_expects(
+      settings != nullptr, error_type_t::OutOfMemoryError, "PSLP settings allocation failed");
     settings->verbose  = false;
     settings->max_time = time_limit;
     settings->lp_fold  = pslp_lp_fold_;
 
-    auto start_time      = std::chrono::high_resolution_clock::now();
-    Presolver* presolver = new_presolver(coefficients.data(),
-                                         indices.data(),
-                                         offsets.data(),
-                                         n_rows,
-                                         n_cols,
-                                         nnz,
-                                         constr_lb.data(),
-                                         constr_ub.data(),
-                                         var_lb.data(),
-                                         var_ub.data(),
-                                         obj_coeffs.data(),
-                                         settings);
-    assert(presolver != nullptr && "Presolver initialization failed");
+    auto start_time = std::chrono::high_resolution_clock::now();
+    cuopt_expects(
+      n_rows >= 0 && std::in_range<int>(n_rows) && n_cols >= 0 && std::in_range<int>(n_cols),
+      error_type_t::ValidationError,
+      "PSLP requires 32-bit row and column IDs");
+    cuopt_expects(std::in_range<size_t>(nnz),
+                  error_type_t::ValidationError,
+                  "PSLP cannot represent the nonzero count");
+    std::vector<int> narrow_indices;
+    std::span<const int> pslp_indices;
+    if constexpr (std::is_same_v<index_t, int>) {
+      pslp_indices = indices;
+    } else {
+      narrow_indices.assign(indices.begin(), indices.end());
+      pslp_indices = narrow_indices;
+    }
+    const ProblemData input{.Ax   = coefficients.data(),
+                            .Ai   = pslp_indices.data(),
+                            .Ap   = nullptr,
+                            .m    = static_cast<size_t>(n_rows),
+                            .n    = static_cast<size_t>(n_cols),
+                            .nnz  = static_cast<size_t>(nnz),
+                            .lhs  = constr_lb.data(),
+                            .rhs  = constr_ub.data(),
+                            .c    = obj_coeffs.data(),
+                            .lbs  = var_lb.data(),
+                            .ubs  = var_ub.data(),
+                            .Ap64 = offsets.data()};
+    auto* presolver = new_presolver_from_problem(&input, settings.get());
+    cuopt_expects(presolver != nullptr, error_type_t::RuntimeError, "PSLP initialization failed");
     const PresolveStatus pslp_status = run_presolver(presolver);
     auto end_time                    = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
     CUOPT_LOG_DEBUG("PSLP presolver time: %d milliseconds", duration.count());
-    CUOPT_LOG_INFO("PSLP Presolved problem: %d constraints, %d variables, %d non-zeros",
+    CUOPT_LOG_INFO("PSLP Presolved problem: %d constraints, %d variables, %lld non-zeros",
                    presolver->stats->n_rows_reduced,
                    presolver->stats->n_cols_reduced,
-                   presolver->stats->nnz_reduced);
+                   static_cast<long long>(presolver->stats->nnz_reduced));
 
     // Free previously allocated presolver and settings (if any) and stash the
     // new ones so undo_pslp / build_reduced_mps_from_pslp can find them later.
     if (pslp_presolver_ != nullptr) { free_presolver(pslp_presolver_); }
     if (pslp_stgs_ != nullptr) { free_settings(pslp_stgs_); }
     pslp_presolver_ = presolver;
-    pslp_stgs_      = settings;
+    pslp_stgs_      = settings.release();
 
     return convert_pslp_presolve_status_to_third_party_presolve_status(pslp_status);
   } else {
@@ -1029,6 +1060,11 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_op_problem(
   cuopt_expects(!op_problem.has_quadratic_constraints(),
                 error_type_t::ValidationError,
                 "Presolve does not support optimization_problem with quadratic constraints");
+  if (presolver == presolver_t::Papilo) {
+    cuopt_expects(op_problem.get_nnz() <= std::numeric_limits<i_t>::max(),
+                  error_type_t::ValidationError,
+                  "PaPILO requires a 32-bit nonzero count");
+  }
 
   auto mps = ::cuopt::mathematical_optimization::op_problem_to_mps_data_model<i_t, f_t>(op_problem);
 
@@ -1056,9 +1092,9 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_op_problem(
       std::move(host_res.original_to_reduced_map)};
   }
 
-  auto reduced_opt =
-    ::cuopt::mathematical_optimization::mps_data_model_to_optimization_problem<i_t, f_t>(
-      handle, host_res.reduced_problem);
+  auto reduced_opt = ::cuopt::mathematical_optimization::upload_mps_data_model<i_t>(
+    handle, host_res.reduced_problem);
+  handle->sync_stream();
   // mps_data_model doesn't carry problem_category; plumb it here so the
   // reduced op_problem matches the input's category
   reduced_opt.set_problem_category(category);
@@ -1072,9 +1108,10 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_op_problem(
 }
 
 template <typename i_t, typename f_t>
-third_party_presolve_host_result_t<i_t, f_t>
+template <typename index_t>
+third_party_presolve_host_result_t<i_t, f_t, index_t>
 third_party_presolve_t<i_t, f_t>::apply_presolve_from_mps_data(
-  io::mps_data_model_t<i_t, f_t> const& mps,
+  io::mps_data_model_t<index_t, f_t> const& mps,
   problem_category_t category,
   cuopt::mathematical_optimization::presolver_t presolver,
   bool dual_postsolve,
@@ -1123,22 +1160,22 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_mps_data(
         // pslp_presolver_ holds state from the aborted infeasible run, not a real reduction;
         // make sure undo_pslp() doesn't try to postsolve through it.
         pslp_postsolve_skip_ = true;
-        return third_party_presolve_host_result_t<i_t, f_t>{
+        return third_party_presolve_host_result_t<i_t, f_t, index_t>{
           third_party_presolve_status_t::UNCHANGED, mps, {}, {}, {}};
       }
-      return third_party_presolve_host_result_t<i_t, f_t>{
-        status, io::mps_data_model_t<i_t, f_t>{}, {}, {}, {}};
+      return {status, {}, {}, {}, {}};
     }
 
     auto reduced_mps =
-      build_reduced_mps_from_pslp<i_t, f_t>(pslp_presolver_, maximize_, original_obj_offset);
-    // mps_data_model_t deep-copies every PSLP array. Keep only PSLP's compact
-    // postsolve state while the reduced problem is being solved.
+      build_reduced_mps_from_pslp<index_t, f_t>(pslp_presolver_, maximize_, original_obj_offset);
+    // Keep only PSLP's compact postsolve state while the reduced problem is being solved.
     free_presolver_reduced_problem(pslp_presolver_);
     reduced_mps.set_problem_name(mps.get_problem_name());
     reduced_mps.set_objective_scaling_factor(mps.get_objective_scaling_factor());
-    return third_party_presolve_host_result_t<i_t, f_t>{status, std::move(reduced_mps), {}, {}, {}};
-  } else {
+    return {status, std::move(reduced_mps), {}, {}, {}};
+  }
+
+  if constexpr (std::is_same_v<index_t, i_t>) {
     // Papilo branch:  build papilo::Problem ->
     //                 apply_papilo -> reduced mps.
     // Stash the pre-presolve objective for post-solve diagnostics (e.g. the
@@ -1183,6 +1220,7 @@ third_party_presolve_t<i_t, f_t>::apply_presolve_from_mps_data(
                                                         reduced_to_original_map_,
                                                         original_to_reduced_map_};
   }
+  throw cuopt::logic_error("64-bit MPS presolve requires PSLP", error_type_t::ValidationError);
 }
 
 template <typename i_t, typename f_t>
@@ -1329,7 +1367,11 @@ void third_party_presolve_t<i_t, f_t>::undo_pslp(std::vector<f_t>& primal_soluti
 
     // PSLP postsolve reads from the passed-in host buffers and writes the uncrushed solution
     // into pslp_presolver_->sol->{x, y, z}, which it allocates on the first call.
-    postsolve(pslp_presolver_, primal_solution.data(), dual_solution.data(), reduced_costs.data());
+    cuopt_expects(
+      postsolve(
+        pslp_presolver_, primal_solution.data(), dual_solution.data(), reduced_costs.data()),
+      error_type_t::RuntimeError,
+      "PSLP postsolve failed");
 
     auto uncrushed_sol = pslp_presolver_->sol;
     cuopt_expects(uncrushed_sol != nullptr,
@@ -1883,6 +1925,18 @@ template presolve_features_t papilo_presolve_features(optimization_problem_t<int
 #if MIP_INSTANTIATE_DOUBLE
 template struct papilo_postsolve_deleter<double>;
 template class third_party_presolve_t<int, double>;
+template third_party_presolve_host_result_t<int, double, int64_t>
+third_party_presolve_t<int, double>::apply_presolve_from_mps_data(
+  const io::mps_data_model_t<int64_t, double>&,
+  problem_category_t,
+  presolver_t,
+  bool,
+  double,
+  double,
+  double,
+  int,
+  int,
+  int);
 template void papilo_round_trip(simplex::user_problem_t<int, double>&);
 template presolve_features_t papilo_presolve_features(optimization_problem_t<int, double> const&);
 #endif

@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstdint>
+#include <limits>
 
 namespace cuopt::mathematical_optimization::pdlp {
 namespace {
@@ -69,7 +70,7 @@ struct is_free_column {
 };
 
 template <typename i_t>
-__global__ void selected_row_lengths_kernel(const i_t* source_offsets,
+__global__ void selected_row_lengths_kernel(const int64_t* source_offsets,
                                             const i_t* selected_to_original,
                                             i_t* selected_offsets,
                                             i_t selected_count)
@@ -82,7 +83,7 @@ __global__ void selected_row_lengths_kernel(const i_t* source_offsets,
 }
 
 template <typename i_t, typename f_t>
-__global__ void copy_selected_rows_kernel(const i_t* source_offsets,
+__global__ void copy_selected_rows_kernel(const int64_t* source_offsets,
                                           const i_t* source_indices,
                                           const f_t* source_values,
                                           const i_t* selected_to_original,
@@ -105,7 +106,7 @@ __global__ void copy_selected_rows_kernel(const i_t* source_offsets,
 }
 
 template <typename i_t, typename f_t>
-__global__ void fixed_activities_kernel(const i_t* offsets,
+__global__ void fixed_activities_kernel(const int64_t* offsets,
                                         const i_t* columns,
                                         const f_t* values,
                                         const uint8_t* mask,
@@ -244,7 +245,9 @@ bool reduced_matrix_enabled(const pdlp_hyper_params_t& hyper_params,
     error_type_t::ValidationError,
     "Unknown reduced matrix mode");
   const char* reason = nullptr;
-  if (is_distributed) {
+  if (nnz > std::numeric_limits<int>::max()) {
+    reason = "the matrix exceeds the 32-bit nonzero limit";
+  } else if (is_distributed) {
     reason = "multi-GPU PDLP is not supported";
   } else if (is_legacy_batch_mode) {
     reason = "legacy stream batching is not supported";
@@ -276,8 +279,7 @@ bool reduced_matrix_enabled(const pdlp_hyper_params_t& hyper_params,
     return false;
   }
   if (mode == reduced_matrix_mode_t::DEFAULT) {
-    if (!should_skip_concurrent_cpu_solvers(static_cast<std::size_t>(nnz),
-                                            reduced_matrix_nnz_cutoff)) {
+    if (!should_skip_concurrent_cpu_solvers(nnz, reduced_matrix_nnz_cutoff)) {
       if (reduced_matrix_nnz_cutoff < 0) {
         CUOPT_LOG_DEBUG("Column reduction disabled: LARGE_NNZ_THRESHOLD=-1");
       } else {

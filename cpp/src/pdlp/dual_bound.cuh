@@ -177,20 +177,20 @@ class lagrangian_dual_bound_t {
     const f_t* row_ub = problem.constraint_upper_bounds.data();
     const f_t* y      = y_.data();
 
-    const f_t* c        = problem.objective_coefficients.data();
-    const i_t* offsets  = problem.reverse_offsets.data();
-    const i_t* rows     = problem.reverse_constraints.data();
-    const f_t* coeffs   = problem.reverse_coefficients.data();
-    const auto* bounds  = problem.variable_bounds.data();
-    f_t* d              = d_.data();
-    f_t* term           = term_.data();
-    uint8_t* infeasible = dual_infeasible_.data();
+    const f_t* c           = problem.objective_coefficients.data();
+    const int64_t* offsets = problem.reverse_offsets.data();
+    const i_t* rows        = problem.reverse_constraints.data();
+    const f_t* coeffs      = problem.reverse_coefficients.data();
+    const auto* bounds     = problem.variable_bounds.data();
+    f_t* d                 = d_.data();
+    f_t* term              = term_.data();
+    uint8_t* infeasible    = dual_infeasible_.data();
     thrust::for_each(policy,
                      thrust::make_counting_iterator<i_t>(0),
                      thrust::make_counting_iterator<i_t>(n),
                      [c, offsets, rows, coeffs, bounds, y, d, term, infeasible] __device__(i_t j) {
                        f_t dj = c[j];
-                       for (i_t k = offsets[j]; k < offsets[j + 1]; ++k) {
+                       for (int64_t k = offsets[j]; k < offsets[j + 1]; ++k) {
                          dj -= coeffs[k] * y[rows[k]];
                        }
                        d[j]         = dj;
@@ -267,8 +267,8 @@ class lagrangian_dual_bound_t {
                     [] __device__(uint8_t flag) { return flag != 0; });
 
     // Where each column's nonzeros go in the packed arrays.
-    const i_t* columns = dual_infeasible_columns_.data();
-    const i_t* offsets = problem.reverse_offsets.data();
+    const i_t* columns     = dual_infeasible_columns_.data();
+    const int64_t* offsets = problem.reverse_offsets.data();
     rmm::device_uvector<i_t> lengths(n_columns, stream);
     thrust::transform(
       policy, columns, columns + n_columns, lengths.begin(), [offsets] __device__(i_t j) {
@@ -278,6 +278,7 @@ class lagrangian_dual_bound_t {
     raft::copy(start.data() + 1, lengths.data(), n_columns, stream);
     stream.sync();
     for (i_t b = 0; b < n_columns; ++b) {
+      if (start[b + 1] > std::numeric_limits<i_t>::max() - start[b]) { return false; }
       start[b + 1] += start[b];
     }
     const i_t n_entries = start[n_columns];
@@ -305,7 +306,8 @@ class lagrangian_dual_bound_t {
         i_t b) {
         const i_t j = columns[b];
         dj_out[b]   = d[j];
-        for (i_t k = offsets[j], p = begin[b]; k < offsets[j + 1]; ++k, ++p) {
+        i_t p       = begin[b];
+        for (int64_t k = offsets[j]; k < offsets[j + 1]; ++k, ++p) {
           const i_t r = rows[k];
           packed[p]   = {r, coeffs[k], row_lb[r], row_ub[r], y[r]};
         }

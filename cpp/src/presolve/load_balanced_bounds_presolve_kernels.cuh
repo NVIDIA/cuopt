@@ -74,8 +74,8 @@ __global__ void lb_calc_act_heavy_kernel(i_t id_range_beg,
 {
   auto idx             = ids[blockIdx.x] + id_range_beg;
   auto pseudo_block_id = pseudo_block_ids[blockIdx.x];
-  i_t item_off_beg     = view.offsets[idx] + work_per_block * pseudo_block_id;
-  i_t item_off_end     = min(item_off_beg + work_per_block, view.offsets[idx + 1]);
+  int64_t item_off_beg = view.offsets[idx] + work_per_block * pseudo_block_id;
+  int64_t item_off_end = min(item_off_beg + work_per_block, view.offsets[idx + 1]);
 
   typedef cub::BlockReduce<f_t, BDIM> BlockReduce;
   __shared__ typename BlockReduce::TempStorage temp_storage;
@@ -106,7 +106,7 @@ inline __device__ void write_cnst_slack(
 
 template <bool erase_inf_cnst, typename i_t, typename f_t, typename f_t2, typename activity_view_t>
 __global__ void finalize_calc_act_kernel(i_t heavy_cnst_beg_id,
-                                         raft::device_span<const i_t> item_offsets,
+                                         raft::device_span<const int64_t> item_offsets,
                                          raft::device_span<f_t2> tmp_act,
                                          activity_view_t view)
 {
@@ -124,9 +124,9 @@ __global__ void finalize_calc_act_kernel(i_t heavy_cnst_beg_id,
   }
 
   // assumes cnst_bnd[i].x has ub and cnst_bnd[i].y has lb
-  i_t item_off_beg = item_offsets[blockIdx.x];
-  i_t item_off_end = item_offsets[blockIdx.x + 1];
-  f_t2 cnst_prop   = f_t2{0., 0.};
+  int64_t item_off_beg = item_offsets[blockIdx.x];
+  int64_t item_off_end = item_offsets[blockIdx.x + 1];
+  f_t2 cnst_prop       = f_t2{0., 0.};
   // assumes tmp_act[i].x has min activity and tmp_act[i].y has max activity
   for (i_t i = threadIdx.x + item_off_beg; i < item_off_end; i += blockDim.x) {
     auto act = tmp_act[i];
@@ -153,8 +153,8 @@ __global__ void lb_calc_act_block_kernel(i_t id_range_beg, activity_view_t view)
   i_t idx                  = id_range_beg + blockIdx.x;
   i_t cnst_idx             = view.cnst_reorg_ids[idx];
   auto cnst_lb_ub          = view.cnst_bnd[idx];
-  i_t item_off_beg         = view.offsets[idx];
-  i_t item_off_end         = view.offsets[idx + 1];
+  int64_t item_off_beg     = view.offsets[idx];
+  int64_t item_off_end     = view.offsets[idx + 1];
   [[maybe_unused]] f_t eps = {};
   if constexpr (erase_inf_cnst) {
     eps = get_cstr_tolerance<i_t, f_t>(cnst_lb_ub.x,
@@ -212,8 +212,8 @@ __global__ void lb_calc_act_sub_warp_kernel_test(i_t id_range_beg,
   auto act = f_t2{0., 0.};
 
   if (idx < id_range_end) {
-    i_t item_off_beg = view.offsets[idx];
-    i_t item_off_end = view.offsets[idx + 1];
+    int64_t item_off_beg = view.offsets[idx];
+    int64_t item_off_end = view.offsets[idx + 1];
     act = calc_act<i_t, f_t, f_t2, MAX_EDGE_PER_CNST>(view, p_tid, item_off_beg, item_off_end);
   }
 
@@ -263,8 +263,8 @@ __global__ void lb_calc_act_sub_warp_kernel(i_t id_range_beg,
   auto act = f_t2{0., 0.};
 
   if (idx < id_range_end) {
-    i_t item_off_beg = view.offsets[idx];
-    i_t item_off_end = view.offsets[idx + 1];
+    int64_t item_off_beg = view.offsets[idx];
+    int64_t item_off_end = view.offsets[idx + 1];
     act = calc_act<i_t, f_t, f_t2, MAX_EDGE_PER_CNST>(view, p_tid, item_off_beg, item_off_end);
   }
 
@@ -311,8 +311,8 @@ __device__ void calc_act_sub_warp(i_t id_warp_beg, i_t id_range_end, activity_vi
   auto act = f_t2{0., 0.};
 
   if (idx < id_range_end) {
-    i_t item_off_beg = view.offsets[idx];
-    i_t item_off_end = view.offsets[idx + 1];
+    int64_t item_off_beg = view.offsets[idx];
+    int64_t item_off_end = view.offsets[idx + 1];
     act = calc_act<i_t, f_t, f_t2, MAX_EDGE_PER_CNST>(view, p_tid, item_off_beg, item_off_end);
   }
 
@@ -433,10 +433,10 @@ __global__ void lb_upd_bnd_heavy_kernel(i_t id_range_beg,
   auto pseudo_block_id = pseudo_block_ids[blockIdx.x];
   auto var_idx         = view.vars_reorg_ids[idx];
   // x is lb, y is ub
-  auto old_bounds  = view.vars_bnd[var_idx];
-  bool is_int      = (view.vars_types[idx] == var_t::INTEGER);
-  i_t item_off_beg = view.offsets[idx] + work_per_block * pseudo_block_id;
-  i_t item_off_end = min(item_off_beg + work_per_block, view.offsets[idx + 1]);
+  auto old_bounds      = view.vars_bnd[var_idx];
+  bool is_int          = (view.vars_types[idx] == var_t::INTEGER);
+  int64_t item_off_beg = view.offsets[idx] + work_per_block * pseudo_block_id;
+  int64_t item_off_end = min(item_off_beg + work_per_block, view.offsets[idx + 1]);
 
   typedef cub::BlockReduce<f_t, BDIM> BlockReduce;
   __shared__ typename BlockReduce::TempStorage temp_storage;
@@ -461,7 +461,7 @@ __global__ void lb_upd_bnd_heavy_kernel(i_t id_range_beg,
 
 template <typename i_t, typename f_t, typename f_t2, typename bounds_update_view_t>
 __global__ void finalize_upd_bnd_kernel(i_t heavy_vars_beg_id,
-                                        raft::device_span<const i_t> item_offsets,
+                                        raft::device_span<const int64_t> item_offsets,
                                         raft::device_span<f_t2> tmp_bnd,
                                         bounds_update_view_t view)
 {
@@ -471,8 +471,8 @@ __global__ void finalize_upd_bnd_kernel(i_t heavy_vars_beg_id,
   i_t var_idx = view.vars_reorg_ids[idx];
 
   // assumes cnst_bnd[i].x has ub and cnst_bnd[i].y has lb
-  i_t item_off_beg = item_offsets[blockIdx.x];
-  i_t item_off_end = item_offsets[blockIdx.x + 1];
+  int64_t item_off_beg = item_offsets[blockIdx.x];
+  int64_t item_off_end = item_offsets[blockIdx.x + 1];
   f_t2 bounds = f_t2{-std::numeric_limits<f_t>::infinity(), std::numeric_limits<f_t>::infinity()};
   // assumes tmp_act[i].x has min activity and tmp_act[i].y has max activity
   for (i_t i = threadIdx.x + item_off_beg; i < item_off_end; i += blockDim.x) {
@@ -492,10 +492,10 @@ __global__ void lb_upd_bnd_block_kernel(i_t id_range_beg, bounds_update_view_t v
   i_t idx     = id_range_beg + blockIdx.x;
   i_t var_idx = view.vars_reorg_ids[idx];
   // x is lb, y is ub
-  auto old_bounds  = view.vars_bnd[var_idx];
-  bool is_int      = (view.vars_types[idx] == var_t::INTEGER);
-  i_t item_off_beg = view.offsets[idx];
-  i_t item_off_end = view.offsets[idx + 1];
+  auto old_bounds      = view.vars_bnd[var_idx];
+  bool is_int          = (view.vars_types[idx] == var_t::INTEGER);
+  int64_t item_off_beg = view.offsets[idx];
+  int64_t item_off_end = view.offsets[idx + 1];
 
   typedef cub::BlockReduce<f_t, BDIM> BlockReduce;
   __shared__ typename BlockReduce::TempStorage temp_storage;
@@ -548,8 +548,8 @@ __global__ void lb_upd_bnd_sub_warp_kernel(i_t id_range_beg, i_t id_range_end, a
     // consider continuous vars as set if their bounds cross or equal
     if (old_bounds.x + view.tolerances.integrality_tolerance >= old_bounds.y) { head_flag = 0; }
 
-    i_t item_off_beg = view.offsets[idx];
-    i_t item_off_end = view.offsets[idx + 1];
+    int64_t item_off_beg = view.offsets[idx];
+    int64_t item_off_end = view.offsets[idx + 1];
 
     bounds = update_bounds<i_t, f_t, f_t2, MAX_EDGE_PER_VAR>(
       view, p_tid, item_off_beg, item_off_end, old_bounds);
@@ -598,8 +598,8 @@ __device__ void upd_bnd_sub_warp(i_t id_warp_beg, i_t id_range_end, bounds_updat
     // consider continuous vars as set if their bounds cross or equal
     if (old_bounds.x + view.tolerances.integrality_tolerance >= old_bounds.y) { head_flag = 0; }
 
-    i_t item_off_beg = view.offsets[idx];
-    i_t item_off_end = view.offsets[idx + 1];
+    int64_t item_off_beg = view.offsets[idx];
+    int64_t item_off_end = view.offsets[idx + 1];
 
     bounds = update_bounds<i_t, f_t, f_t2, MAX_EDGE_PER_VAR>(
       view, p_tid, item_off_beg, item_off_end, old_bounds);

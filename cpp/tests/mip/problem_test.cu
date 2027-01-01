@@ -439,7 +439,7 @@ TEST(optimization_problem_t_DeathTest, test_check_problem_validity)
   // Manually unsetting the tranpose fields in problem2 (automatically created in LP mode)
   problem2.reverse_coefficients = rmm::device_uvector<double>(0, handle.get_stream());
   problem2.reverse_constraints  = rmm::device_uvector<int>(0, handle.get_stream());
-  problem2.reverse_offsets      = rmm::device_uvector<int>(0, handle.get_stream());
+  problem2.reverse_offsets      = rmm::device_uvector<int64_t>(0, handle.get_stream());
 
   // Test if assert is thrown when transpose is not set, yet ask for it to be checked
   EXPECT_DEATH({ problem2.check_problem_representation(true, false); }, "");
@@ -453,18 +453,18 @@ TEST(optimization_problem_t_DeathTest, test_check_problem_validity)
    *   2 3
    *   0 4
    */
-  std::vector<double> reverse_A_host    = {1.0, 3.0, 2.0, 3.0, 4.0};
-  std::vector<int> reverse_indices_host = {0, 1, 0, 1, 1};
-  std::vector<int> reverse_offset_host  = {0, 2, 4, 5};
-  problem2.reverse_coefficients         = device_copy(reverse_A_host, handle.get_stream());
-  problem2.reverse_constraints          = device_copy(reverse_indices_host, handle.get_stream());
-  problem2.reverse_offsets              = device_copy(reverse_offset_host, handle.get_stream());
+  std::vector<double> reverse_A_host       = {1.0, 3.0, 2.0, 3.0, 4.0};
+  std::vector<int> reverse_indices_host    = {0, 1, 0, 1, 1};
+  std::vector<int64_t> reverse_offset_host = {0, 2, 4, 5};
+  problem2.reverse_coefficients            = device_copy(reverse_A_host, handle.get_stream());
+  problem2.reverse_constraints             = device_copy(reverse_indices_host, handle.get_stream());
+  problem2.reverse_offsets                 = device_copy(reverse_offset_host, handle.get_stream());
 
   // Test if assert is not thrown when transpose is set
   problem2.check_problem_representation(true, false);
 
   // Test if assert is thrown when a basic (not correct size) transpose csr issue occurs
-  std::vector<int> incorrect_reverse_offset_host = {0, 2, 4};
+  std::vector<int64_t> incorrect_reverse_offset_host = {0, 2, 4};
   problem2.reverse_offsets = device_copy(incorrect_reverse_offset_host, handle.get_stream());
   EXPECT_DEATH({ problem2.check_problem_representation(true, false); }, "");
 

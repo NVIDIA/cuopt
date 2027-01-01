@@ -180,7 +180,7 @@ class load_balanced_bounds_presolve_t {
     raft::device_span<const i_t> cnst_reorg_ids;
     raft::device_span<const f_t> coeff;
     raft::device_span<const i_t> vars;
-    raft::device_span<const i_t> offsets;
+    raft::device_span<const int64_t> offsets;
     raft::device_span<const f_t2> cnst_bnd;  // new indexing
     raft::device_span<const f_t2> vars_bnd;  // old indexing
     raft::device_span<f_t2> cnst_slack;      // old indexing
@@ -192,7 +192,7 @@ class load_balanced_bounds_presolve_t {
     raft::device_span<const i_t> vars_reorg_ids;
     raft::device_span<const f_t> coeff;
     raft::device_span<const i_t> cnst;
-    raft::device_span<const i_t> offsets;
+    raft::device_span<const int64_t> offsets;
     raft::device_span<const var_t> vars_types;  // new indexing
     raft::device_span<f_t2> vars_bnd;           // old indexing
     raft::device_span<f_t2> cnst_slack;         // old indexing

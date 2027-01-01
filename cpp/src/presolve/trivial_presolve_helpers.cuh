@@ -19,8 +19,8 @@ namespace cuopt::mathematical_optimization::mip {
 
 template <typename i_t>
 struct non_zero_degree_t {
-  raft::device_span<i_t> offsets;
-  non_zero_degree_t(raft::device_span<i_t> offsets_) : offsets(offsets_) {}
+  raft::device_span<int64_t> offsets;
+  non_zero_degree_t(raft::device_span<int64_t> offsets_) : offsets(offsets_) {}
   __device__ i_t operator()(i_t i) { return offsets[i] != offsets[i + 1]; }
 };
 
@@ -172,8 +172,8 @@ struct apply_renumbering_t {
 template <typename i_t>
 struct coo_to_offset_t {
   raft::device_span<i_t> coo_major;
-  raft::device_span<i_t> offset;
-  coo_to_offset_t(raft::device_span<i_t> coo_major_, raft::device_span<i_t> offset_)
+  raft::device_span<int64_t> offset;
+  coo_to_offset_t(raft::device_span<i_t> coo_major_, raft::device_span<int64_t> offset_)
     : coo_major(coo_major_), offset(offset_)
   {
   }

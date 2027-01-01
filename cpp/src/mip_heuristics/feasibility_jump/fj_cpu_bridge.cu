@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace cuopt::mathematical_optimization::mip {
 
@@ -65,12 +66,16 @@ void init_fj_cpu_from_problem(fj_cpu_climber_t<i_t, f_t>& fj_cpu,
                               const probing_cache_t<i_t, f_t>* probing_cache,
                               bool copy_related_variables = true)
 {
+  cuopt_expects(problem.nnz >= 0 && problem.nnz <= std::numeric_limits<i_t>::max(),
+                error_type_t::ValidationError,
+                "CPU feasibility jump requires a nonzero count that fits its index type");
+  const auto nnz                         = static_cast<i_t>(problem.nnz);
   auto problem_data                      = std::make_shared<fj_cpu_problem_t<i_t, f_t>>();
   fj_cpu.problem                         = problem_data;
   problem_data->tolerances               = problem.tolerances;
   problem_data->n_variables              = problem.n_variables;
   problem_data->n_constraints            = problem.n_constraints;
-  problem_data->nnz                      = problem.nnz;
+  problem_data->nnz                      = nnz;
   const auto problem_view                = problem.view();
   problem_data->objective_scaling_factor = problem_view.objective_scaling_factor;
   problem_data->objective_offset         = problem_view.objective_offset;
@@ -80,9 +85,9 @@ void init_fj_cpu_from_problem(fj_cpu_climber_t<i_t, f_t>& fj_cpu,
   const double download_start        = tic();
   problem_data->reverse_coefficients = cuopt::host_copy_async(problem.reverse_coefficients, stream);
   problem_data->reverse_constraints  = cuopt::host_copy_async(problem.reverse_constraints, stream);
-  problem_data->reverse_offsets      = cuopt::host_copy_async(problem.reverse_offsets, stream);
+  auto reverse_offsets               = cuopt::host_copy_async(problem.reverse_offsets, stream);
   problem_data->coefficients         = cuopt::host_copy_async(problem.coefficients, stream);
-  problem_data->offsets              = cuopt::host_copy_async(problem.offsets, stream);
+  auto offsets                       = cuopt::host_copy_async(problem.offsets, stream);
   problem_data->variables            = cuopt::host_copy_async(problem.variables, stream);
   problem_data->h_obj_coeffs  = cuopt::host_copy_async(problem.objective_coefficients, stream);
   fj_cpu.h_var_bounds         = cuopt::host_copy_async(problem.variable_bounds, stream);
@@ -97,8 +102,11 @@ void init_fj_cpu_from_problem(fj_cpu_climber_t<i_t, f_t>& fj_cpu,
       cuopt::host_copy_async(problem.related_variables_offsets, stream);
   }
   handle_ptr->sync_stream();
-  CUOPT_LOG_DEBUG(
-    "CPUFJ model download from device: %.4fs for %d nnz", toc(download_start), problem.nnz);
+  problem_data->reverse_offsets.assign(reverse_offsets.begin(), reverse_offsets.end());
+  problem_data->offsets.assign(offsets.begin(), offsets.end());
+  CUOPT_LOG_DEBUG("CPUFJ model download from device: %.4fs for %lld nnz",
+                  toc(download_start),
+                  static_cast<long long>(problem.nnz));
 
   auto host_lp = std::make_shared<simplex::user_problem_t<i_t, f_t>>(handle_ptr);
   problem.get_host_user_problem(*host_lp);
@@ -143,7 +151,7 @@ void init_fj_cpu_from_problem(fj_cpu_climber_t<i_t, f_t>& fj_cpu,
                                       problem.n_variables,
                                       problem.n_constraints,
                                       problem.n_integer_vars,
-                                      problem.nnz,
+                                      nnz,
                                       problem.tolerances);
 }
 
@@ -155,13 +163,17 @@ std::unique_ptr<fj_cpu_climber_t<i_t, f_t>> init_fj_cpu_from_optimization_proble
   fj_settings_t settings)
 {
   raft::common::nvtx::range scope("init_fj_cpu_from_optimization_problem");
+  cuopt_expects(problem.get_nnz() <= std::numeric_limits<i_t>::max(),
+                error_type_t::ValidationError,
+                "CPU feasibility jump requires a nonzero count that fits its index type");
+  i_t nnz     = static_cast<i_t>(problem.get_nnz());
   auto stream = problem.get_handle_ptr()->get_stream();
 
   const double download_start     = tic();
   const auto& device_coefficients = problem.get_constraint_matrix_values();
   auto coefficients               = cuopt::host_copy_async(device_coefficients, stream);
   auto variables = cuopt::host_copy_async(problem.get_constraint_matrix_indices(), stream);
-  auto offsets   = cuopt::host_copy_async(problem.get_constraint_matrix_offsets(), stream);
+  auto offsets   = problem.get_constraint_matrix_offsets_host();
   auto objective_coefficients =
     cuopt::host_copy_async(problem.get_objective_coefficients(), stream);
   auto variable_lower_bounds = cuopt::host_copy_async(problem.get_variable_lower_bounds(), stream);
@@ -178,10 +190,8 @@ std::unique_ptr<fj_cpu_climber_t<i_t, f_t>> init_fj_cpu_from_optimization_proble
                                                   device_coefficients.end(),
                                                   f_t{0}) != device_coefficients.end();
   problem.get_handle_ptr()->sync_stream();
-  CUOPT_LOG_DEBUG(
-    "CPUFJ model download from device: %.4fs for %d nnz", toc(download_start), problem.get_nnz());
+  CUOPT_LOG_DEBUG("CPUFJ model download from device: %.4fs for %d nnz", toc(download_start), nnz);
 
-  i_t nnz = problem.get_nnz();
   if (has_zero_coefficients) {
     nnz = compact_zero_coefficients<i_t, f_t>(coefficients, variables, offsets);
   }

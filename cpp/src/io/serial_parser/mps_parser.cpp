@@ -605,7 +605,8 @@ void mps_parser_t<i_t, f_t>::fill_problem(mps_data_model_t<i_t, f_t>& problem)
   };
 
   {
-    std::vector<i_t> h_offsets{}, h_indices{};
+    std::vector<int64_t> h_offsets;
+    std::vector<i_t> h_indices;
     std::vector<f_t> h_values{};
 
     h_offsets.push_back(0);
@@ -621,7 +622,7 @@ void mps_parser_t<i_t, f_t>::fill_problem(mps_data_model_t<i_t, f_t>& problem)
       for (const auto& val_itr : A_values[i]) {
         h_values.push_back(val_itr);
       }
-      h_offsets.push_back(static_cast<i_t>(h_indices.size()));
+      h_offsets.push_back(static_cast<int64_t>(h_indices.size()));
     }
 
     problem.set_csr_constraint_matrix(h_values, h_indices, h_offsets);
@@ -642,12 +643,12 @@ void mps_parser_t<i_t, f_t>::fill_problem(mps_data_model_t<i_t, f_t>& problem)
       h_indices.size(),
       h_values.size());
     mps_parser_expects(
-      h_offsets[h_offsets.size() - 1] == (i_t)h_values.size(),
+      h_offsets.back() == static_cast<int64_t>(h_values.size()),
       error_type_t::ValidationError,
       "The last row offset for the constraint matrix is not equal to the size of the "
-      "nonzero vector. Nonzero has size %zu but the last offset is %d.",
+      "nonzero vector. Nonzero has size %zu but the last offset is %lld.",
       h_values.size(),
-      h_offsets[h_offsets.size() - 1]);
+      static_cast<long long>(h_offsets.back()));
   }
 
   // Set b & c (RHS entries for quadratic rows are stored only on quadratic_constraint_t)

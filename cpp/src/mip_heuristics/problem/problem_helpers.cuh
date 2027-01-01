@@ -17,6 +17,7 @@
 #include <utilities/device_scalar_init.hpp>
 
 #include <cuda_runtime_api.h>
+#include <thrust/copy.h>
 #include <thrust/count.h>
 #include <thrust/functional.h>
 #include <thrust/gather.h>
@@ -163,10 +164,10 @@ static void convert_to_maximization_problem(mip::problem_t<i_t, f_t>& op_problem
  */
 template <typename i_t, typename f_t>
 __global__ void kernel_check_transpose_validity(raft::device_span<const f_t> coefficients,
-                                                raft::device_span<const i_t> offsets,
+                                                raft::device_span<const int64_t> offsets,
                                                 raft::device_span<const i_t> variables,
                                                 raft::device_span<const f_t> reverse_coefficients,
-                                                raft::device_span<const i_t> reverse_offsets,
+                                                raft::device_span<const int64_t> reverse_offsets,
                                                 raft::device_span<const i_t> reverse_variables,
                                                 bool* failed)
 {
@@ -209,10 +210,10 @@ __global__ void kernel_check_transpose_validity(raft::device_span<const f_t> coe
 // Only called in assert mode
 template <typename i_t, typename f_t>
 static bool check_transpose_validity(const rmm::device_uvector<f_t>& coefficients,
-                                     const rmm::device_uvector<i_t>& offsets,
+                                     const rmm::device_uvector<int64_t>& offsets,
                                      const rmm::device_uvector<i_t>& variables,
                                      const rmm::device_uvector<f_t>& reverse_coefficients,
-                                     const rmm::device_uvector<i_t>& reverse_offsets,
+                                     const rmm::device_uvector<int64_t>& reverse_offsets,
                                      const rmm::device_uvector<i_t>& reverse_variables,
                                      const raft::handle_t* handle_ptr)
 {
@@ -222,10 +223,10 @@ static bool check_transpose_validity(const rmm::device_uvector<f_t>& coefficient
   kernel_check_transpose_validity<i_t, f_t>
     <<<offsets.size() - 1, 64, 0, handle_ptr->get_stream().get()>>>(
       raft::device_span<const f_t>(coefficients.data(), coefficients.size()),
-      raft::device_span<const i_t>(offsets.data(), offsets.size()),
+      raft::device_span<const int64_t>(offsets.data(), offsets.size()),
       raft::device_span<const i_t>(variables.data(), variables.size()),
       raft::device_span<const f_t>(reverse_coefficients.data(), reverse_coefficients.size()),
-      raft::device_span<const i_t>(reverse_offsets.data(), reverse_offsets.size()),
+      raft::device_span<const int64_t>(reverse_offsets.data(), reverse_offsets.size()),
       raft::device_span<const i_t>(reverse_variables.data(), reverse_variables.size()),
       failed.data());
   RAFT_CUDA_TRY(cudaPeekAtLastError());
@@ -234,7 +235,7 @@ static bool check_transpose_validity(const rmm::device_uvector<f_t>& coefficient
 
 template <typename i_t, typename f_t>
 static void check_csr_representation([[maybe_unused]] const rmm::device_uvector<f_t>& coefficients,
-                                     const rmm::device_uvector<i_t>& offsets,
+                                     const rmm::device_uvector<int64_t>& offsets,
                                      [[maybe_unused]] const rmm::device_uvector<i_t>& variables,
                                      const raft::handle_t* handle_ptr,
                                      [[maybe_unused]] i_t n_variables,
@@ -328,7 +329,7 @@ static void check_cusparse_status(cusparseStatus_t status)
 
 template <typename i_t, typename f_t>
 __global__ void kernel_convert_greater_to_less(raft::device_span<f_t> coefficients,
-                                               raft::device_span<const i_t> offsets,
+                                               raft::device_span<const int64_t> offsets,
                                                raft::device_span<f_t> constraint_lower_bounds,
                                                raft::device_span<f_t> constraint_upper_bounds)
 {
@@ -358,7 +359,7 @@ __global__ void kernel_convert_greater_to_less(raft::device_span<f_t> coefficien
 template <typename i_t, typename f_t>
 static void csrsort_cusparse(rmm::device_uvector<f_t>& values,
                              rmm::device_uvector<i_t>& indices,
-                             rmm::device_uvector<i_t>& offsets,
+                             const rmm::device_uvector<int64_t>& offsets,
                              i_t rows,
                              i_t cols,
                              const raft::handle_t* handle_ptr)
@@ -367,6 +368,13 @@ static void csrsort_cusparse(rmm::device_uvector<f_t>& values,
   if (values.size() == 0) { return; }
 
   auto stream = offsets.stream();
+  cuopt_expects(values.size() <= static_cast<size_t>(std::numeric_limits<i_t>::max()),
+                error_type_t::ValidationError,
+                "The CSR sort requires a 32-bit nonzero count");
+  // The legacy cuSPARSE sort takes 32-bit row pointers.
+  rmm::device_uvector<i_t> narrow_offsets(offsets.size(), stream);
+  thrust::copy(
+    handle_ptr->get_thrust_policy(), offsets.begin(), offsets.end(), narrow_offsets.begin());
   cusparseHandle_t handle;
   cusparseCreate(&handle);
   cusparseSetStream(handle, stream.get());
@@ -382,7 +390,7 @@ static void csrsort_cusparse(rmm::device_uvector<f_t>& values,
 
   size_t pBufferSizeInBytes = 0;
   check_cusparse_status(cusparseXcsrsort_bufferSizeExt(
-    handle, m, n, nnz, offsets.data(), indices.data(), &pBufferSizeInBytes));
+    handle, m, n, nnz, narrow_offsets.data(), indices.data(), &pBufferSizeInBytes));
   rmm::device_uvector<uint8_t> pBuffer(pBufferSizeInBytes, stream);
   cuopt_assert(((intptr_t)pBuffer.data() % 128) == 0,
                "CUSPARSE buffer size is not aligned to 128 bytes");
@@ -390,7 +398,7 @@ static void csrsort_cusparse(rmm::device_uvector<f_t>& values,
   thrust::sequence(handle_ptr->get_thrust_policy(), P.begin(), P.end());
 
   check_cusparse_status(cusparseXcsrsort(
-    handle, m, n, nnz, matA, offsets.data(), indices.data(), P.data(), pBuffer.data()));
+    handle, m, n, nnz, matA, narrow_offsets.data(), indices.data(), P.data(), pBuffer.data()));
 
   // apply the permutation to the values
   rmm::device_uvector<f_t> values_sorted(nnz, stream);
@@ -416,7 +424,7 @@ static void convert_greater_to_less(mip::problem_t<i_t, f_t>& problem)
   kernel_convert_greater_to_less<i_t, f_t>
     <<<problem.n_constraints, TPB, 0, handle_ptr->get_stream().get()>>>(
       raft::device_span<f_t>(problem.coefficients.data(), problem.coefficients.size()),
-      raft::device_span<const i_t>(problem.offsets.data(), problem.offsets.size()),
+      raft::device_span<const int64_t>(problem.offsets.data(), problem.offsets.size()),
       raft::device_span<f_t>(problem.constraint_lower_bounds.data(),
                              problem.constraint_lower_bounds.size()),
       raft::device_span<f_t>(problem.constraint_upper_bounds.data(),

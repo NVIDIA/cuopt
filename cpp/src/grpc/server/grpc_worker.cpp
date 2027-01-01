@@ -982,10 +982,10 @@ void worker_process(int worker_id, bool is_replacement)
                         : deserialized.routing_problem.num_orders);
 #endif
     } else {
-      SERVER_LOG_INFO("[Worker] Problem reconstructed: %d constraints, %d variables, %d nonzeros",
+      SERVER_LOG_INFO("[Worker] Problem reconstructed: %d constraints, %d variables, %lld nonzeros",
                       deserialized.problem.get_n_constraints(),
                       deserialized.problem.get_n_variables(),
-                      deserialized.problem.get_nnz());
+                      static_cast<long long>(deserialized.problem.get_nnz()));
     }
 
     std::string log_file = get_log_file_path(job_id);

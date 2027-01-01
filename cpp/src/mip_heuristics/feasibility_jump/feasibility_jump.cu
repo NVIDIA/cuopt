@@ -486,7 +486,7 @@ void fj_t<i_t, f_t>::climber_init(i_t climber_idx, cuda::stream_ref climber_stre
   // var_idx = bsearch_lower_bound(prefix_sum[], i_t workid)
   // warp granularity
   // TODO: sub-warp granularity (perform the reductions using the mask parameter)
-  auto row_size_func = cuda::proclaim_return_type<i_t>([v = view] __device__(i_t var_idx) {
+  auto row_size_func = cuda::proclaim_return_type<i_t>([v = view] __device__(i_t var_idx) -> i_t {
     return (v.pb.reverse_offsets[var_idx + 1] - v.pb.reverse_offsets[var_idx] - 1) /
              raft::WarpSize +
            1;
