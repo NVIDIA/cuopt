@@ -41,6 +41,10 @@ _BINARY_CRASH = re.compile(r"CRASH: (\S+) died from (\w+) \(exit code \d+\)")
 _BINARY_FAILED = re.compile(r"FAILED: (\S+) \(exit code (\d+)\)")
 
 
+class _RetriesExhaustedError(Exception):
+    """A transient GitHub API error persisted through all attempts."""
+
+
 class _DropAuthOnRedirect(urllib.request.HTTPRedirectHandler):
     # GitHub's job-log endpoint redirects to a presigned S3 URL. Forwarding
     # the Authorization header causes S3 to return 400, so strip it first.
@@ -76,6 +80,8 @@ def _retry_delay(attempt, headers):
 
 
 def _is_transient(e):
+    if isinstance(e, http.client.InvalidURL):
+        return False
     if not isinstance(e, urllib.error.HTTPError):
         return True
     if e.code == 429 or 500 <= e.code < 600:
@@ -88,9 +94,11 @@ def _is_transient(e):
 
 
 def _backoff(e, attempt):
-    """Sleep before a retry, or re-raise e if it is not worth retrying."""
-    if not _is_transient(e) or attempt == _HTTP_ATTEMPTS:
+    """Wait before retrying or raise when no further attempt is allowed."""
+    if not _is_transient(e):
         raise e
+    if attempt == _HTTP_ATTEMPTS:
+        raise _RetriesExhaustedError(str(e)) from e
     delay = _retry_delay(attempt, getattr(e, "headers", None) or {})
     if delay > _MAX_RETRY_WAIT_SEC:
         raise e
@@ -322,4 +330,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except _RetriesExhaustedError as exc:
+        print(
+            "Warning: Failed to generate PR test summary "
+            f"after {_HTTP_ATTEMPTS} attempts: {exc}",
+            file=sys.stderr,
+        )
