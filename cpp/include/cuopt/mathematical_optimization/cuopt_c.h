@@ -168,7 +168,8 @@ cuopt_int_t cuOptWriteProblem(cuOptOptimizationProblem problem,
  * @param[in] constraint_matrix_column_indices A pointer to an array of type
  *            cuopt_int_t of size constraint_matrix_row_offsets[num_constraints] containing
  *            the column indices of the non-zero elements of the constraint matrix. This is
- *            part of the compressed sparse row representation of the constraint matrix
+ *            part of the compressed sparse row representation of the constraint matrix. A
+ *            variable must appear at most once in each constraint
  * @param[in] constraint_matrix_coefficent_values A pointer to an array of type
  *            cuopt_float_t of size constraint_matrix_row_offsets[num_constraints] containing
  *            the values of the non-zero elements of the constraint matrix. This is
@@ -230,7 +231,8 @@ cuopt_int_t cuOptCreateProblem(cuopt_int_t num_constraints,
  *
  * @param[in] constraint_matrix_column_indices - A pointer to an array of type
  *  cuopt_int_t of size constraint_matrix_row_offsets[num_constraints] containing
- *  the column indices of the non-zero elements of the constraint matrix.
+ *  the column indices of the non-zero elements of the constraint matrix. A variable
+ *  must appear at most once in each constraint.
  *
  * @param[in] constraint_matrix_coefficients - A pointer to an array of type
  *  cuopt_float_t of size constraint_matrix_row_offsets[num_constraints] containing
@@ -312,7 +314,8 @@ cuopt_int_t cuOptCreateRangedProblem(cuopt_int_t num_constraints,
  * @param[in] constraint_matrix_column_indices A pointer to an array of type
  *            cuopt_int_t of size constraint_matrix_row_offsets[num_constraints] containing
  *            the column indices of the non-zero elements of the constraint matrix. This is
- *            part of the compressed sparse row representation of the constraint matrix
+ *            part of the compressed sparse row representation of the constraint matrix. A
+ *            variable must appear at most once in each constraint
  * @param[in] constraint_matrix_coefficent_values A pointer to an array of type
  *            cuopt_float_t of size constraint_matrix_row_offsets[num_constraints] containing
  *            the values of the non-zero elements of the constraint matrix. This is
@@ -393,7 +396,8 @@ cuopt_int_t cuOptCreateQuadraticProblem(
  *
  * @param[in] constraint_matrix_column_indices - A pointer to an array of type
  *  cuopt_int_t of size constraint_matrix_row_offsets[num_constraints] containing
- *  the column indices of the non-zero elements of the constraint matrix.
+ *  the column indices of the non-zero elements of the constraint matrix. A variable
+ *  must appear at most once in each constraint.
  *
  * @param[in] constraint_matrix_coefficients - A pointer to an array of type
  *  cuopt_float_t of size constraint_matrix_row_offsets[num_constraints] containing

@@ -14,11 +14,60 @@
 
 #include <mip_heuristics/problem/problem.cuh>
 
+#include <thrust/binary_search.h>
 #include <thrust/functional.h>
+#include <thrust/iterator/counting_iterator.h>
 #include <thrust/logical.h>
 #include <thrust/sort.h>
+#include <thrust/transform.h>
 
 namespace cuopt::mathematical_optimization {
+
+// Requires valid offsets and indices
+template <typename i_t, typename f_t>
+static bool has_duplicate_column_in_row(const optimization_problem_t<i_t, f_t>& op_problem)
+{
+  const auto& indices = op_problem.get_constraint_matrix_indices();
+  if (indices.size() < 2) { return false; }
+
+  const auto policy = op_problem.get_handle_ptr()->get_thrust_policy();
+  const auto stream = op_problem.get_handle_ptr()->get_stream();
+  const auto first  = thrust::make_counting_iterator<std::size_t>(0);
+  const auto nnz    = indices.size();
+
+  auto row_of = [offsets = make_span(op_problem.get_constraint_matrix_offsets())] __device__(
+                  std::size_t nz) -> std::size_t {
+    return thrust::upper_bound(
+             thrust::seq,
+             offsets.begin(),
+             offsets.end(),
+             nz,
+             [](std::size_t v, i_t offset) { return v < static_cast<std::size_t>(offset); }) -
+           offsets.begin() - 1;
+  };
+
+  // The columns of a row are usually sorted, and then no copy is needed
+  const bool strictly_increasing = thrust::all_of(
+    policy, first + 1, first + nnz, [row_of, cols = make_span(indices)] __device__(std::size_t nz) {
+      return cols[nz - 1] < cols[nz] || row_of(nz - 1) != row_of(nz);
+    });
+  if (strictly_increasing) { return false; }
+
+  rmm::device_uvector<uint64_t> keys(nnz, stream);
+  thrust::transform(policy,
+                    first,
+                    first + nnz,
+                    keys.begin(),
+                    [row_of, cols = make_span(indices)] __device__(std::size_t nz) -> uint64_t {
+                      return (static_cast<uint64_t>(row_of(nz)) << 32) |
+                             static_cast<uint32_t>(cols[nz]);
+                    });
+  thrust::sort(policy, keys.begin(), keys.end());
+  return thrust::any_of(
+    policy, first + 1, first + nnz, [sorted = make_span(keys)] __device__(std::size_t nz) {
+      return sorted[nz - 1] == sorted[nz];
+    });
+}
 
 template <typename i_t, typename f_t>
 void problem_checking_t<i_t, f_t>::check_csr_representation(
@@ -49,6 +98,10 @@ void problem_checking_t<i_t, f_t>::check_csr_representation(
                                  i_t val) -> bool { return val >= 0 && val < n_variables; }),
                 error_type_t::ValidationError,
                 "A_indices values must positive lower than the number of variables (c size).");
+
+  cuopt_expects(!has_duplicate_column_in_row(op_problem),
+                error_type_t::ValidationError,
+                "A_indices must not contain the same variable twice in one row (constraint).");
 }
 
 template <typename i_t, typename f_t>
