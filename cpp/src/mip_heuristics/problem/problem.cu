@@ -1028,7 +1028,7 @@ void problem_t<i_t, f_t>::compute_related_variables(double time_limit)
 
   i_t output_offset      = 0;
   i_t related_var_offset = 0;
-  auto start_time        = std::chrono::high_resolution_clock::now();
+  auto start_time        = std::chrono::steady_clock::now();
   for (i_t i = 0;; ++i) {
     i_t slice_size = std::min(max_slice_size, n_variables - i * max_slice_size);
     if (slice_size <= 0) break;
@@ -1057,7 +1057,7 @@ void problem_t<i_t, f_t>::compute_related_variables(double time_limit)
     i_t related_var_base = related_variables.size();
     related_variables.resize(related_variables.size() + array_size, handle_ptr->get_stream());
 
-    auto current_time = std::chrono::high_resolution_clock::now();
+    auto current_time = std::chrono::steady_clock::now();
     // if the related variable array would wind up being too large for available memory, abort
     // TODO this used to be 1e9
     if (related_variables.size() > 1e9 * size_factor ||

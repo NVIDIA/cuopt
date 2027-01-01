@@ -1472,14 +1472,14 @@ struct fj_bin_engine_t {
         std::max(objective_weight, (int32_t)std::lround((double)climber.objective_weight_floor)));
     }
 
-    const auto loop_start   = std::chrono::high_resolution_clock::now();
+    const auto loop_start   = std::chrono::steady_clock::now();
     const bool bounded_time = std::isfinite((double)time_limit);
     const auto limit =
       bounded_time ? std::chrono::milliseconds((int64_t)std::floor((double)time_limit * 1000.0))
                    : std::chrono::milliseconds::zero();
 
     while (!climber.halted && !climber.preemption_flag.load()) {
-      if (bounded_time && std::chrono::high_resolution_clock::now() - loop_start > limit) break;
+      if (bounded_time && std::chrono::steady_clock::now() - loop_start > limit) break;
       if (iters >= climber.settings.iteration_limit) break;
       if (iters - last_restart_iter >= fj_bin_restart_period) do_restart();
       tabu.maybe_rebase(iters);
