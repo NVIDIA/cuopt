@@ -1107,3 +1107,4 @@ jobs:
       - run: python3 ci/utils/pr_test_summary.py
         env:
           GH_TOKEN: ${{ github.token }}
+# force full CI
