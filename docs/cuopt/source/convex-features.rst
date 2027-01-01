@@ -297,6 +297,14 @@ The user may specify a time limit to the solver. By default the solver runs unti
 
   Note that ``time_limit`` applies only to solve time inside the LP solver. This does not include time for network transfer, validation of input, and other operations that occur outside the solver. The overhead associated with these operations are usually small compared to the solve time.
 
+Solution Availability
+---------------------
+
+A solution is returned only when the termination status is ``Optimal`` or ``PrimalFeasible``. For any other status, such as ``IterationLimit``, ``TimeLimit`` or ``PrimalInfeasible``:
+
+- In the Python API, the primal and dual solutions, reduced costs, slacks and objective values are NaN. The ``Value``, ``ReducedCost``, ``Slack`` and ``DualValue`` attributes of :class:`~cuopt.linear_programming.problem.Problem` variables and constraints are NaN, while ``getValue()`` and ``Problem.ObjValue`` raise ``RuntimeError``.
+- The cuOpt service returns ``null`` for these values.
+
 
 .. _batch-mode:
 

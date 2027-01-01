@@ -60,6 +60,10 @@ class Solution:
     """
     A container of LP solver output
 
+    Solution values (primal and dual solutions, reduced costs, slacks,
+    objectives and ``vars``) are NaN unless the termination status is
+    Optimal, PrimalFeasible (LP) or FeasibleFound (MIP).
+
     Parameters
     ----------
     problem_category : int

@@ -3,9 +3,12 @@
 
 import math
 import os
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
+import cuopt.linear_programming.problem as problem_module
 from cuopt.linear_programming import SolverSettings
 from cuopt.linear_programming.internals import (
     GetSolutionCallback,
@@ -26,9 +29,13 @@ from cuopt.linear_programming.problem import (
 )
 from cuopt.linear_programming.solver.solver_parameters import (
     CUOPT_INFEASIBILITY_DETECTION,
+    CUOPT_ITERATION_LIMIT,
     CUOPT_METHOD,
     CUOPT_PDLP_SOLVER_MODE,
     CUOPT_PRESOLVE,
+)
+from cuopt.linear_programming.solver.solver_wrapper import (
+    MILPTerminationStatus,
 )
 from cuopt.linear_programming.solver_settings import (
     PDLPSolverMode,
@@ -149,6 +156,118 @@ def test_model():
     assert y.getValue() == pytest.approx(45.5)
 
     assert prob.ObjValue == pytest.approx(5 * x.Value + 3 * y.Value + 70)
+
+
+def test_get_value_raises_without_solution():
+    prob = Problem("no solution")
+    x = prob.addVariable(lb=0, ub=3, name="x")
+    y = prob.addVariable(lb=0, ub=3, name="y")
+    z = prob.addVariable(lb=0, ub=3, name="z")
+    c = prob.addConstraint(x + y + 2 * z <= 4)
+    prob.addConstraint(2 * x + 3 * z <= 5)
+    prob.addConstraint(x + y >= 1)
+    expr = 3 * x + 2 * y + 4 * z
+    prob.setObjective(expr, sense.MAXIMIZE)
+
+    with pytest.raises(RuntimeError, match="solve the problem first"):
+        x.getValue()
+    with pytest.raises(RuntimeError, match="solve the problem first"):
+        prob.ObjValue
+
+    settings = SolverSettings()
+    settings.set_parameter(CUOPT_METHOD, SolverMethod.Barrier)
+    prob.solve(settings)
+    assert prob.Status.name == "Optimal"
+    assert prob.ObjValue == pytest.approx(expr.getValue())
+    assert not math.isnan(c.Slack)
+
+    # Re-solve the same problem without reaching a solution: earlier values
+    # must not survive.
+    settings.set_parameter(CUOPT_PRESOLVE, 0)
+    settings.set_parameter(CUOPT_ITERATION_LIMIT, 1)
+    prob.solve(settings)
+    assert prob.Status.name == "IterationLimit"
+    for var in prob.getVariables():
+        assert math.isnan(var.Value) and math.isnan(var.ReducedCost)
+    for constr in prob.getConstraints():
+        assert math.isnan(constr.Slack) and math.isnan(constr.DualValue)
+    for get_value in (
+        x.getValue,
+        expr.getValue,
+        (x * y + 1).getValue,
+        lambda: prob.ObjValue,
+    ):
+        with pytest.raises(RuntimeError, match="IterationLimit"):
+            get_value()
+
+
+def test_mip_get_value_raises_when_infeasible():
+    prob = Problem("infeasible MIP")
+    x = prob.addVariable(lb=0, ub=1, vtype=INTEGER, name="x")
+    prob.addConstraint(2 * x == 1)
+    prob.setObjective(x, sense.MINIMIZE)
+    prob.solve(SolverSettings())
+    assert prob.Status.name == "Infeasible"
+    assert math.isnan(x.Value)
+    with pytest.raises(RuntimeError, match="Infeasible"):
+        x.getValue()
+    with pytest.raises(RuntimeError, match="Infeasible"):
+        prob.ObjValue
+
+
+def _mip_result(status, value):
+    # Stands in for a Solution so populate_solution runs without a solve.
+    values = np.array([value])
+    return SimpleNamespace(
+        problem_category=1,
+        get_termination_status=lambda: status,
+        get_solve_time=lambda: 0.0,
+        get_milp_stats=lambda: {},
+        get_primal_solution=lambda: values,
+        get_slack=lambda: values,
+    )
+
+
+def _one_var_mip():
+    prob = Problem()
+    x = prob.addVariable(lb=0, ub=1, vtype=INTEGER, name="x")
+    prob.addConstraint(x <= 1)
+    prob.setObjective(x)
+    return prob, x
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        MILPTerminationStatus.Unbounded,
+        MILPTerminationStatus.TimeLimit,
+        MILPTerminationStatus.NoTermination,
+    ],
+)
+def test_get_value_raises_for_status_without_solution(status):
+    prob, x = _one_var_mip()
+    prob.populate_solution(_mip_result(status, np.nan))
+    assert math.isnan(x.Value)
+    for get_value in (x.getValue, lambda: prob.ObjValue):
+        with pytest.raises(RuntimeError, match=status.name):
+            get_value()
+
+
+def test_failed_solve_clears_previous_solution(monkeypatch):
+    prob, x = _one_var_mip()
+    prob.populate_solution(_mip_result(MILPTerminationStatus.Optimal, 1.0))
+    assert x.getValue() == 1.0
+
+    def raise_error(*args, **kwargs):
+        raise ValueError("solve failed")
+
+    monkeypatch.setattr(problem_module.solver, "Solve", raise_error)
+    with pytest.raises(ValueError):
+        prob.solve()
+    assert math.isnan(x.Value)
+    assert not prob.solved
+    with pytest.raises(RuntimeError, match="solve the problem first"):
+        x.getValue()
 
 
 def test_constraint_duplicate_terms_slack():
