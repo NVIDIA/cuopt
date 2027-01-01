@@ -528,4 +528,4 @@ the linear objective, the values of the quadratic objective, and the right-hand 
 
 .. note:: The default value is ``false``.
 
-.. note:: Reuse requires that the constraint matrix, the row senses, the variable bounds, and the sparsity pattern of the quadratic objective stay unchanged between solves. ``update_quadratic_objective`` does not support problems with quadratic constraints. Problems with range rows are not supported. When sequence solve is enabled, ``CUOPT_FOLDING`` and ``CUOPT_BARRIER_PRESOLVE_BOUND_FREE_VARIABLES`` are disabled.
+.. note:: Reuse requires that the constraint matrix, the row senses, the variable bounds, and the sparsity pattern of the quadratic objective stay unchanged between solves. ``update_quadratic_objective`` does not support problems with quadratic constraints. Problems with range rows are not supported. When sequence solve is enabled, ``CUOPT_FOLDING`` and ``CUOPT_BARRIER_PRESOLVE_BOUND_FREE_VARIABLES`` are disabled, and the automatic ``CUOPT_DUALIZE`` does not dualize. With ``CUOPT_DUALIZE`` set to 1, barrier solves the dual and later solves do not reuse the cache.

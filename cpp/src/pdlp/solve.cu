@@ -616,6 +616,10 @@ std::tuple<simplex::lp_solution_t<i_t, f_t>, simplex::lp_status_t, f_t, f_t, f_t
   barrier_settings.barrier_relaxed_complementarity_tol = settings.tolerances.relative_gap_tolerance;
   barrier_settings.barrier_relaxed_relative_objective_gap_tol =
     settings.tolerances.relative_gap_tolerance;
+  // The cache maps updates of c and b onto the primal LP. A dualized LP swaps their roles, so
+  // the automatic choice resolves to 0 for a sequence solve. An explicit 1 is honored and
+  // forgoes reuse (see solve_linear_program_with_barrier).
+  if (settings.sequence_solve && settings.dualize < 0) { barrier_settings.dualize = 0; }
   if (barrier_settings.concurrent_halt != nullptr) {
     // Don't show the barrier log in concurrent mode. Show the PDLP log instead
     barrier_settings.log.log = false;

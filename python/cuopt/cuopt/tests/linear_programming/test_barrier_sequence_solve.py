@@ -608,3 +608,57 @@ def test_problem_sequence_solve(capfd):
 
     x.LB = 1.0
     solve_and_check(problem, False, 5.0, 6.0, lb=1.0)
+
+
+def _more_rows_than_columns():
+    """min x + 2y s.t. x + y >= 1, x >= 0.2, y >= 0.3, 0 <= x, y <= 4.
+
+    Three rows on two columns: without sequence_solve, the automatic dualize
+    choice solves the dual of this LP.
+    """
+    problem = Problem()
+    x = problem.addVariable(ub=4.0)
+    y = problem.addVariable(ub=4.0)
+    first = problem.addConstraint(x + y >= 1.0)
+    problem.addConstraint(x >= 0.2)
+    problem.addConstraint(y >= 0.3)
+    problem.setObjective(x + 2.0 * y, MINIMIZE)
+    return problem, x, y, first
+
+
+@pytest.mark.parametrize("dualize", [-1, 1])
+def test_lp_barrier_sequence_solve_with_dualize(dualize, capfd):
+    """Updates stay correct on an LP that barrier would solve as its dual.
+
+    The automatic choice keeps the primal so the cache is reused; an explicit
+    dualize=1 solves the dual and every solve runs in full.
+    """
+    settings = _sequence_settings()
+    settings.set_parameter("method", solver_settings.SolverMethod.Barrier)
+    settings.set_parameter("dualize", dualize)
+    problem, x, y, first = _more_rows_than_columns()
+
+    capfd.readouterr()
+    problem.solve(settings)
+    log = capfd.readouterr().out
+    assert ("Solving the dual" in log) == (dualize == 1)
+
+    # min 3x + 2y: x = 0.2, y = 0.8, objective 2.2
+    x.Obj = 3.0
+    capfd.readouterr()
+    solution = problem.solve(settings)
+    log = capfd.readouterr().out
+    assert (REUSE_LOG in log) == (dualize == -1)
+    assert solution.get_termination_reason() == "Optimal"
+    assert solution.get_primal_objective() == pytest.approx(2.2, abs=1e-6)
+    np.testing.assert_allclose([x.Value, y.Value], [0.2, 0.8], atol=1e-6)
+
+    # x + y >= 2: x = 0.2, y = 1.8, objective 4.2
+    first.RHS = 2.0
+    capfd.readouterr()
+    solution = problem.solve(settings)
+    log = capfd.readouterr().out
+    assert (REUSE_LOG in log) == (dualize == -1)
+    assert solution.get_termination_reason() == "Optimal"
+    assert solution.get_primal_objective() == pytest.approx(4.2, abs=1e-6)
+    np.testing.assert_allclose([x.Value, y.Value], [0.2, 1.8], atol=1e-6)
