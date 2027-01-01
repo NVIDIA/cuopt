@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2021-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved. # noqa
+# SPDX-FileCopyrightText: Copyright (c) 2021-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 
@@ -18,7 +18,6 @@ from enum import IntEnum
 
 import cupy as cp
 import numpy as np
-from numba import cuda
 
 import cudf
 
@@ -27,6 +26,12 @@ from libcpp.utility cimport move
 from cuopt.utilities import series_from_buf
 
 import pyarrow as pa
+
+
+def _cupy_from_buf(buf, shape, dtype):
+    if buf.size == 0:
+        return cp.empty(shape, dtype=dtype)
+    return cp.asarray(buf).view(dtype).reshape(shape).copy()
 
 
 class DatasetDistribution(IntEnum):
@@ -48,10 +53,10 @@ def generate_dataset(locations=100, asymmetric=True, min_demand=cudf.Series(),
     handle_ptr.reset(new handle_t())
     handle_ = handle_ptr.get()
 
-    min_demand = min_demand.astype(np.int16)
-    max_demand = max_demand.astype(np.int16)
-    min_capacities = min_capacities.astype(np.uint16)
-    max_capacities = max_capacities.astype(np.uint16)
+    min_demand = min_demand.astype(np.int32)
+    max_demand = max_demand.astype(np.int32)
+    min_capacities = min_capacities.astype(np.int32)
+    max_capacities = max_capacities.astype(np.int32)
     dim = min_demand.shape[0]
 
     cdef uintptr_t c_min_demand = <uintptr_t>NULL
@@ -106,12 +111,11 @@ def generate_dataset(locations=100, asymmetric=True, min_demand=cudf.Series(),
     coordinates['y'] = series_from_buf(y_pos, pa.float32())
 
     matrices_buf = DeviceBuffer.c_from_unique_ptr(move(g_ret.d_matrices_))
-    desc = matrices_buf.__cuda_array_interface__
-    desc["shape"] = (n_vehicle_types, n_matrix_types, locations, locations)
-    desc["typestr"] = "f4"
-    matrices = cuda.from_cuda_array_interface(desc)
-    matrices = cp.asarray(matrices, dtype=np.float32)
-    matrices_ret = cp.array(matrices)
+    matrices_ret = _cupy_from_buf(
+        matrices_buf,
+        (n_vehicle_types, n_matrix_types, locations, locations),
+        np.float32,
+    )
 
     # Create vehicles_df
     vehicle_earliest = DeviceBuffer.c_from_unique_ptr(
@@ -138,22 +142,15 @@ def generate_dataset(locations=100, asymmetric=True, min_demand=cudf.Series(),
 
     fleet_size = vehicles["earliest_time"].shape[0]
     capacities_buf = DeviceBuffer.c_from_unique_ptr(move(g_ret.d_caps_))
-    desc = capacities_buf.__cuda_array_interface__
-    desc["shape"] = (dim, fleet_size)
-    desc["typestr"] = "u2"
-    capacities = cuda.from_cuda_array_interface(desc)
-    capacities = cp.array(cp.asarray(capacities, dtype=np.uint16))
+    capacities = _cupy_from_buf(capacities_buf, (dim, fleet_size), np.int32)
     for i in range(dim):
         vehicles["capacity_" + str(i)] = capacities[i]
 
     # Fleet order constraints
     service_times_buf = DeviceBuffer.c_from_unique_ptr(move(g_ret.d_service_time_))
-    desc = service_times_buf.__cuda_array_interface__
-    desc["shape"] = (fleet_size, locations)
-    desc["typestr"] = "i4"
-    order_service_times = cuda.from_cuda_array_interface(desc)
-    order_service_times = cp.asarray(order_service_times, dtype=np.int32)
-    order_service_times = cp.array(order_service_times)
+    order_service_times = _cupy_from_buf(
+        service_times_buf, (fleet_size, locations), np.int32
+    )
 
     constraints["order_service_times"] = order_service_times
 
@@ -169,11 +166,7 @@ def generate_dataset(locations=100, asymmetric=True, min_demand=cudf.Series(),
     orders["latest_time"] = series_from_buf(latest_time, pa.int32())
 
     demands_buf = DeviceBuffer.c_from_unique_ptr(move(g_ret.d_demands_))
-    desc = demands_buf.__cuda_array_interface__
-    desc["shape"] = (dim, locations)
-    desc["typestr"] = "i2"
-    demands = cuda.from_cuda_array_interface(desc)
-    demands = cp.array(cp.asarray(demands, dtype=np.int16))
+    demands = _cupy_from_buf(demands_buf, (dim, locations), np.int32)
     for i in range(dim):
         orders["demand_" + str(i)] = demands[i]
 

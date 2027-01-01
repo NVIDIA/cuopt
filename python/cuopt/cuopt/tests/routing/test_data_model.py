@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import cupy as cp
 import numpy as np
+import pytest
 
 import cudf
 
@@ -94,3 +96,78 @@ def test_multi_cost_and_transit_matrices_getters():
     assert cudf.DataFrame(dm.get_cost_matrix(2)).equals(cost_2)
     assert cudf.DataFrame(dm.get_transit_time_matrix(1)).equals(time_1)
     assert cudf.DataFrame(dm.get_transit_time_matrix(2)).equals(time_2)
+
+
+@pytest.mark.parametrize("dim", [0, 2])
+def test_generate_dataset(dim):
+    locations = 20
+    fleet_size = locations - 1
+    n_vehicle_types = 2
+    n_matrix_types = 2
+    min_service_time = 2
+    max_service_time = 5
+
+    kwargs = {}
+    if dim > 0:
+        min_d = [1, 2]
+        max_d = [5, 6]
+        min_c = [10, 20]
+        max_c = [30, 40]
+        kwargs = {
+            "min_demand": cudf.Series(min_d),
+            "max_demand": cudf.Series(max_d),
+            "min_capacities": cudf.Series(min_c),
+            "max_capacities": cudf.Series(max_c),
+        }
+
+    coordinates, matrices, orders, vehicles, constraints = (
+        utils.generate_dataset(
+            locations=locations,
+            min_service_time=min_service_time,
+            max_service_time=max_service_time,
+            n_vehicle_types=n_vehicle_types,
+            n_matrix_types=n_matrix_types,
+            seed=0,
+            **kwargs,
+        )
+    )
+
+    assert len(coordinates) == locations
+    assert list(coordinates.columns) == ["x", "y"]
+    assert isinstance(matrices, cp.ndarray)
+    assert matrices.shape == (
+        n_vehicle_types,
+        n_matrix_types,
+        locations,
+        locations,
+    )
+    assert matrices.dtype == np.float32
+
+    service_times = constraints["order_service_times"]
+    assert isinstance(service_times, cp.ndarray)
+    assert service_times.shape == (fleet_size, locations)
+    assert service_times.dtype == np.int32
+    assert bool((service_times[:, 0] == 0).all())
+    assert bool(
+        (
+            (service_times[:, 1:] >= min_service_time)
+            & (service_times[:, 1:] <= max_service_time)
+        ).all()
+    )
+
+    assert len(orders) == locations
+    assert len(vehicles) == fleet_size
+    for i in range(dim):
+        demand_col = orders[f"demand_{i}"]
+        assert demand_col.dtype == np.int32
+        assert demand_col.iloc[0] == 0
+        assert bool(
+            (
+                (demand_col.iloc[1:] >= min_d[i])
+                & (demand_col.iloc[1:] <= max_d[i])
+            ).all()
+        )
+
+        cap_col = vehicles[f"capacity_{i}"]
+        assert cap_col.dtype == np.int32
+        assert bool(((cap_col >= min_c[i]) & (cap_col <= max_c[i])).all())

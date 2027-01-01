@@ -1291,21 +1291,21 @@ class DataModel(_DeferredDataModel):
     @catch_cuopt_exception
     def get_cost_matrix(self, vehicle_type=0):
         """
-        Returns cost matrix as 2D DeviceNDArray in row major format.
+        Returns cost matrix as 2D cupy.ndarray in row major format.
         """
         return super().get_cost_matrix(vehicle_type)
 
     @catch_cuopt_exception
     def get_transit_time_matrix(self, vehicle_type=0):
         """
-        Returns transit time matrix as 2D DeviceNDArray in row major format.
+        Returns transit time matrix as 2D cupy.ndarray in row major format.
         """
         return super().get_transit_time_matrix(vehicle_type)
 
     @catch_cuopt_exception
     def get_transit_time_matrices(self):
         """
-        Returns all transit time matrices as 2D DeviceNDArray
+        Returns all transit time matrices as 2D cupy.ndarray
         in row major format as dictionary with vehicle types as keys.
         """
         return super().get_transit_time_matrices()
