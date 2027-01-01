@@ -1644,15 +1644,10 @@ void pdhg_solver_t<i_t, f_t>::take_step(rmm::device_uvector<f_t>& primal_step_si
 {
   PDLP_DEBUG_LOG("Take Step:");
 
-  const bool should_major =
-    is_major_iteration ||
-    ((total_pdlp_iterations + 2) % conditional_major<i_t>(total_pdlp_iterations + 2)) == 0;
   // Every externally observed step must use the full operators, including the first
   // step after a restart: fixed-point error consumes the full cached A^T*y.
   const bool need_full_problem =
-    should_major || total_pdlp_iterations < hyper_params_.min_iteration_restart ||
-    (hyper_params_.use_conditional_major &&
-     (total_pdlp_iterations + 1) % conditional_major<i_t>(total_pdlp_iterations + 1) == 0);
+    is_major_iteration || total_pdlp_iterations < hyper_params_.min_iteration_restart;
   if (need_full_problem && reduced_matrix_.active()) {
     reduced_matrix_.request_refresh(
       true, current_saddle_point_state_.get_primal_solution(), initial_primal);
@@ -1675,7 +1670,7 @@ void pdhg_solver_t<i_t, f_t>::take_step(rmm::device_uvector<f_t>& primal_step_si
                                                 initial_primal,
                                                 initial_dual,
                                                 d_iterations_since_last_restart,
-                                                should_major || finish_reduced_refresh);
+                                                is_major_iteration || finish_reduced_refresh);
   }
   if (reduced_matrix_.refresh_pending()) {
     reduced_matrix_.finish_refresh(potential_next_primal_solution_,

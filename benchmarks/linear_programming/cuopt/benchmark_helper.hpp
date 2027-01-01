@@ -115,8 +115,7 @@ void fill_pdlp_hyper_params(const std::string& pdlp_hyper_params_path,
     {"initial_primal_weight_combined_bounds", &params.initial_primal_weight_combined_bounds},
     {"bound_objective_rescaling", &params.bound_objective_rescaling},
     {"use_reflected_primal_dual", &params.use_reflected_primal_dual},
-    {"use_fixed_point_error", &params.use_fixed_point_error},
-    {"use_conditional_major", &params.use_conditional_major}};
+    {"use_fixed_point_error", &params.use_fixed_point_error}};
 
   while (std::getline(file, line)) {
     std::istringstream iss(line);

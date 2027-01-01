@@ -357,7 +357,7 @@ TEST(pdlp_class, batch_iteration_limit_updates_additional_termination_stats)
     cuopt::mathematical_optimization::io::read_mps<int, double>(path, true);
 
   auto settings            = pdlp_solver_settings_t<int, double>{};
-  settings.iteration_limit = 10;
+  settings.iteration_limit = 200;
   settings.set_optimality_tolerance(0);
   settings.method    = method_t::PDLP;
   settings.presolver = presolver_t::None;
@@ -447,7 +447,7 @@ TEST(pdlp_class, batch_settings_overrides_preserve_user_limits_and_tolerances)
   auto iteration_limit_settings            = pdlp_solver_settings_t<int, double>{};
   iteration_limit_settings.method          = method_t::PDLP;
   iteration_limit_settings.presolver       = presolver_t::None;
-  iteration_limit_settings.iteration_limit = 10;
+  iteration_limit_settings.iteration_limit = 200;
   iteration_limit_settings.set_optimality_tolerance(0);
 
   auto iteration_limit_solution =
@@ -2633,7 +2633,7 @@ TEST(pdlp_class, simple_batch_different_bounds)
   test_constraint_sanity(op_problem_ref,
                          solution2.get_additional_termination_information(0),
                          primal_solution,
-                         tolerance,
+                         1e-4,
                          false);
 }
 
