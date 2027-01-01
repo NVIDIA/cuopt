@@ -3466,6 +3466,9 @@ void pdlp_solver_t<i_t, f_t>::create_spmv_op_plans()
     if (!batch_mode_ && !pdhg_solver_.get_cusparse_view().mixed_precision_enabled_) {
       pdhg_solver_.get_cusparse_view().create_spmv_op_plans(
         settings_.hyper_params.use_reflected_primal_dual);
+    } else if (!batch_mode_ && settings_.hyper_params.mixed_precision_spmvop) {
+      pdhg_solver_.get_cusparse_view().create_mixed_spmv_op_plans(
+        settings_.hyper_params.use_reflected_primal_dual);
     }
   }
 }

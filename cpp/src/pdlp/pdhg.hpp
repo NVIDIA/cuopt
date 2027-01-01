@@ -12,6 +12,7 @@
 #include <pdlp/pdlp_climber_strategy.hpp>
 #include <pdlp/reduced_matrix.cuh>
 #include <pdlp/saddle_point.hpp>
+#include <pdlp/spmvop_epilogue.hpp>
 #include <pdlp/swap_and_resize_helper.cuh>
 #include <pdlp/utilities/ping_pong_graph.cuh>
 
@@ -181,6 +182,16 @@ class pdhg_solver_t {
   // The new_bounds re-projection that follows still needs that pre-Halpern iterate, so save it
   // for those entries before the projection runs.
   void save_new_bounds_primal();
+
+  // Fused SpMVOp-epilogue half-steps of the non-major reflected iteration (see
+  // spmvop_epilogue.hpp). Built once, outside graph capture, if the hyper-parameter is on and
+  // the problem is eligible.
+  bool fused_epilogue_eligible() const;
+  void create_fused_epilogue();
+  void refresh_fused_epilogue_data(rmm::device_uvector<f_t>& primal_step_size,
+                                   rmm::device_uvector<f_t>& dual_step_size,
+                                   rmm::device_uvector<f_t>& initial_primal,
+                                   rmm::device_uvector<f_t>& initial_dual);
   void reset_iteration_graphs();
 
   bool batch_mode_{false};
@@ -222,6 +233,11 @@ class pdhg_solver_t {
   // baked into the captured graph) without colliding with the other branch's topology.
   // graph_all serves the non-reflected path and the major reflected branch (mutually exclusive
   // at runtime); graph_all_non_major serves the non-major reflected branch.
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  std::unique_ptr<fused_halpern_epilogue_t> fused_epilogue_;
+#endif
+  bool fused_epilogue_tried_{false};
+  bool fused_epilogue_in_graph_{false};
   ping_pong_graph_t<i_t> graph_all;
   ping_pong_graph_t<i_t> graph_prim_proj_gradient_dual;
 

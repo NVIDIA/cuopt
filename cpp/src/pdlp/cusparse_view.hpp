@@ -12,6 +12,7 @@
 
 #include <mip_heuristics/problem/problem.cuh>
 
+#include <cuda/stream>
 #include <rmm/device_uvector.hpp>
 
 #include <raft/sparse/detail/cusparse_wrappers.h>
@@ -132,11 +133,44 @@ cusparse_spmvop_descr_uptr make_spmvop_descr(cusparseHandle_t handle,
                                              cusparse_dn_vec_descr_view vecY,
                                              cusparse_dn_vec_descr_view vecZ,
                                              cudaDataType computeType,
-                                             rmm::device_uvector<uint8_t>& buffer);
+                                             rmm::device_uvector<uint8_t>& buffer,
+                                             cusparseSpMVOpAlg_t alg = CUSPARSE_SPMVOP_ALG_DEFAULT);
 
 // `make_spmvop_plan` passes nullptr/0 for ltoIRBuf/ltoIRSize so cuSPARSE JITs
 // internally; cuOpt does not supply user-provided LTO IR.
 cusparse_spmvop_plan_uptr make_spmvop_plan(cusparseHandle_t handle, cusparseSpMVOpDescr_t descr);
+
+// Plan with a user epilogue given as LTO-IR (as produced by NVRTC with -dlto). The code buffer must
+// stay alive as long as the plan: cuSPARSE keeps the pointer.
+cusparse_spmvop_plan_uptr make_spmvop_plan_with_epilogue(cusparseHandle_t handle,
+                                                         cusparseSpMVOpDescr_t descr,
+                                                         const char* lto_ir,
+                                                         size_t lto_ir_size);
+
+// Buffer, descriptor and plan of one SpMVOp that has a user epilogue. Destruction order is plan,
+// descriptor, buffer.
+struct spmvop_epilogue_plan_t {
+  explicit spmvop_epilogue_plan_t(cuda::stream_ref stream) : buffer{0, stream} {}
+  rmm::device_uvector<uint8_t> buffer;
+  cusparse_spmvop_descr_uptr descr;
+  cusparse_spmvop_plan_uptr plan;
+};
+
+// z = epilogue(A x) with alpha = 1 and beta = 0 for FP64 A, x, z. y and z are the same descriptor.
+void create_spmvop_epilogue_plan(spmvop_epilogue_plan_t& out,
+                                 cusparseHandle_t handle,
+                                 cuda::stream_ref stream,
+                                 cusparse_sp_mat_descr_view matA,
+                                 cusparse_dn_vec_descr_view vecX,
+                                 cusparse_dn_vec_descr_view vecZ,
+                                 cusparseSpMVOpAlg_t alg,
+                                 const char* lto_ir,
+                                 size_t lto_ir_size);
+
+// Copies `size` bytes of `data` into the epilogue's __constant__ variable `name`. Synchronizes the
+// handle's stream, so it cannot be called while a graph is being captured.
+void cusparse_spmvop_set_global_user_data(
+  cusparseHandle_t handle, cusparseSpMVOpPlan_t plan, const char* name, void* data, size_t size);
 #endif  // CUOPT_CUSPARSE_VER_12_8_UP
 
 template <typename i_t, typename f_t>
@@ -284,6 +318,23 @@ class cusparse_view_t {
   void redirect_cusparse_csr_structure_pointers(const mip::problem_t<i_t, f_t>& original_problem);
   // Creates SpMVOp plans. Must be called after scale_problem() so plans use the scaled matrix.
   void create_spmv_op_plans(bool is_reflected);
+
+  // Mixed precision: SpMVOp with host scalars on the FP32 matrices instead of CSR_ALG2. Must be
+  // called after update_mixed_precision_matrices(). Keeps CSR_ALG2 if SpMVOp is unavailable or the
+  // plans cannot be built.
+  void create_mixed_spmv_op_plans(bool is_reflected);
+  bool mixed_spmvop_ready_At() const;
+  bool mixed_spmvop_ready_A() const;
+  void run_mixed_spmvop_At_y(cudaStream_t stream);
+  void run_mixed_spmvop_A_x(cudaStream_t stream);
+
+ private:
+#if CUOPT_CUSPARSE_VER_12_8_UP
+  std::unique_ptr<spmvop_epilogue_plan_t> mixed_op_At_;
+  std::unique_ptr<spmvop_epilogue_plan_t> mixed_op_A_;
+#endif
+  static constexpr double host_one_{1.0};
+  static constexpr double host_zero_{0.0};
 };
 
 // Mixed precision SpMV: FP32 matrix with FP64 vectors and FP64 compute type
