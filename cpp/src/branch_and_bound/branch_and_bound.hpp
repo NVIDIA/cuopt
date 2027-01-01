@@ -35,6 +35,8 @@
 
 #include <cuopt/mathematical_optimization/pdlp/solver_settings.hpp>
 
+#include <branch_and_bound/diving_heuristics.hpp>
+#include <branch_and_bound/heuristic_worker.hpp>
 #include <branch_and_bound/root_heuristics.hpp>
 #include <presolve/third_party_presolve.hpp>
 
@@ -178,6 +180,12 @@ class branch_and_bound_t {
 
   bool has_solver_space_incumbent() const { return incumbent_.has_incumbent; }
 
+  bool has_solver_stopped() const
+  {
+    return solver_status_ != mip_status_t::UNSET || !is_running_ ||
+           node_concurrent_halt_.load(std::memory_order::acquire);
+  }
+
   // Repair a low-quality solution from the heuristics.
   bool repair_solution(const std::vector<f_t>& leaf_edge_norms,
                        const std::vector<f_t>& potential_solution,
@@ -288,10 +296,10 @@ class branch_and_bound_t {
   bfs_worker_pool_t<i_t, f_t> bfs_worker_pool_;
 
   // Worker pool dedicated to diving
-  diving_worker_pool_t<i_t, f_t> diving_worker_pool_;
+  heuristic_worker_pool_t<i_t, f_t> diving_worker_pool_;
 
   // Worker pool dedicated to recursive RINS
-  diving_worker_pool_t<i_t, f_t> submip_worker_pool_;
+  heuristic_worker_pool_t<i_t, f_t> submip_worker_pool_;
   std::vector<branch_and_bound_t*> active_submip_solvers_;
   omp_mutex_t active_submip_solvers_mutex_;
   submip_stats_t rins_stats_;
@@ -377,11 +385,6 @@ class branch_and_bound_t {
   // A worker attempts to steal nodes from another worker
   void work_stealing(bfs_worker_t<i_t, f_t>* worker);
 
-  // Perform a deep dive in the subtree determined by the `start_node` in order
-  // to find integer feasible solutions.
-  void dive_with(diving_worker_t<i_t, f_t>* worker,
-                 const simplex::simplex_solver_settings_t<i_t, f_t>& settings);
-
   // Launch a new RINS worker
   bool launch_submip_worker(const std::vector<f_t>& sol);
   void set_solution_from_submip(const simplex::lp_problem_t<i_t, f_t>& lp,
@@ -393,16 +396,16 @@ class branch_and_bound_t {
                                 std::string_view log_prefix);
 
   // Solve the RINS sub-MIP.
-  void solve_submip(diving_worker_t<i_t, f_t>* worker,
+  void solve_submip(heuristic_worker_t<i_t, f_t>* worker,
                     submip_stats_t& submip_stats,
                     f_t fixrate,
                     i_t simplex_iter_used,
                     simplex::simplex_solver_settings_t<i_t, f_t> submip_settings);
 
-  void mutation(diving_worker_t<i_t, f_t>* worker,
+  void mutation(heuristic_worker_t<i_t, f_t>* worker,
                 simplex::simplex_solver_settings_t<i_t, f_t> submip_settings);
   // Creates and solves the RINS/RENS sub-MIP.
-  void recursive_submip(diving_worker_t<i_t, f_t>* worker,
+  void recursive_submip(heuristic_worker_t<i_t, f_t>* worker,
                         simplex::simplex_solver_settings_t<i_t, f_t> submip_settings);
 
   void launch_root_heuristics(const simplex::lp_problem_t<i_t, f_t>& lp,

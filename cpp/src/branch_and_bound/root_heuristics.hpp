@@ -7,7 +7,7 @@
 
 #pragma once
 
-#include <branch_and_bound/worker.hpp>
+#include <branch_and_bound/heuristic_worker.hpp>
 #include <dual_simplex/user_problem.hpp>
 #include <mip_heuristics/feasibility_jump/fj_cpu_worker.cuh>
 #include <mip_heuristics/mip_constants.hpp>
@@ -34,9 +34,9 @@ struct cut_pass_heuristics_t {
   omp_atomic_t<i_t> active_workers_;
   std::atomic<int> halt_;
 
-  std::unique_ptr<diving_worker_t<i_t, f_t>> submip_worker_;
-  std::unique_ptr<diving_worker_t<i_t, f_t>> mutation_worker_;
-  std::vector<std::unique_ptr<diving_worker_t<i_t, f_t>>> diving_workers_;
+  std::unique_ptr<heuristic_worker_t<i_t, f_t>> submip_worker_;
+  std::unique_ptr<heuristic_worker_t<i_t, f_t>> mutation_worker_;
+  std::vector<std::unique_ptr<heuristic_worker_t<i_t, f_t>>> diving_workers_;
   fj_cpu_worker_t<i_t, f_t> fj_cpu_worker_;
 
   cut_pass_heuristics_t(const csr_matrix_t<i_t, f_t>& Arow,
@@ -72,19 +72,19 @@ struct cut_pass_heuristics_t {
     halt_ = true;
 
     if (submip_worker_) {
-      diving_worker_t<i_t, f_t>* worker = submip_worker_.get();
+      heuristic_worker_t<i_t, f_t>* worker = submip_worker_.get();
 #pragma omp taskwait depend(in : *worker)
       submip_worker_.reset();
     }
 
     if (mutation_worker_) {
-      diving_worker_t<i_t, f_t>* worker = mutation_worker_.get();
+      heuristic_worker_t<i_t, f_t>* worker = mutation_worker_.get();
 #pragma omp taskwait depend(in : *worker)
       mutation_worker_.reset();
     }
 
     for (auto& worker : diving_workers_) {
-      diving_worker_t<i_t, f_t>* w = worker.get();
+      heuristic_worker_t<i_t, f_t>* w = worker.get();
 #pragma omp taskwait depend(in : *w)
       worker.reset();
     }
@@ -92,7 +92,7 @@ struct cut_pass_heuristics_t {
     diving_workers_.clear();
   }
 
-  diving_worker_t<i_t, f_t>* create_submip_worker(
+  heuristic_worker_t<i_t, f_t>* create_submip_worker(
     i_t id,
     const simplex::lp_problem_t<i_t, f_t>& lp,
     const simplex::simplex_solver_settings_t<i_t, f_t>& settings,
@@ -103,17 +103,17 @@ struct cut_pass_heuristics_t {
     branch_and_bound_t<i_t, f_t>* branch_and_bound_ptr,
     splitmix64_t& seed_gen)
   {
-    submip_worker_                  = std::make_unique<diving_worker_t<i_t, f_t>>(id,
-                                                                 lp,
-                                                                 Arow_,
-                                                                 var_types_,
-                                                                 settings,
-                                                                 pseudo_costs_,
-                                                                 root_solution_,
-                                                                 root_edge_norm_,
-                                                                 new_slacks_,
-                                                                 branch_and_bound_ptr,
-                                                                 seed_gen);
+    submip_worker_                  = std::make_unique<heuristic_worker_t<i_t, f_t>>(id,
+                                                                    lp,
+                                                                    Arow_,
+                                                                    var_types_,
+                                                                    settings,
+                                                                    pseudo_costs_,
+                                                                    root_solution_,
+                                                                    root_edge_norm_,
+                                                                    new_slacks_,
+                                                                    branch_and_bound_ptr,
+                                                                    seed_gen);
     submip_worker_->start_node      = mip_node_t<i_t, f_t>(root_obj, root_vstatus);
     submip_worker_->leaf_vstatus    = root_vstatus;
     submip_worker_->leaf_solution.x = sol;
@@ -123,7 +123,7 @@ struct cut_pass_heuristics_t {
     return submip_worker_.get();
   }
 
-  diving_worker_t<i_t, f_t>* create_mutation_worker(
+  heuristic_worker_t<i_t, f_t>* create_mutation_worker(
     i_t id,
     const simplex::lp_problem_t<i_t, f_t>& lp,
     const simplex::simplex_solver_settings_t<i_t, f_t>& settings,
@@ -133,17 +133,17 @@ struct cut_pass_heuristics_t {
     branch_and_bound_t<i_t, f_t>* branch_and_bound_ptr,
     splitmix64_t& seed_gen)
   {
-    mutation_worker_                  = std::make_unique<diving_worker_t<i_t, f_t>>(id,
-                                                                   lp,
-                                                                   Arow_,
-                                                                   var_types_,
-                                                                   settings,
-                                                                   pseudo_costs_,
-                                                                   root_solution_,
-                                                                   root_edge_norm_,
-                                                                   new_slacks_,
-                                                                   branch_and_bound_ptr,
-                                                                   seed_gen);
+    mutation_worker_                  = std::make_unique<heuristic_worker_t<i_t, f_t>>(id,
+                                                                      lp,
+                                                                      Arow_,
+                                                                      var_types_,
+                                                                      settings,
+                                                                      pseudo_costs_,
+                                                                      root_solution_,
+                                                                      root_edge_norm_,
+                                                                      new_slacks_,
+                                                                      branch_and_bound_ptr,
+                                                                      seed_gen);
     mutation_worker_->start_node      = mip_node_t<i_t, f_t>(root_obj, root_vstatus);
     mutation_worker_->leaf_vstatus    = root_vstatus;
     mutation_worker_->leaf_solution.x = sol;
@@ -164,7 +164,7 @@ struct cut_pass_heuristics_t {
       lp, vstatus, fractional, lp_solution, basic_list, nonbasic_list, basis_factors);
   }
 
-  diving_worker_t<i_t, f_t>* create_diving_worker(
+  heuristic_worker_t<i_t, f_t>* create_diving_worker(
     i_t cut_pass,
     const simplex::lp_problem_t<i_t, f_t>& lp,
     const simplex::simplex_solver_settings_t<i_t, f_t>& settings,
@@ -173,18 +173,18 @@ struct cut_pass_heuristics_t {
     branch_and_bound_t<i_t, f_t>* branch_and_bound_ptr,
     splitmix64_t& seed_gen)
   {
-    std::unique_ptr<diving_worker_t<i_t, f_t>>& worker = diving_workers_.emplace_back(
-      std::make_unique<diving_worker_t<i_t, f_t>>(diving_workers_.size(),
-                                                  lp,
-                                                  Arow_,
-                                                  var_types_,
-                                                  settings,
-                                                  pseudo_costs_,
-                                                  root_solution_,
-                                                  root_edge_norm_,
-                                                  new_slacks_,
-                                                  branch_and_bound_ptr,
-                                                  seed_gen));
+    std::unique_ptr<heuristic_worker_t<i_t, f_t>>& worker = diving_workers_.emplace_back(
+      std::make_unique<heuristic_worker_t<i_t, f_t>>(diving_workers_.size(),
+                                                     lp,
+                                                     Arow_,
+                                                     var_types_,
+                                                     settings,
+                                                     pseudo_costs_,
+                                                     root_solution_,
+                                                     root_edge_norm_,
+                                                     new_slacks_,
+                                                     branch_and_bound_ptr,
+                                                     seed_gen));
     worker->start_node      = root_node.detach_copy();
     worker->search_strategy = strategy;
     worker->set_active();
