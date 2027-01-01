@@ -11,6 +11,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -86,27 +87,41 @@ std::vector<cuopt_float_t> get_double_array(JNIEnv* env, jdoubleArray array)
 {
   if (array == nullptr) { return {}; }
   const jsize len = env->GetArrayLength(array);
-  std::vector<jdouble> tmp(static_cast<size_t>(len));
-  env->GetDoubleArrayRegion(array, 0, len, tmp.data());
-  return std::vector<cuopt_float_t>(tmp.begin(), tmp.end());
+  if constexpr (std::is_same_v<cuopt_float_t, jdouble>) {
+    // Read straight into the result; no intermediate buffer.
+    std::vector<cuopt_float_t> out(static_cast<size_t>(len));
+    env->GetDoubleArrayRegion(array, 0, len, out.data());
+    return out;
+  } else {
+    std::vector<jdouble> tmp(static_cast<size_t>(len));
+    env->GetDoubleArrayRegion(array, 0, len, tmp.data());
+    return std::vector<cuopt_float_t>(tmp.begin(), tmp.end());
+  }
 }
 
 std::vector<cuopt_int_t> get_int_array(JNIEnv* env, jintArray array)
 {
   if (array == nullptr) { return {}; }
   const jsize len = env->GetArrayLength(array);
-  std::vector<jint> tmp(static_cast<size_t>(len));
-  env->GetIntArrayRegion(array, 0, len, tmp.data());
-  return std::vector<cuopt_int_t>(tmp.begin(), tmp.end());
+  if constexpr (std::is_same_v<cuopt_int_t, jint>) {
+    std::vector<cuopt_int_t> out(static_cast<size_t>(len));
+    env->GetIntArrayRegion(array, 0, len, out.data());
+    return out;
+  } else {
+    std::vector<jint> tmp(static_cast<size_t>(len));
+    env->GetIntArrayRegion(array, 0, len, tmp.data());
+    return std::vector<cuopt_int_t>(tmp.begin(), tmp.end());
+  }
 }
 
 std::vector<char> get_byte_array(JNIEnv* env, jbyteArray array)
 {
   if (array == nullptr) { return {}; }
   const jsize len = env->GetArrayLength(array);
-  std::vector<jbyte> tmp(static_cast<size_t>(len));
-  env->GetByteArrayRegion(array, 0, len, tmp.data());
-  return std::vector<char>(tmp.begin(), tmp.end());
+  static_assert(sizeof(char) == sizeof(jbyte));
+  std::vector<char> out(static_cast<size_t>(len));
+  env->GetByteArrayRegion(array, 0, len, reinterpret_cast<jbyte*>(out.data()));
+  return out;
 }
 
 std::string get_string(JNIEnv* env, jstring value);
