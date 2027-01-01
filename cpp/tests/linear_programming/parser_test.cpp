@@ -1279,6 +1279,38 @@ TEST_P(mps_roundtrip, empty_constraint_matrix)
   EXPECT_THAT(reloaded.get_row_names(), ElementsAre("empty"));
 }
 
+TEST_P(mps_roundtrip, semi_continuous_variables)
+{
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  mps_data_model_t<int, double> model;
+  std::vector<double> values{1.0, 1.0, 1.0, 1.0, 1.0};
+  std::vector<int> indices{0, 1, 2, 3, 4};
+  std::vector<int> offsets{0, 5};
+  std::vector<double> rhs{1.0};
+  std::vector<double> objective{5.0, 4.0, 3.0, 2.0, 1.0};
+  std::vector<double> lower_bounds{2.0, 0.0, 5.0, 2.0, 2.0};
+  std::vector<double> upper_bounds{10.0, 10.0, 5.0, inf, 10.0};
+  std::vector<char> variable_types{'S', 'S', 'S', 'S', 'C'};
+  std::vector<char> row_types{'G'};
+
+  model.set_csr_constraint_matrix(values, indices, offsets);
+  model.set_constraint_bounds(rhs);
+  model.set_objective_coefficients(objective);
+  model.set_variable_lower_bounds(lower_bounds);
+  model.set_variable_upper_bounds(upper_bounds);
+  model.set_variable_types(variable_types);
+  model.set_row_types(row_types);
+
+  temp_file_t temp_file(".mps");
+  mps_writer_t<int, double> writer(model);
+  writer.write(temp_file.string());
+
+  auto reloaded = read_mps_path(temp_file.string());
+  EXPECT_THAT(reloaded.get_variable_types(), ElementsAre('S', 'S', 'S', 'S', 'C'));
+  EXPECT_THAT(reloaded.get_variable_lower_bounds(), ElementsAre(2.0, 0.0, 5.0, 2.0, 2.0));
+  EXPECT_THAT(reloaded.get_variable_upper_bounds(), ElementsAre(10.0, 10.0, 5.0, inf, 10.0));
+}
+
 TEST_P(mps_roundtrip, unnamed_quadratic_constraint)
 {
   mps_data_model_t<int, double> model;

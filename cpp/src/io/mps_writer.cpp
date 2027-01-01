@@ -434,7 +434,9 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
                                     ? problem_.get_variable_names()[j]
                                     : "C" + std::to_string(j);
     std::string lower_bound_str = variable_types[j] == 'I' ? "LI" : "LO";
-    std::string upper_bound_str = variable_types[j] == 'I' ? "UI" : "UP";
+    std::string upper_bound_str = variable_types[j] == 'I'   ? "UI"
+                                  : variable_types[j] == 'S' ? "SC"
+                                                             : "UP";
 
     if (variable_lower_bounds[j] == -std::numeric_limits<f_t>::infinity() &&
         variable_upper_bounds[j] == std::numeric_limits<f_t>::infinity()) {
@@ -442,7 +444,8 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
     }
     // Ambiguity exists in the spec about the case where upper_bound == 0 and lower_bound == 0, and
     // only UP is specified. Handle fixed variables explicitely to avoid this pitfall.
-    else if (variable_lower_bounds[j] == variable_upper_bounds[j]) {
+    // A semi-continuous variable with equal bounds is not fixed, because it can also be 0.
+    else if (variable_lower_bounds[j] == variable_upper_bounds[j] && variable_types[j] != 'S') {
       mps_file << " FX BOUND1    " << col_name << " " << variable_lower_bounds[j] << "\n";
     } else {
       if (variable_lower_bounds[j] != 0.0) {
@@ -453,9 +456,11 @@ void mps_writer_t<i_t, f_t>::write(const std::string& mps_file_path)
                    << variable_lower_bounds[j] << "\n";
         }
       }
-      // Integer variables get different default bounds compared to continuous variables
+      // Integer variables get different default bounds compared to continuous variables.
+      // SC is the only mark of a semi-continuous variable in the file, so write it even without an
+      // upper bound.
       if (variable_upper_bounds[j] != std::numeric_limits<f_t>::infinity() ||
-          variable_types[j] == 'I') {
+          variable_types[j] == 'I' || variable_types[j] == 'S') {
         mps_file << " " << upper_bound_str << " BOUND1    " << col_name << " "
                  << variable_upper_bounds[j] << "\n";
       }
