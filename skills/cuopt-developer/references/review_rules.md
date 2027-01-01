@@ -19,8 +19,9 @@ Before the line-by-line rules, look at the PR as a whole.
 
 - **Other parts affected.** Which other code, bindings, the server, docs, CI, packaging and
   versions does this change touch or depend on? Does each need a matching change?
-- **One coherent change.** Read the full diff as a reviewer would. Does everything in it
-  belong, and do the code, comments and description agree?
+- **One purpose per PR.** Read the full diff as a reviewer would. If it needs "and" to
+  describe, or cannot be read in one sitting, split it. Do the code, comments and
+  description agree?
 - **Reuse first.** Is there an existing utility or pattern for this? See Reuse and placement.
 - **No secrets or private details.** No keys, tokens, passwords, signed URLs, internal
   hostnames, internal paths or personal data in code, tests, docs or the commit message.
@@ -137,8 +138,8 @@ Before the line-by-line rules, look at the PR as a whole.
   of truth.
 - **Useful log lines.** Name the setting to change, and match the format of neighbouring
   lines.
-- **Minimal diff.** Revert unrelated changes, split version bumps and dependency
-  upgrades, and do not commit build output.
+- **Minimal diff.** Drop code and options the task does not need. Revert unrelated
+  changes, split version bumps and dependency upgrades, and do not commit build output.
 - **Follow-ups are issues.** Link a tracking issue instead of leaving a `TODO` that only
   describes the work.
 - **Description and release notes are for readers.** Fill in the description, and write
