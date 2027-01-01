@@ -292,6 +292,8 @@ class pdlp_solver_settings_t {
   bool strict_infeasibility{false};
   i_t iteration_limit{std::numeric_limits<i_t>::max()};
   f_t time_limit{std::numeric_limits<f_t>::infinity()};
+  // Bounds with |value| >= infinite_bound are treated as infinite.
+  f_t infinite_bound{1e20};
   pdlp_solver_mode_t pdlp_solver_mode{pdlp_solver_mode_t::Stable3};
   bool log_to_console{true};
   std::string log_file{""};
