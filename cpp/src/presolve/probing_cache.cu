@@ -222,7 +222,9 @@ void inline insert_current_probing_to_cache(i_t var_idx,
 template <typename i_t, typename f_t>
 __global__ void compute_min_slack_per_var(typename problem_t<i_t, f_t>::view_t pb,
                                           raft::device_span<f_t> min_activity,
+                                          raft::device_span<i_t> min_activity_infinite_count,
                                           raft::device_span<f_t> max_activity,
+                                          raft::device_span<i_t> max_activity_infinite_count,
                                           raft::device_span<f_t> var_slack,
                                           raft::device_span<bool> different_coefficient,
                                           raft::device_span<f_t> max_excess_per_var,
@@ -241,8 +243,8 @@ __global__ void compute_min_slack_per_var(typename problem_t<i_t, f_t>::view_t p
     auto a = pb.reverse_coefficients[var_offset + i];
     if (std::signbit(a) != std::signbit(first_coeff)) { different_coeff = true; }
     auto cnst_idx = pb.reverse_constraints[var_offset + i];
-    auto min_a    = min_activity[cnst_idx];
-    auto max_a    = max_activity[cnst_idx];
+    auto min_a = min_activity_value(min_activity[cnst_idx], min_activity_infinite_count[cnst_idx]);
+    auto max_a = max_activity_value(max_activity[cnst_idx], max_activity_infinite_count[cnst_idx]);
     auto cnstr_ub = pb.constraint_upper_bounds[cnst_idx];
     auto cnstr_lb = pb.constraint_lower_bounds[cnst_idx];
     min_a -= (a < 0) ? a * ub : a * lb;
@@ -279,8 +281,8 @@ __global__ void compute_min_slack_per_var(typename problem_t<i_t, f_t>::view_t p
   for (i_t i = threadIdx.x; i < var_degree; i += blockDim.x) {
     auto a        = pb.reverse_coefficients[var_offset + i];
     auto cnst_idx = pb.reverse_constraints[var_offset + i];
-    auto min_a    = min_activity[cnst_idx];
-    auto max_a    = max_activity[cnst_idx];
+    auto min_a = min_activity_value(min_activity[cnst_idx], min_activity_infinite_count[cnst_idx]);
+    auto max_a = max_activity_value(max_activity[cnst_idx], max_activity_infinite_count[cnst_idx]);
     auto cnstr_ub = pb.constraint_upper_bounds[cnst_idx];
     auto cnstr_lb = pb.constraint_lower_bounds[cnst_idx];
     min_a -= (a < 0) ? a * ub : a * lb;
@@ -355,7 +357,9 @@ inline std::vector<i_t> compute_prioritized_integer_indices(
     <<<problem.n_integer_vars, 128, 0, problem.handle_ptr->get_stream().get()>>>(
       problem.view(),
       make_span(bound_presolve.upd.min_activity),
+      make_span(bound_presolve.upd.min_activity_infinite_count),
       make_span(bound_presolve.upd.max_activity),
+      make_span(bound_presolve.upd.max_activity_infinite_count),
       make_span(min_slack_per_var),
       make_span(different_coefficient),
       make_span(max_excess_per_var),
@@ -467,7 +471,7 @@ void compute_cache_for_var(i_t var_idx,
   // Untouched rows retain their baseline activities. Only a branch stopped at a limit can
   // have stale activities after propagation.
   if (!multi_probe_presolve.skip_0 || !multi_probe_presolve.skip_1) {
-    multi_probe_presolve.calculate_activity(problem, &handle);
+    multi_probe_presolve.template calculate_activity<true>(problem, &handle);
   }
   multi_probe_presolve.constraint_stats(problem, &handle);
 
@@ -955,8 +959,9 @@ bool compute_probing_cache(bound_presolve_t<i_t, f_t>& bound_presolve,
   size_t num_tasks = bound_presolve.settings.num_tasks < 0 ? omp_get_num_threads() - 1
                                                            : bound_presolve.settings.num_tasks;
 
-  bound_presolve.upd.resize(problem);
-  // Baseline activities on the global bounds, shared read-only by the worker streams.
+  bound_presolve.resize(problem);
+  // Baseline activities and infinite counts on the global bounds, shared read-only by the worker
+  // streams; the probes restore them before each solve.
   bound_presolve.calculate_activity_on_problem_bounds(problem);
 
   // Create a vector of multi_probe_t objects
@@ -972,6 +977,10 @@ bool compute_probing_cache(bound_presolve_t<i_t, f_t>& bound_presolve,
     multi_probe_presolve_pool[i].resize(problem);
     multi_probe_presolve_pool[i].compute_stats          = false;
     multi_probe_presolve_pool[i].local_iter_accumulator = &iter_accum_pool[i];
+    multi_probe_presolve_pool[i].root_min_activity_infinite_count =
+      make_span(bound_presolve.upd.min_activity_infinite_count);
+    multi_probe_presolve_pool[i].root_max_activity_infinite_count =
+      make_span(bound_presolve.upd.max_activity_infinite_count);
   }
 
   // Atomic variables for tracking progress
