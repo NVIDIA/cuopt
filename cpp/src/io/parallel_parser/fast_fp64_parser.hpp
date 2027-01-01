@@ -4,6 +4,7 @@
 #pragma once
 
 #include <utilities/error.hpp>
+#include <utilities/macros.cuh>
 
 #include <array>
 #include <bit>
@@ -182,24 +183,74 @@ struct parsed_decimal_t {
 
 static inline bool is_digit(char c) noexcept { return c >= '0' && c <= '9'; }
 
+static constexpr uint64_t swar_ascii_zeros = 0x3030303030303030ULL;
+
+static inline uint64_t load_u64(const char* p)
+{
+  // comply with strict aliasing rules
+  std::array<char, sizeof(uint64_t)> bytes{};
+  std::memcpy(bytes.data(), p, bytes.size());
+  return std::bit_cast<uint64_t>(bytes);
+}
+
+// Sets high-nibble bits in every byte outside '0'..'9'. Add carries only reach later bytes, so the
+// lowest flagged byte is always exact.
+static inline uint64_t nondigit_bytes(uint64_t raw)
+{
+  const uint64_t high      = raw & 0xF0F0F0F0F0F0F0F0ULL;
+  const uint64_t low_check = (raw + 0x0606060606060606ULL) & 0xF0F0F0F0F0F0F0F0ULL;
+  return (high ^ swar_ascii_zeros) | (low_check ^ swar_ascii_zeros);
+}
+
+// 8 digit values 0..9, one per byte, most significant first
+static inline uint32_t reduce_8_digit_values(uint64_t v)
+{
+  cuopt_assert(nondigit_bytes(v + swar_ascii_zeros) == 0, "non-digit byte in SWAR reduction");
+  uint64_t pairs = (v * 10 + (v >> 8)) & 0x00FF00FF00FF00FFULL;
+  uint64_t quads = (pairs * 100 + (pairs >> 16)) & 0x0000FFFF0000FFFFULL;
+  return (uint32_t)((quads * 10000 + (quads >> 32)) & 0xFFFFFFFFULL);
+}
+
+// 8 digit bytes, most significant first
+static inline uint32_t reduce_8_digits(uint64_t raw)
+{
+  return reduce_8_digit_values(raw - swar_ascii_zeros);
+}
+
 // SWAR 8char run of digits -> integer representation
 // better and more portable than AVX2 stuff since AVX2 doesn't like swizzling across 16B lanes
 // saw no real difference w/ 16B SSE
 static inline bool parse_8_digits(const char* p, uint32_t& out)
 {
-  // comply with strict aliasing rules
-  std::array<char, sizeof(uint64_t)> bytes{};
-  std::memcpy(bytes.data(), p, bytes.size());
-  uint64_t raw       = std::bit_cast<uint64_t>(bytes);
-  uint64_t high      = raw & 0xF0F0F0F0F0F0F0F0ULL;
-  uint64_t low_check = (raw + 0x0606060606060606ULL) & 0xF0F0F0F0F0F0F0F0ULL;
-  if (high != 0x3030303030303030ULL || low_check != 0x3030303030303030ULL) { return false; }
-
-  uint64_t v     = raw - 0x3030303030303030ULL;
-  uint64_t pairs = (v * 10 + (v >> 8)) & 0x00FF00FF00FF00FFULL;
-  uint64_t quads = (pairs * 100 + (pairs >> 16)) & 0x0000FFFF0000FFFFULL;
-  out            = (uint32_t)((quads * 10000 + (quads >> 32)) & 0xFFFFFFFFULL);
+  const uint64_t raw = load_u64(p);
+  if (nondigit_bytes(raw) != 0) { return false; }
+  out = reduce_8_digits(raw);
   return true;
+}
+
+// Reads 16 bytes at p.
+static inline size_t leading_digit_count_16(const char* p)
+{
+  const uint64_t lo_flags = nondigit_bytes(load_u64(p));
+  const uint64_t hi_flags = nondigit_bytes(load_u64(p + 8));
+  if (lo_flags != 0) { return std::countr_zero(lo_flags) / 8; }
+  return 8 + std::countr_zero(hi_flags) / 8;
+}
+
+// p[0, width) must be digits. Reads 16 bytes at p.
+static inline uint64_t parse_digits_16(const char* p, size_t width)
+{
+  cuopt_assert(width >= 1 && width <= 16, "digit run width out of range");
+  cuopt_assert(leading_digit_count_16(p) >= width, "non-digit within the digit run");
+  // Borrows from bytes past the run only move upward and are shifted out; the bytes shifted in are
+  // digit value 0.
+  const uint64_t lo               = load_u64(p) - swar_ascii_zeros;
+  const uint64_t hi               = load_u64(p + 8) - swar_ascii_zeros;
+  const unsigned __int128 aligned = ((((unsigned __int128)hi) << 64) | lo) << (8 * (16 - width));
+  const uint64_t leading_digits   = aligned;
+  const uint64_t trailing_digits  = aligned >> 64;
+  return reduce_8_digit_values(leading_digits) * 100000000ULL +
+         reduce_8_digit_values(trailing_digits);
 }
 
 static inline void parse_u64_digits_advance(const char*& p, const char* end, uint64_t& out)
