@@ -17,6 +17,7 @@ enum PDLPTerminationStatus {
   PDLP_TIME_LIMIT = 6;
   PDLP_CONCURRENT_LIMIT = 7;
   PDLP_PRIMAL_FEASIBLE = 8;
+  PDLP_UNBOUNDED_OR_INFEASIBLE = 9;
 }
 
 enum MIPTerminationStatus {
@@ -27,6 +28,7 @@ enum MIPTerminationStatus {
   MIP_UNBOUNDED = 4;
   MIP_TIME_LIMIT = 5;
   MIP_WORK_LIMIT = 6;
+  MIP_UNBOUNDED_OR_INFEASIBLE = 7;
 }
 
 enum PDLPSolverMode {

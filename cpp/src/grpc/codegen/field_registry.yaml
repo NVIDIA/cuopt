@@ -142,6 +142,7 @@ enums:
     - TimeLimit
     - ConcurrentLimit
     - PrimalFeasible
+    - UnboundedOrInfeasible
 
   mip_termination_status:
     domain: solution
@@ -154,6 +155,7 @@ enums:
     - Unbounded
     - TimeLimit
     - WorkLimit
+    - UnboundedOrInfeasible
 
   pdlp_solver_mode:
     domain: settings
