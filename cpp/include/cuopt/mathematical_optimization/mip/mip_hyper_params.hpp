@@ -55,6 +55,23 @@ struct mip_hyper_params_t {
   f_t heuristic_relaxed_lp_time_limit              = 1.0;     // base relaxed LP time cap
   f_t heuristic_related_vars_time_limit            = 2.0;     // related-variable structure build
 
+  // CPU fix-and-propagate (mip_heuristics/diversity/fix_propagate_host.hpp)
+  // LP-guided fix-and-propagate on the root LP point (0 off, 1 on)
+  i_t heuristic_fix_propagate = 1;
+  // fix_propagate_variable_strategy_t (1 = LP value descending)
+  i_t heuristic_fix_propagate_variable_strategy = 1;
+  // fix_propagate_value_strategy_t (2 = round up)
+  i_t heuristic_fix_propagate_value_strategy = 2;
+  f_t heuristic_fix_propagate_value_param    = 0.0;   // reduced-cost / fraction threshold
+  f_t heuristic_fix_propagate_time_ratio     = 0.1;   // per-call share of the time limit
+  f_t heuristic_fix_propagate_max_time       = 60.0;  // per-call cap in seconds
+  // minimum relative domain shrink for a continuous bound tightening in the CPU propagation to be
+  // kept: 0 keeps every tightening, values above 1 disable continuous tightening. Replaces
+  // bound_prop_min_domain_reduction inside this heuristic.
+  f_t heuristic_fix_propagate_continuous_min_improvement = 0.3;
+  // repair of a pattern the pass or its evaluation leaves infeasible: 0 none, 1 feasibility jump
+  i_t heuristic_fix_propagate_repair = 1;
+
   // If a given diving or sub-MIP heuristic found a new incumbent, show the corresponding
   // symbol in the first column of the log row. When false, every dive collapses to 'D',
   // every sub-MIP to 'S' and CPU FJ to 'H'. Otherwise,
